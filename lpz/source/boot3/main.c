@@ -59,8 +59,15 @@ static pid_t find_game(void) {
     if (!sceKernelGetAppInfo(ki->ki_pid, &ai) && strstr(ai.title_id, "38500")) { found = ki->ki_pid; break; } }
   free(buf); return found;
 }
+static int read_hdr_fg(void) {   /* "hdr=0" in the LPZ config: no frame generation (and no third buffer) when the game runs in HDR */
+  int v = 1; FILE *c = fopen("/data/lpz/config.txt", "r");
+  if (c) { char l[128]; while (fgets(l, sizeof l, c)) if (!strncmp(l, "hdr=", 4)) v = atoi(l + 4); fclose(c); }
+  return v != 0;
+}
 static int write_code(pid_t pid, intptr_t addr, const void *buf, size_t len) {
   if (!kernel_proc_copyin(pid, buf, addr, len)) return 0;
+  uint8_t probe;   /* process gone (crashed, closing) or address not mapped: never walk its memory map in the kernel */
+  if (kernel_proc_copyout(pid, addr, &probe, 1)) return -1;
   intptr_t pg = addr & ~0x3fffL; size_t n = ((addr + len + 0x3fff) & ~0x3fffL) - pg;
   int old = kernel_get_vmem_protection(pid, pg, n);
   if (kernel_mprotect(pid, pg, n, PROT_READ | PROT_WRITE | PROT_EXEC)) return -1;
@@ -100,8 +107,11 @@ static int try_patch(pid_t pid) {
   /* rotina do 3o buffer + troca da chamada do registro */
   uint8_t h[5]; kernel_proc_copyout(pid, CAVE_HOOK, h, 5);
   if (memcmp(h, CAVE_ORIG, 5)) { fprintf(g_log, "chamada do registro diferente: %02x%02x%02x%02x%02x\n", h[0], h[1], h[2], h[3], h[4]); return -5; }
-  static const uint8_t zero[0x28];
+  static const uint8_t zero[0x80];
   kernel_proc_copyin(pid, zero, CAVE_STATE, sizeof zero);
+  uint32_t opts = read_hdr_fg() ? 0u : 1u;              /* bit 0: add nothing when the game runs in HDR */
+  kernel_proc_copyin(pid, &opts, CAVE_STATE + 0x7c, 4);
+  fprintf(g_log, "HDR: frame generation %s (config hdr=)\n", opts ? "off" : "on");
   int r1 = write_code(pid, CAVE_ADDR, CAVE_CODE, sizeof CAVE_CODE);
   int r2 = write_code(pid, CAVE_HOOK, CAVE_CALL, 5);
   uint8_t c1[16], c2[5]; kernel_proc_copyout(pid, CAVE_ADDR, c1, 16); kernel_proc_copyout(pid, CAVE_HOOK, c2, 5);

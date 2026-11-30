@@ -58,6 +58,8 @@ static intptr_t sym(pid_t pid, const char *lib, const char *name) {
 static const uint8_t ORIG[5] = {0xe8, 0xd0, 0x70, 0xa4, 0x00};
 static int write_code(pid_t pid, intptr_t addr, const void *buf, size_t len) {
   if (!kernel_proc_copyin(pid, buf, addr, len)) return 0;
+  uint8_t probe;   /* process gone (crashed, closing) or address not mapped: never walk its memory map in the kernel */
+  if (kernel_proc_copyout(pid, addr, &probe, 1)) return -1;
   intptr_t pg = addr & ~0x3fffL; size_t n = ((addr + len + 0x3fff) & ~0x3fffL) - pg;
   int old = kernel_get_vmem_protection(pid, pg, n);
   if (kernel_mprotect(pid, pg, n, PROT_READ | PROT_WRITE | PROT_EXEC)) return -1;
@@ -68,6 +70,7 @@ static int write_code(pid_t pid, intptr_t addr, const void *buf, size_t len) {
 
 /* ---------------------------------------------------------------- descritores GFX10 */
 static uint64_t g_va, g_game[2], g_gen;
+static int g_hdr;                  /* the game runs in HDR (display format 24) */
 static uint32_t g_disp_fmt = 56;   /* buffers de tela: 56 = 8_8_8_8 (SDR, formato 28 do jogo); 50 = 2_10_10_10 (HDR, formato 24) */   /* g_gen: 3o buffer de tela (boot3) */
 static uint64_t img_addr(int i) { return g_va + MP_OFF_IMAGES + MP_IMAGES[i].off; }
 static void tdesc(uint32_t *d, uint64_t addr, uint32_t w, uint32_t h, uint32_t layers, uint32_t fmt, uint32_t sw) {
@@ -85,7 +88,12 @@ static void image_desc(uint32_t *d, int img, int k) {
     tdesc(d, g_gen, 3840, 2160, 1, g_disp_fmt, 27);
   } else {
     const struct mp_image *im = &MP_IMAGES[img];
-    tdesc(d, img_addr(img), im->w, im->h, im->layers, im->fmt, 0);
+    /* HDR: our own colour images (the 4K draft, the saved patches under the counter and the menu) hold what the
+     * display buffers hold, so they are 10-bit too (same size; a shader's "rgba8" does not matter to the hardware,
+     * the descriptor's format does). The snapshots stay 8-bit: they are read on the PC. */
+    uint32_t fmt = im->fmt;
+    if (g_hdr && fmt == 56 && img != MP_IMG_SNAP0 && img != MP_IMG_SNAP1) fmt = g_disp_fmt;
+    tdesc(d, img_addr(img), im->w, im->h, im->layers, fmt, 0);
   }
 }
 /* tabela de um passe: S = 0x60 (T# em +0, S# em +0x50), I = 0x20, B = 0x10 */
@@ -334,7 +342,9 @@ static int lsfg_upload(pid_t pid, FILE *f, struct mh_state *s) {
     g_vg_hold = 1; fprintf(f, "vetores do jogo: esperando o jogo carregar (vetores %u, profundidade %u referencias)\n", g_ext_cnt[0], g_ext_cnt[1]);
     notify("LPZ Framegen: waiting for the game to load");
   }
-  if (g_lp->need_ext && (!g_ext_addr[0] || !g_ext_addr[1] || g_ext_w[0] > ((g_lp == &LH50 || g_lp == &LG50 || g_lp == &MG) ? 2304u : 2580u) || g_ext_h[0] > ((g_lp == &LH50 || g_lp == &LG50 || g_lp == &MG) ? 1296u : 1452u))) { fprintf(f, "vetores do jogo: texturas fora do previsto\n"); return 0; }
+  /* size limit: only for the definitive textures. While the game loads (hold) the provisional ones are not read, and they can be
+   * larger (2304x1312 on the loading screen at 60%, issue #11); the search after loading checks the size again */
+  if (g_lp->need_ext && (!g_ext_addr[0] || !g_ext_addr[1] || (!g_vg_hold && (g_ext_w[0] > ((g_lp == &LH50 || g_lp == &LG50 || g_lp == &MG) ? 2304u : 2580u) || g_ext_h[0] > ((g_lp == &LH50 || g_lp == &LG50 || g_lp == &MG) ? 1296u : 1452u))))) { fprintf(f, "vetores do jogo: texturas fora do previsto\n"); return 0; }
   uint64_t tbl_bytes = 2ULL * LP_NVAR * g_lp->npasses * (uint64_t)g_lp->table_sz;
   uint8_t *code = malloc(g_lp->code_len), *tables = calloc(1, tbl_bytes), *streams = calloc(1, 8 * MH_STREAM_SLOT);
   if (!code || !tables || !streams) { free(code); free(tables); free(streams); return 0; }
@@ -676,7 +686,7 @@ int main(void) {
   s.fila_max = g_set.fila; s.fg_on = g_set.fg;
   s.mask_c1 = COMBOS[g_set.c_menu].mask; s.mask_c2 = COMBOS[g_set.c_fg].mask;
   for (int i = 0; i < 2; i++) g_game[i] = kernel_proc_getlong(pid, BASE + 0xE3BEE20 + i * 32);
-  uint32_t gst[10]; kernel_proc_copyout(pid, BASE + 0xE7C7F00, gst, sizeof gst);
+  uint32_t gst[10]; kernel_proc_copyout(pid, BASE + 0xE7C6F80, gst, sizeof gst);
   g_gen = *(uint64_t *)&gst[2]; s.gen_idx = (int32_t)gst[1];
   fprintf(f, "3o buffer: estado=%u indice=%u va=%#lx; buffers nossos=%u (4o: indice %u, va %#lx)\n", gst[0], gst[1], g_gen,
           gst[9], gst[9] == 2 ? gst[1] + 1 : 0, gst[9] == 2 ? g_gen + 0x2000000 : 0);
@@ -694,6 +704,14 @@ int main(void) {
   if (!s.fn_dmsize || !s.fn_alloc || !s.fn_map || !s.fn_munmap || !s.fn_release || !s.fn_submit || !s.fn_setflip || !s.fn_mmap || !s.fn_wait || !g_game[0] || !g_game[1]) {
     fclose(f); notify("LPZ Framegen: unresolved symbol"); return 1;
   }
+  /* the memory we borrow must be free: zero, or our own routine left by an earlier start in this game session.
+   * Another game patch living there would be overwritten and the game would crash */
+  { static uint8_t was[MH_BLOB_MAX], st[0xF00]; int used = 0;
+    if (kernel_proc_copyout(pid, MH_BLOB_ADDR, was, sizeof was) || kernel_proc_copyout(pid, MH_STATE_ADDR, st, sizeof st)) { fprintf(f, "falha leitura\n"); fclose(f); return 1; }
+    _Static_assert(sizeof BLOB <= MH_BLOB_MAX, "blob too large for the free code area");
+    if (memcmp(was, BLOB, 20)) for (size_t j = 0; j < sizeof was; j++) used |= was[j];            /* not our routine's first bytes */
+    if (*(uint64_t *)st != MH_MAGIC) for (size_t j = 0; j < sizeof st; j++) used |= st[j];       /* not our state */
+    if (used) { fprintf(f, "code or state area in use by something else\n"); fclose(f); notify("LPZ Framegen: another game patch uses the same memory - remove it and restart the game"); return 1; } }
   /* monta tudo antes de tocar no jogo */
   if (kernel_proc_copyin(pid, &s, MH_STATE_ADDR, sizeof s)) { fprintf(f, "falha estado\n"); fclose(f); return 1; }
   int rc = write_code(pid, MH_BLOB_ADDR, BLOB, sizeof BLOB);
@@ -714,13 +732,16 @@ int main(void) {
 #define RD() kernel_proc_copyout(pid, MH_STATE_ADDR, &s, sizeof s)
 #define SETI(field, val) do { int32_t _v = (val); kernel_proc_copyin(pid, &_v, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, field), 4); } while (0)
   int i;
-  for (i = 0; i < 50; i++) { usleep(100000); RD(); if (s.stage == 3 || s.stage < 0) break; }
+  int alive = 1;
+  for (i = 0; i < 50; i++) { usleep(100000); alive = !RD(); if (!alive || s.stage == 3 || s.stage < 0) break; }
   fprintf(f, "alocacao: stage=%d fmt=%d rc_alloc=%#x rc_map=%#x va=%#lx stg=%#lx\n", s.stage, s.fmt, s.rc_alloc, s.rc_map, s.va, s.stg);
-  g_disp_fmt = s.fmt == 24 ? 50u : 56u;
-  if (s.fmt == 24) {   /* HDR: o jogo muda os buffers de tela (10 bits, comprimidos) e as texturas internas: nao liga */
-    fprintf(f, "HDR ligado: frame gen nao suportada ainda\n");
-    notify("LPZ Framegen: HDR is not supported yet - turn off HDR in PS5 settings");
+  if (!alive) {   /* the game's memory can no longer be read: it crashed. Leave it alone (nothing to uninstall in a dead process) */
+    fprintf(f, "game gone after %d ms (flip calls seen: %lu)\n", (i + 1) * 100, (unsigned long)s.calls);
+    fclose(f); notify("LPZ Framegen: the game closed while frame generation was starting"); return 1;
   }
+  g_disp_fmt = s.fmt == 24 ? 50u : 56u;
+  g_hdr = s.fmt == 24;   /* HDR: the display buffers (the game's and ours) are 2:10:10:10 words, PQ encoded */
+  if (g_hdr) fprintf(f, "HDR: 10-bit display buffers (format 24), descriptors as 2_10_10_10\n");
   g_stg = s.stg;
   if (s.stage == 3 && g_stg) {   /* teste da area de passagem: 64 bytes ida e volta */
     uint8_t t1[64], t2[64]; for (int j = 0; j < 64; j++) t1[j] = (uint8_t)(j * 7 + 1);
@@ -731,6 +752,8 @@ int main(void) {
   if (g_guard_msg != -2) fprintf(f, "protecao: a montagem do tipo %d caiu na sessao anterior; voltando para o modo %d\n", g_guard_msg, g_set.modo);
   guard_set(s.pipe_kind);
   int ok = s.stage == 3 && g_stg ? pipe_upload(pid, f, &s) : 0;
+  /* a start refused with the game still running is not a crash: clear the marker, or the next start would switch this mode off */
+  if (!ok && !RD()) { remove(MODE_GUARD); g_guard_on = 0; fprintf(f, "protecao: start refused cleanly (not a crash), marker cleared\n"); }
   if (ok && MODE == 1) {
     uint32_t mark = 0;
     uint32_t prog = 0, lastprog = 0;

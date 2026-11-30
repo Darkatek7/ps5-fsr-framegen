@@ -15,7 +15,7 @@ The generated frames come from **MihawkGen**, a small neural network that runs o
 | Console | Base PS5 (Fat or Slim), jailbroken. Tested on firmware 13.60. **PS5 Pro is not supported.** |
 | Homebrew | **kstuff** (kernel patches), **elfldr** listening on port **9021**, and **PS5 Payload Manager** to load payloads automatically. |
 | Game | GTA VI **PPSA38500, version 01.002.001**. Other regions or versions are untested and will most likely not work. |
-| Display | A 60 Hz TV or monitor, with **HDR off** (see below). |
+| Display | A 60 Hz TV or monitor. SDR or **HDR** (see below). |
 
 **Help test it!** LPZ Framegen has only been tested on one console so far. If you try it, please fill a quick [test report](https://github.com/Lilpez/LPZ-Framegen/issues/new?template=test-report.yml), whether it worked or not.
 
@@ -77,7 +77,8 @@ The FPS counter is off by default; you can turn it on from the main menu.
 
 ## Good to know
 
-- **HDR is not supported yet.** With HDR on, LPZ Framegen leaves the game untouched and shows *"HDR is not supported yet - turn off HDR in PS5 settings"*. Turn HDR off (Settings > Screen and Video > Video Output > HDR) to use frame generation.
+- **HDR works** (new, tested on one PS5 Slim on firmware 13.00 so far): with HDR on, the third display buffer and the generated frames are 10-bit like the game's own. The LPZ menu and the FPS counter are drawn at full HDR brightness. If HDR gives you trouble, add `hdr=0` to `/data/lpz/config.txt`: LPZ Framegen then leaves the game untouched while HDR is on.
+- **Other game patches**: LPZ Framegen borrows free memory inside the game. If another patch already lives there, frame generation does not start and a notification says so, instead of crashing the game.
 - Frame generation **pauses while the LPZ menu is open** (the game behind it runs at 30), and comes back when you close it.
 - In the first seconds after loading a save, frame generation waits for the game to finish loading its buffers.
 - **Hair** can still look a little soft or doubled in motion, because the game gives no motion vectors for it.
@@ -85,6 +86,12 @@ The FPS counter is off by default; you can turn it on from the main menu.
 - If a mode crashes the game, the next start switches back to *Balanced* automatically and tells you with a notification.
 
 ## Changelog
+
+**Unreleased**
+- HDR: frame generation now runs with HDR on (10-bit display buffers). `hdr=0` in the config keeps the old behaviour (game untouched in HDR).
+- The injected routine and the third-buffer record moved to memory that other game patches do not use, and LPZ checks that the memory is free before writing to it. Fixes a game crash when a game patch from a patch manager was active.
+- A game that closes or crashes while frame generation is starting is left alone (no writes into a dead process).
+- MihawkGen + Guard now starts at game launch with 60% resolution: the loading-screen textures (2304x1312) are no longer rejected, and a start that is refused cleanly is no longer mistaken for a crash on the next launch (#11).
 
 **v1.1.1**
 - If a mode crashes the game, LPZ now switches back to *Balanced* (MihawkGen + Guard) and shows a notification, instead of silently falling back to MihawkGen without Guard.

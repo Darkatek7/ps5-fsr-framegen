@@ -2,7 +2,9 @@
 #pragma once
 #include <stdint.h>
 #define MH_STATE_ADDR 0xEBC7000ULL
-#define MH_BLOB_ADDR  0x9369800ULL
+#define MH_BLOB_ADDR  0x936A600ULL        /* free bytes at the end of the game's code: 0x936A600..0x936BC00 (the third-buffer routine starts there).
+                                            * It used to be 0x9369800, but other game patches put a routine at 0x936A400 */
+#define MH_BLOB_MAX   0x1600ULL
 #define MH_MAGIC      0x38304C4F4E454D4DULL /* "MMENOL08" */
 #define MH_FMT_ADDR   (0x400000ULL + 0xE7BBA94)
 #define MH_OFF_STREAM 0x70000ULL            /* igual a MP_OFF_STREAM do pipe.h */

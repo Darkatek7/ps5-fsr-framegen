@@ -58,9 +58,9 @@ static int launch(const unsigned char *p, const unsigned char *end) {
   while (p < end) { size_t n = end - p > 65536 ? 65536 : (size_t)(end - p); ssize_t w = write(s, p, n); if (w <= 0) { rc = -4; break; } p += w; }
   close(s); return rc;
 }
-/* estado da rotina do 3o buffer (boot3): 2 = pronto, 3 = jogo em HDR (nada acrescentado; frame gen nao roda em HDR ainda) */
+/* estado da rotina do 3o buffer (boot3): 2 = pronto, 3 = jogo em HDR com "hdr=0" no config (nada acrescentado) */
 static uint32_t third_buffer_state(pid_t pid) {
-  uint32_t st = 0; kernel_proc_copyout(pid, BASE + 0xE7C7F00, &st, 4); return st;
+  uint32_t st = 0; kernel_proc_copyout(pid, BASE + 0xE7C6F80, &st, 4); return st;
 }
 /* o desbloqueador (gtavi-unlockfps: FPS 30, resolucao, sombras, volumetricos, motion blur, correcoes) ja roda? */
 static int unlocker_running(void) {
@@ -100,9 +100,12 @@ int main(void) {
       if (st == 3) { hdr = 1; break; }
       sleep(1);
     }
-    snprintf(line, sizeof line, "ciclo %d: jogo pid=%d 3o buffer=%d hdr=%d", ciclo, pid, ok, hdr); logf2(line);
+    { uint32_t st[32]; memset(st, 0, sizeof st); kernel_proc_copyout(pid, BASE + 0xE7C6F80, st, sizeof st);   /* registration record (mkcave3.py) */
+      snprintf(line, sizeof line, "ciclo %d: jogo pid=%d 3o buffer=%d hdr=%d (format %u, registrations %u, appended %u, index %u, count %u, pixel format %#lx)",
+               ciclo, pid, ok, hdr, st[11], st[10], st[30], st[1], st[8], *(unsigned long *)&st[20]); logf2(line);
+      snprintf(line, sizeof line, "  attribute: %08x %08x %08x %08x %08x %08x %08x %08x", st[12], st[13], st[14], st[15], st[16], st[17], st[18], st[19]); logf2(line); }
     if (hdr) {
-      notify("LPZ Framegen: HDR is not supported yet - turn off HDR in PS5 settings");
+      notify("LPZ Framegen: off in HDR (hdr=0 in /data/lpz/config.txt)");
     } else if (ok) {
       sleep(8);                                     /* deixa a abertura assentar */
       if (find_game() == pid) {

@@ -39,7 +39,12 @@ static void lp_image_desc(uint32_t *d, int ref, int k) {
     else { const struct lp_image *im = &g_lp->images[g_lp->null_img]; tdesc(d, lp_img_addr(g_lp->null_img), im->w, im->h, 1, 20, im->sw); }
   }
   else { const struct lp_image *im = &g_lp->images[ref]; uint32_t ly = im->fmt >> 16;   /* camadas nos bits altos do formato */
-         tdesc(d, lp_img_addr(ref), im->w, im->h, ly ? ly : 1, im->fmt & 0xffffu, im->sw); }
+         uint32_t fmt = im->fmt & 0xffffu;
+         if (g_hdr && fmt == 56) {          /* HDR: our colour images are 10-bit like the display buffers (see image_desc in main.c) */
+           int cap = 0; for (int j = 0; j < 8; j++) if (g_lp->cap_img[j] && g_lp->cap_img[j] == ref) cap = 1;   /* captures stay 8-bit (read on the PC) */
+           if (!cap) fmt = g_disp_fmt;
+         }
+         tdesc(d, lp_img_addr(ref), im->w, im->h, ly ? ly : 1, fmt, im->sw); }
 }
 /* layout do RADV: U (uniform) 16 B, P (sampler) 16 B, B (storage buffer) 16 B, T (sampled image) 64 B, I (storage image) 32 B;
  * imagens alinhadas a 32 B */
