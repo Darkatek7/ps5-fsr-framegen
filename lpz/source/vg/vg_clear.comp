@@ -1,0 +1,14 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+// zera as chaves de profundidade, os indices e a area desenhada
+layout(std430, binding = 0) writeonly buffer KEY { uint k[]; } key;
+layout(std430, binding = 1) writeonly buffer IDX { uint i[]; } idx;
+layout(std430, binding = 2) writeonly buffer EXTB { uint e[]; } ext;
+void main() {
+	ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+	if (p.x >= pc.EW || p.y >= pc.EH) return;
+	uint n = uint(p.y * pc.EW + p.x);
+	key.k[n] = 0u; idx.i[n] = 0u;
+	if (n < 8u) ext.e[n] = 0u;
+}

@@ -1,0 +1,11 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+// guarda a profundidade deste quadro para o proximo (vira a "profundidade do anterior")
+layout(binding = 0) uniform texture2D dpt;
+layout(binding = 1, r32f) uniform writeonly image2D pd;
+void main() {
+	ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+	if (p.x >= pc.EW || p.y >= pc.EH) return;
+	imageStore(pd, p, vec4(texelFetch(dpt, p, 0).x));
+}

@@ -1,0 +1,295 @@
+/* Menoli - menu de configuracao da frame gen (logica no injetor; desenho no menu.comp).
+ * O injetor le o controle (gancho no scePadReadState do jogo), cuida das combinacoes de 3 botoes,
+ * monta o texto do menu em mh_state.ui e grava as escolhas em /data/lpz/config.txt.
+ * Incluido em main.c (usa kernel_proc_copyin/out, MH_STATE_ADDR e a struct mh_state). */
+#pragma once
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+
+/* botoes do scePadReadState */
+#define BT_UP 0x10u
+#define BT_RIGHT 0x20u
+#define BT_DOWN 0x40u
+#define BT_LEFT 0x80u
+#define BT_L1 0x400u
+#define BT_R1 0x800u
+#define BT_TRI 0x1000u
+#define BT_CIRCLE 0x2000u
+#define BT_CROSS 0x4000u
+#define BT_SQUARE 0x8000u
+#define BT_OPTIONS 0x8u
+#define BT_TOUCH 0x100000u
+
+struct combo { uint32_t mask; const char *name; };
+static const struct combo COMBOS[] = {
+  {BT_L1 | BT_R1 | BT_RIGHT, "L1+R1+Right"},
+  {BT_L1 | BT_R1 | BT_LEFT, "L1+R1+Left"},
+  {BT_L1 | BT_R1 | BT_UP, "L1+R1+Up"},
+  {BT_L1 | BT_R1 | BT_DOWN, "L1+R1+Down"},
+  {BT_L1 | BT_R1 | BT_SQUARE, "L1+R1+Square"},
+  {BT_L1 | BT_R1 | BT_TOUCH, "L1+R1+Touchpad"},
+  {BT_L1 | BT_R1 | BT_OPTIONS, "L1+R1+Options"},
+};
+#define NCOMBOS ((int)(sizeof COMBOS / sizeof COMBOS[0]))
+
+static const char *SHARP_NAME[] = {"Off", "1 (soft)", "2", "3", "4 (default)", "5", "6 (strong)"};
+static const float SHARP_VAL[] = {-1.0f, 2.0f, 1.5f, 1.1f, 0.7f, 0.45f, 0.2f};   /* RCAS: escala = 2^-valor */
+#define NSHARP 7
+static const int RES_VAL[] = {50, 55, 60, 65, 67};
+#define NRES 5
+
+struct settings {
+  int fg, modo, res, sharp, fila, fps, c_menu, c_fg, fluxo, preset, gfx;   /* res, sharp, c_menu, c_fg, fluxo: indices; gfx: 0 Performance, 1 Native */
+};
+static struct settings g_set = {1, 7, 2, 4, 3, 0, 0, 1, 0, 1, 0};   /* padrao: Equilibrado (MihawkGen + Guard, fila 3), sem FPS na tela */   /* fila = fila_max: 2 menos atraso, 3 equilibrado, 0 sem limite */
+static const int FLUXO_PCT[] = {50, 65, 75};
+static const char *const MODO_CFG[] = {"mihawk", "lossless", "qualidade", "vetores", "captura", "hibrido", "guard", "mihawkguard"};
+static const char *const MODO_NAME[] = {"MihawkGen (no Guard)", "Lossless", "Lossless Quality", "Game vectors", "Capture (test)", "Lossless + vectors", "Lossless + Guard", "MihawkGen + Guard"};
+/* ordem no menu (Qualidade e Captura so pelo config) */
+static const int MODO_CICLO[] = {6, 7, 1, 0};
+#define NCICLO 4
+#define NMODO 4   /* o 5o (captura) so pelo config */
+#define NFLUXO 3
+/* PRESETS: o que a maioria precisa escolher. Mudar algo nas avancadas vira "Personalizado". */
+struct preset { const char *name, *d1, *d2; int modo, fila, lsfg; };
+static const struct preset PRESETS[] = {
+  {"Best image",      "Lossless + Guard, very smooth.",         "Requires Lossless Scaling.",              6, 3, 1},
+  {"Balanced",        "MihawkGen + Guard, very smooth.",        "Recommended for most players.",     7, 3, 0},
+  {"Responsive",      "MihawkGen + Guard, lower input lag.",    "For players sensitive to input delay.",   7, 2, 0},
+  {"Custom",          "Set in Advanced settings.",              "",                                         -1, -1, 0},
+};
+#define NPRESET 4
+#define PRESET_CUSTOM 3
+#ifdef NO_LSFG
+static int g_has_lsfg = 0;   /* versao de distribuicao: so MihawkGen */
+#else
+static int g_has_lsfg = 1;   /* Lossless disponivel (shaders do Lossless.dll do jogador) */
+#endif
+static void preset_apply(int i) { if (PRESETS[i].modo >= 0) { g_set.modo = PRESETS[i].modo; g_set.fila = PRESETS[i].fila; } g_set.preset = i; }
+static int preset_guess(void) {   /* config antigo, sem preset: acha o que bate */
+  for (int i = 0; i < PRESET_CUSTOM; i++) if (PRESETS[i].modo == g_set.modo && PRESETS[i].fila == g_set.fila) return i;
+  return PRESET_CUSTOM;
+}
+static int g_res_boot = 2, g_gfx_boot;                             /* resolucao com que o jogo abriu */
+static int g_vg_stage = 2;   /* vetores do jogo: 1 = so medir/projetar/preencher (gerado = copia do atual), 2 = completo */
+static int g_vg_hold = 0;    /* vetores do jogo: frame gen segurada ate achar as texturas definitivas */
+static int g_ib = 0;  /* desligado: no PS5 o INDIRECT_BUFFER vindo da lista do jogo travou a abertura */                                   /* lista por INDIRECT_BUFFER (lista_ib=0 desliga) */
+static int g_modo_saved = 0, g_fluxo_saved = 0;        /* modo/fluxo gravados: so depois de 10 s rodando sem problema */
+
+#define CFG_PATH "/data/lpz/config.txt"
+
+static int cfg_int(const char *l, const char *key, int *out) {
+  size_t n = strlen(key);
+  if (strncmp(l, key, n) || l[n] != '=') return 0;
+  *out = atoi(l + n + 1); return 1;
+}
+static void settings_load(void) {
+  FILE *c = fopen(CFG_PATH, "r"); int have_preset = 0;
+  if (c) {
+    char l[128]; int v;
+    while (fgets(l, sizeof l, c)) {
+      if (cfg_int(l, "frame_gen", &v)) g_set.fg = v != 0;
+      if (!strncmp(l, "modo=", 5)) g_set.modo = !strncmp(l + 5, "mihawkguard", 11) ? 7 : !strncmp(l + 5, "guard", 5) ? 6 : !strncmp(l + 5, "hibrido", 7) ? 5 : !strncmp(l + 5, "captura", 7) ? 4 : !strncmp(l + 5, "vetores", 7) ? 3 : !strncmp(l + 5, "qualidade", 9) ? 2 : !strncmp(l + 5, "lossless", 8) ? 1 : 0;
+      if (cfg_int(l, "fluxo", &v) && v >= 0 && v < NFLUXO) g_set.fluxo = v;
+      if (cfg_int(l, "res_pct", &v)) { int best = 0; for (int i = 0; i < NRES; i++) if (abs(RES_VAL[i] - v) < abs(RES_VAL[best] - v)) best = i; g_set.res = best; }
+      if (cfg_int(l, "lista_ib", &v)) g_ib = v != 0;
+      if (cfg_int(l, "graficos_nativos", &v)) g_set.gfx = v != 0;
+      if (cfg_int(l, "vg_etapa", &v)) g_vg_stage = v;
+      if (cfg_int(l, "nitidez", &v) && v >= 0 && v < NSHARP) g_set.sharp = v;
+      if (cfg_int(l, "fila_max", &v)) g_set.fila = v >= 3 ? 3 : v > 0 ? 2 : 0;
+      if (cfg_int(l, "fps_na_tela", &v)) g_set.fps = v != 0;
+      if (cfg_int(l, "atalho_menu", &v) && v >= 0 && v < NCOMBOS) g_set.c_menu = v;
+      if (cfg_int(l, "atalho_fg", &v) && v >= 0 && v < NCOMBOS) g_set.c_fg = v;
+      if (cfg_int(l, "preset", &v) && v >= 0 && v < NPRESET) { g_set.preset = v; have_preset = 1; }
+    }
+    fclose(c);
+  }
+  if (!g_has_lsfg && g_set.modo != 0 && g_set.modo != 7) { g_set.modo = 7; if (PRESETS[g_set.preset].lsfg) g_set.preset = 1; }   /* sem Lossless: MihawkGen + Guard */
+  if (!g_has_lsfg && PRESETS[g_set.preset].lsfg) g_set.preset = 1;
+  if (!have_preset) g_set.preset = preset_guess();
+  if (g_set.preset != PRESET_CUSTOM) preset_apply(g_set.preset);
+  g_res_boot = g_set.res; g_gfx_boot = g_set.gfx; g_modo_saved = g_set.modo; g_fluxo_saved = g_set.fluxo;
+  if (g_set.c_fg == g_set.c_menu) g_set.c_fg = (g_set.c_menu + 1) % NCOMBOS;
+}
+static void settings_save(void) {
+  FILE *c = fopen(CFG_PATH, "w");
+  if (c) {
+    fprintf(c, "frame_gen=%d\npreset=%d\nmodo=%s\nres_pct=%d\ngraficos_nativos=%d\nnitidez=%d\nfila_max=%d\nfps_na_tela=%d\natalho_menu=%d\natalho_fg=%d\nfluxo=%d\nlista_ib=%d\nvg_etapa=%d\n",
+            g_set.fg, g_set.preset, MODO_CFG[g_modo_saved], RES_VAL[g_set.res], g_set.gfx, g_set.sharp, g_set.fila, g_set.fps, g_set.c_menu, g_set.c_fg, g_fluxo_saved, g_ib, g_vg_stage);
+    fclose(c);
+  }
+}
+
+/* ---- texto do menu (UTF-8 no codigo, Latin-1 na tela) */
+static uint8_t g_ui[MH_UI_BYTES];
+static void ui_line(int row, int style, const char *utf8) {
+  uint8_t *t = g_ui + 64 + row * MH_UI_COLS; int c = 0;
+  memset(t, ' ', MH_UI_COLS);
+  for (const uint8_t *s = (const uint8_t *)utf8; *s && c < MH_UI_COLS; s++) {
+    uint32_t ch = *s;
+    if ((ch & 0xe0) == 0xc0 && s[1]) { ch = ((ch & 0x1f) << 6) | (s[1] & 0x3f); s++; }
+    else if (ch >= 0x80) continue;
+    t[c++] = ch < 256 ? (uint8_t)ch : '?';
+  }
+  g_ui[64 + MH_UI_ROWS * MH_UI_COLS + row] = (uint8_t)style;
+}
+/* item: rotulo a esquerda, valor a direita; o selecionado ganha setas < valor > */
+static void ui_item(int row, int sel, const char *label, const char *value) {
+  char l[128]; int n = snprintf(l, sizeof l, "   %s", label);
+  int vis = 0; for (const char *p = l; *p; p++) if ((*p & 0xc0) != 0x80) vis++;
+  int vv = 0; for (const char *p = value; *p; p++) if ((*p & 0xc0) != 0x80) vv++;
+  int col = MH_UI_COLS - 3 - vv - (sel ? 4 : 2);
+  while (vis < col && n < (int)sizeof l - 1) { l[n++] = ' '; vis++; }
+  snprintf(l + n, sizeof l - n, sel ? "< %s >" : "  %s", value);
+  ui_line(row, sel ? 2 : 0, l);
+}
+static void ui_action(int row, int sel, const char *label) {
+  char l[96]; snprintf(l, sizeof l, "   %s", label); ui_line(row, sel ? 2 : 0, l);
+}
+
+/* duas paginas: 0 = principal (presets), 1 = avancadas */
+enum { IT_FG, IT_PRESET, IT_FPS, IT_ADV, IT_CLOSE, NMAIN };
+enum { AV_MODO, AV_FLUXO, AV_RES, AV_GFX, AV_SHARP, AV_FILA, AV_CMENU, AV_CFG, AV_BACK, NADV };
+static int g_menu_open, g_sel, g_page;
+static char g_msg[64];
+
+static void ui_build(void) {
+  memset(g_ui, 0, sizeof g_ui);
+  *(uint32_t *)g_ui = g_menu_open ? 1u : 0u;
+  char v[64];
+  ui_line(0, 5, g_page ? "  LPZ FRAMEGEN  >  Advanced" : "  LPZ FRAMEGEN");
+  ui_line(1, 3, "  GTA VI  ·  frame generation to 60 FPS");
+  if (!g_page) {
+    const struct preset *pr = &PRESETS[g_set.preset];
+    ui_item(3, g_sel == IT_FG, "Frame generation", g_set.fg ? "On" : "Off");
+    ui_item(5, g_sel == IT_PRESET, "Preset", pr->name);
+    char d[64];
+    snprintf(d, sizeof d, "     %s", pr->d1); ui_line(6, 6, d);
+    snprintf(d, sizeof d, "     %s", pr->d2); ui_line(7, 6, d);
+    ui_item(9, g_sel == IT_FPS, "FPS counter", g_set.fps ? "On" : "Off");
+    ui_action(10, g_sel == IT_ADV, "Advanced settings  >");
+    ui_action(11, g_sel == IT_CLOSE, "Save and close");
+  } else {
+    ui_item(3, g_sel == AV_MODO, "Mode", MODO_NAME[g_set.modo]);
+    int r = 4;
+    if (g_has_lsfg) {
+      if (g_set.modo == 2) snprintf(v, sizeof v, "50%%");
+      else if (g_set.modo == 1) snprintf(v, sizeof v, "%d%%", FLUXO_PCT[g_set.fluxo]);
+      else snprintf(v, sizeof v, "Lossless only");
+      ui_item(r++, g_sel == AV_FLUXO, "Motion detail", v);
+    }
+    snprintf(v, sizeof v, "%d%%%s", RES_VAL[g_set.res], g_set.res != g_res_boot ? " (restart)" : "");
+    ui_item(r++, g_sel == AV_RES, "Render resolution", v);
+    snprintf(v, sizeof v, "%s%s", g_set.gfx ? "Native" : "Performance", g_set.gfx != g_gfx_boot ? " (restart)" : "");
+    ui_item(r++, g_sel == AV_GFX, "Graphics", v);
+    ui_item(r++, g_sel == AV_SHARP, "Sharpness", SHARP_NAME[g_set.sharp]);
+    ui_item(r++, g_sel == AV_FILA, "Latency vs smoothness", g_set.fila == 3 ? "Smoother" : g_set.fila ? "Lower lag" : "Unlimited");
+    ui_item(r++, g_sel == AV_CMENU, "Menu shortcut", COMBOS[g_set.c_menu].name);
+    ui_item(r++, g_sel == AV_CFG, "On/off shortcut", COMBOS[g_set.c_fg].name);
+    ui_action(r + 1 <= 12 ? r + 1 : r, g_sel == AV_BACK, "<  Back");   /* linha 13 em diante: rodape */
+  }
+  snprintf(v, sizeof v, "  Quick on/off: %s", COMBOS[g_set.c_fg].name);
+  ui_line(13, 3, v);
+  ui_line(14, 3, "  D-pad: select and change  ·  O: close");
+  ui_line(15, 4, g_msg[0] ? g_msg : "");
+}
+
+/* aplica no jogo o que vale na hora */
+static void apply_live(pid_t pid) {
+  /* menu aberto: frame gen em pausa (o quadro anterior nao e mexido -> o menu nao pisca); volta ao fechar */
+  int32_t fg = g_set.fg && !g_vg_hold && !g_menu_open; uint32_t c1 = COMBOS[g_set.c_menu].mask, c2 = COMBOS[g_set.c_fg].mask;
+  kernel_proc_copyin(pid, &fg, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, fg_on), 4);
+  kernel_proc_copyin(pid, &c1, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, mask_c1), 4);
+  kernel_proc_copyin(pid, &c2, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, mask_c2), 4);
+  int32_t fila = g_set.fila;
+  kernel_proc_copyin(pid, &fila, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, fila_max), 4);
+  float sc = SHARP_VAL[g_set.sharp] < 0 ? 0.0f : exp2f(-SHARP_VAL[g_set.sharp]);
+  kernel_proc_copyin(pid, &sc, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, rc_scale), 4);
+  uint32_t mo = (uint32_t)g_menu_open;
+  kernel_proc_copyin(pid, &mo, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, menu_open), 4);
+}
+static void ui_push(pid_t pid) {
+  ui_build();
+  kernel_proc_copyin(pid, g_ui, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, ui), sizeof g_ui);
+}
+
+/* ---- maquina do controle: chamada a cada ~10 ms com os botoes crus (antes da mascara) */
+static uint32_t g_prev_b;
+static uint64_t g_hold_menu_ms, g_hold_fg_ms, g_repeat_ms;
+static int g_combo_fired;
+static void notify(const char *);
+static void menu_tick(pid_t pid, uint32_t b, uint64_t now_ms, FILE *log) {
+  uint32_t cm = COMBOS[g_set.c_menu].mask, cf = COMBOS[g_set.c_fg].mask;
+  uint32_t pressed = b & ~g_prev_b;
+  int changed = 0, live = 0;
+  /* combinacoes: segurar 400 ms */
+  if ((b & cm) == cm) { if (!g_hold_menu_ms) g_hold_menu_ms = now_ms; }
+  else g_hold_menu_ms = 0;
+  if ((b & cf) == cf) { if (!g_hold_fg_ms) g_hold_fg_ms = now_ms; }
+  else g_hold_fg_ms = 0;
+  if (!(b & (cm | cf))) g_combo_fired = 0;
+  if (!g_combo_fired && g_hold_menu_ms && now_ms - g_hold_menu_ms >= 400) {
+    g_combo_fired = 1; g_menu_open = !g_menu_open; g_msg[0] = 0; g_page = 0; g_sel = 0;
+    if (!g_menu_open) settings_save();
+    changed = live = 1;
+    if (log) fprintf(log, "menu %s\n", g_menu_open ? "aberto" : "fechado");
+  } else if (!g_combo_fired && g_hold_fg_ms && now_ms - g_hold_fg_ms >= 400) {
+    g_combo_fired = 1; g_set.fg = !g_set.fg; settings_save();
+    changed = live = 1;
+    notify(g_set.fg ? "LPZ Framegen: frame generation ON" : "LPZ Framegen: frame generation OFF");
+    if (log) fprintf(log, "atalho: frame gen %d\n", g_set.fg);
+  } else if (g_menu_open && !(b & (BT_L1 | BT_R1))) {
+    /* navegacao (com repeticao ao segurar cima/baixo) */
+    uint32_t nav = pressed;
+    if (b & (BT_UP | BT_DOWN)) {
+      if (pressed & (BT_UP | BT_DOWN)) g_repeat_ms = now_ms + 350;
+      else if (now_ms >= g_repeat_ms) { nav |= b & (BT_UP | BT_DOWN); g_repeat_ms = now_ms + 120; }
+    }
+    int nit = g_page ? NADV : NMAIN;
+    if (nav & BT_UP) { g_sel = (g_sel + nit - 1) % nit; if (g_page && !g_has_lsfg && g_sel == AV_FLUXO) g_sel--; changed = 1; }
+    if (nav & BT_DOWN) { g_sel = (g_sel + 1) % nit; if (g_page && !g_has_lsfg && g_sel == AV_FLUXO) g_sel++; changed = 1; }
+    int d = (pressed & BT_RIGHT) ? 1 : (pressed & BT_LEFT) ? -1 : (pressed & BT_CROSS) ? 1 : 0;
+    if (d) {
+      changed = live = 1; g_msg[0] = 0;
+      if (!g_page) switch (g_sel) {
+      case IT_FG: g_set.fg = !g_set.fg; break;
+      case IT_PRESET: {
+        int i = g_set.preset;
+        do i = (i + NPRESET + d) % NPRESET; while (i == PRESET_CUSTOM || (PRESETS[i].lsfg && !g_has_lsfg));
+        int old = g_set.modo; preset_apply(i);
+        if (g_set.modo != old) snprintf(g_msg, sizeof g_msg, "  Mode changes when the menu closes");
+      } break;
+      case IT_FPS: g_set.fps = !g_set.fps; break;
+      case IT_ADV: if (pressed & (BT_CROSS | BT_RIGHT)) { g_page = 1; g_sel = 0; } break;
+      case IT_CLOSE: if (pressed & BT_CROSS) { g_menu_open = 0; settings_save(); } break;
+      } else switch (g_sel) {
+      case AV_MODO: { int ci = 0; for (int q = 0; q < NCICLO; q++) if (MODO_CICLO[q] == g_set.modo) ci = q;
+        int tries = 0; do { ci = (ci + NCICLO + d) % NCICLO; } while (++tries < NCICLO && !g_has_lsfg && MODO_CICLO[ci] != 0 && MODO_CICLO[ci] != 7);
+        g_set.modo = MODO_CICLO[ci]; g_set.preset = PRESET_CUSTOM; } snprintf(g_msg, sizeof g_msg, "  Mode changes when the menu closes"); break;
+      case AV_FLUXO: g_set.fluxo = (g_set.fluxo + NFLUXO + d) % NFLUXO; g_set.preset = PRESET_CUSTOM; break;
+      case AV_RES: g_set.res = (g_set.res + NRES + d) % NRES;
+        if (g_set.res != g_res_boot) snprintf(g_msg, sizeof g_msg, "  Resolution applies after game restart");
+        break;
+      case AV_GFX: g_set.gfx = !g_set.gfx;
+        if (g_set.gfx != g_gfx_boot) snprintf(g_msg, sizeof g_msg, "  Graphics apply after game restart");
+        break;
+      case AV_SHARP: g_set.sharp = (g_set.sharp + NSHARP + d) % NSHARP; break;
+      case AV_FILA: g_set.fila = d > 0 ? (g_set.fila == 2 ? 3 : g_set.fila == 3 ? 0 : 2) : (g_set.fila == 3 ? 2 : g_set.fila == 2 ? 0 : 3); g_set.preset = PRESET_CUSTOM; break;
+      case AV_CMENU: do g_set.c_menu = (g_set.c_menu + NCOMBOS + d) % NCOMBOS; while (g_set.c_menu == g_set.c_fg); break;
+      case AV_CFG: do g_set.c_fg = (g_set.c_fg + NCOMBOS + d) % NCOMBOS; while (g_set.c_fg == g_set.c_menu); break;
+      case AV_BACK: if (pressed & (BT_CROSS | BT_LEFT)) { g_page = 0; g_sel = IT_ADV; } break;
+      }
+      if (g_set.preset != PRESET_CUSTOM && (g_set.modo != PRESETS[g_set.preset].modo || g_set.fila != PRESETS[g_set.preset].fila)) g_set.preset = PRESET_CUSTOM;
+    }
+    if (pressed & BT_CIRCLE) {                         /* O: na pagina avancada volta; na principal salva e fecha */
+      if (g_page) { g_page = 0; g_sel = IT_ADV; changed = 1; }
+      else { g_menu_open = 0; settings_save(); changed = live = 1; }
+    }
+    if (!g_menu_open && log) fprintf(log, "menu fechado (salvo)\n");
+  }
+  g_prev_b = b;
+  if (live) apply_live(pid);
+  if (changed) ui_push(pid);
+}

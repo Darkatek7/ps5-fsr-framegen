@@ -1,0 +1,14 @@
+#version 450
+// LPZ Framegen: copia os 32 bits crus de uma textura do jogo (vetores de movimento RG16F, profundidade R32F),
+// lida como 32_UINT, para uma imagem RGBA8 linear (1 byte por canal, sem perda) - diagnostico no PC.
+// Amostragem pelo vizinho mais proximo: a textura inteira (sw x sh) cabe em 1600x1000.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0, r32ui) uniform readonly uimage2D src;
+layout(binding = 1, rgba8) uniform writeonly image2D dst;
+layout(push_constant) uniform Params { int sw, sh; } pc;
+void main() {
+	ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+	if (p.x >= 1600 || p.y >= 1000) return;
+	ivec2 s = ivec2(p.x * pc.sw / 1600, p.y * pc.sh / 1000);
+	imageStore(dst, p, unpackUnorm4x8(imageLoad(src, s).x));
+}

@@ -1,0 +1,16 @@
+#version 460
+// Menoli capture - copia um buffer de tela do jogo (3840x2160 tiled) para 1920x1080 linear
+// (media 2x2), para a bancada de testes no PC.
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0, rgba8) uniform readonly image2D src;
+layout(buffer_reference, std430) writeonly buffer UBuf { uint v[]; };
+layout(push_constant) uniform PC { uint64_t dst; } pc;
+void main() {
+	ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+	if (p.x >= 1920 || p.y >= 1080) return;
+	ivec2 q = p * 2;
+	vec4 c = imageLoad(src, q) + imageLoad(src, q + ivec2(1, 0)) + imageLoad(src, q + ivec2(0, 1)) + imageLoad(src, q + ivec2(1, 1));
+	UBuf(pc.dst).v[p.y * 1920 + p.x] = packUnorm4x8(c * 0.25);
+}

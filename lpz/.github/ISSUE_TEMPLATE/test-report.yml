@@ -1,0 +1,92 @@
+name: Test report
+description: Tried LPZ Framegen on your console? Tell me how it went (it worked or it didn't).
+title: "[Test] "
+labels: ["test report"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping! LPZ Framegen has only been tested on one console so far, so every report helps.
+        Reports where it **worked** are just as useful as the ones where it didn't.
+
+  - type: dropdown
+    id: console
+    attributes:
+      label: Console
+      options:
+        - Base PS5 (Fat)
+        - Base PS5 (Slim)
+        - PS5 Pro
+    validations:
+      required: true
+
+  - type: input
+    id: firmware
+    attributes:
+      label: Firmware
+      placeholder: "e.g. 13.60"
+    validations:
+      required: true
+
+  - type: input
+    id: game
+    attributes:
+      label: Game ID and version
+      description: On the PS5, press Options on GTA VI > Information.
+      placeholder: "e.g. PPSA38500, 01.002.001"
+    validations:
+      required: true
+
+  - type: input
+    id: lpz
+    attributes:
+      label: LPZ Framegen version
+      placeholder: "e.g. v1.1.1"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: hdr
+    attributes:
+      label: HDR
+      options:
+        - "Off"
+        - "On"
+    validations:
+      required: true
+
+  - type: input
+    id: others
+    attributes:
+      label: Other payloads or patches loaded
+      description: Anything besides kstuff and elfldr (FPS unlockers, 120 Hz patches, etc.).
+      placeholder: "e.g. none / VI-Patch 1.6"
+
+  - type: dropdown
+    id: result
+    attributes:
+      label: Did it work?
+      options:
+        - "Yes, 60 FPS and it looks good"
+        - "Yes, but with visual problems"
+        - "No, it stays at 30 FPS"
+        - "No, the game crashes or the console freezes"
+    validations:
+      required: true
+
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: Notifications you saw, where the image looked wrong (car, HUD, aiming...), what you were doing. A short clip or screenshot helps a lot.
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log files
+      description: |
+        If it didn't work, attach these files from your PS5 (copy them with FTP, e.g. FileZilla on port 2121):
+        `/data/lpz/auto.txt`, `/data/lpz/boot3.txt` and `/data/lpz/mihawk.txt`.
+        Drag the files into this box.

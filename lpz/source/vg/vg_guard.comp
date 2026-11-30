@@ -1,0 +1,124 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+// GUARD (filtro como o dos apps de PC): o Lossless ja gerou o quadro no 3o buffer. Cada pixel dele e CONFERIDO:
+// a cor tem que existir na vizinhanca do lugar onde o movimento do jogo diz que ele estava no quadro atual ou no
+// anterior (teste de caixa min/max, como o antialiasing temporal). So o pixel que nao existe em nenhum dos dois
+// (fantasma inventado) e trocado pela versao segura (atual deslocado pelo vetor). O resto fica 100% Lossless.
+// monta o quadro gerado em 4K: busca no atual e no anterior pelo vetor do meio do caminho, com as checagens
+// (o atual confere? o anterior tem algo mais perto na frente?) e o HUD/legenda parado no lugar.
+layout(binding = 0) uniform sampler samp;
+layout(binding = 1) uniform texture2D prevt;   // quadro anterior (4K, do jogo)
+layout(binding = 2) uniform texture2D curt;    // quadro atual
+layout(binding = 3) uniform texture2D mvt;     // vetores do jogo
+layout(binding = 4) uniform texture2D dpt;     // profundidade do jogo (atual)
+layout(binding = 5) uniform texture2D pdt;     // profundidade do quadro anterior (nossa copia)
+layout(binding = 6) uniform texture2D uit;     // camada do HUD do jogo (4K, fundo preto)
+layout(std430, binding = 7) readonly buffer IDX { uint i[]; } idx;
+layout(std430, binding = 8) readonly buffer EXTB { uint e[]; } ext;
+layout(binding = 9, rgba8) uniform image2D outi;                // 3o buffer: entra o do Lossless, sai o final   // 3o buffer de tela
+const vec2 OS = vec2(3840.0, 2160.0);
+vec3 samp4k(texture2D t, vec2 o) { return textureLod(sampler2D(t, samp), (o + 0.5) / OS, 0.0).rgb; }
+// vetor "dilatado" (como no TAA): o do pixel mais PERTO da camera na vizinhanca 3x3 (cabelo pontilhado anda junto)
+void dil(ivec2 p, int RW, int RH, out vec2 m, out float d) {
+	d = -1.0; m = vec2(0.0);
+	for (int j = 0; j < 9; j++) {
+		ivec2 q = clamp(p + ivec2(j % 3 - 1, j / 3 - 1), ivec2(0), ivec2(RW - 1, RH - 1));
+		float dq = texelFetch(dpt, q, 0).x;
+		if (dq > d) { d = dq; m = texelFetch(mvt, q, 0).xy; }
+	}
+}
+float maxc(vec3 v) { return max(v.r, max(v.g, v.b)); }
+// quanto de HUD ha neste ponto (alfa ou cor da camada do HUD; o fundo dela e preto/transparente)
+float hudat(vec2 o) { vec4 u = texelFetch(uit, clamp(ivec2(round(o)), ivec2(0), ivec2(3839, 2159)), 0); return max(u.a, maxc(u.rgb)); }
+void main() {
+	ivec2 o = ivec2(gl_GlobalInvocationID.xy);
+	if (o.x >= 3840 || o.y >= 2160) return;
+	int RW = max(int(ext.e[0]), 1), RH = max(int(ext.e[1]), 1);
+	vec2 s = vec2(RW, RH) / OS;                                  // saida -> area desenhada
+	float k = float(RW) / float(pc.EW);
+	vec2 r = (vec2(o) + 0.5) * s - 0.5;
+	ivec2 ri = clamp(ivec2(round(r)), ivec2(0), ivec2(RW - 1, RH - 1));
+	// SAIDA RAPIDA (custo): HUD -> pixel do atual; cena parada ou longe de mudanca brusca de movimento -> fica o do
+	// Lossless sem conferir (e onde ele quase nunca erra). So perto da personagem/objetos que se movem diferente segue.
+	if (hudat(vec2(o)) > 0.02) { imageStore(outi, o, vec4(texelFetch(curt, o, 0).rgb, 1.0)); return; }
+	if (ext.e[2] < uint(RW * RH) / 4000u) return;
+	{
+		vec2 m0 = texelFetch(mvt, ri, 0).xy * k; float d00 = texelFetch(dpt, ri, 0).x;
+		float rr0 = clamp(length(m0) * 1.0 + 6.0, 6.0, 160.0);
+		bool near = false;
+		// 3 aneis: o do proprio movimento, um perto (12) e um longe (56 px da area desenhada): pega o fantasma que o
+		// Lossless deixa atras de algo RAPIDO (carro) mesmo quando o fundo ali esta quase parado
+		for (int j = 0; j < 12; j++) {
+			float an = float(j & 3) * 1.5708 + 0.785 + float(j >> 2) * 0.39;
+			float rj = j < 4 ? rr0 : j < 8 ? 12.0 : 56.0;
+			ivec2 q = clamp(ivec2(round(r + vec2(cos(an), sin(an)) * rj)), ivec2(0), ivec2(RW - 1, RH - 1));
+			vec2 mq = texelFetch(mvt, q, 0).xy * k; float dq = texelFetch(dpt, q, 0).x;
+			float rel = length(mq - m0);
+			// algo perto se move diferente o bastante para o fantasma dele chegar ate aqui
+			if ((rel > 2.0 + 0.2 * length(m0) && (j < 8 || rel * 0.8 + 6.0 > rj)) || dq > d00 * 1.6 + 1e-6 || d00 > dq * 1.6 + 1e-6) near = true;
+		}
+		if (!near) return;                                      // longe de bordas: o pixel do Lossless fica como esta
+	}
+	uint w = idx.i[ri.y * pc.EW + ri.x];
+	vec2 mh = vec2(0.0); float dh = 0.0;
+	if (w != 0u) { ivec2 sp = ivec2(int(w - 1u) % pc.EW, int(w - 1u) / pc.EW); mh = texelFetch(mvt, sp, 0).xy * k; dh = texelFetch(dpt, sp, 0).x; }   // vetor do proprio pixel (sem herdar do vizinho: chao junto do carro)
+	vec2 cr = r - mh * (1.0 - T), pr = r + mh * T;               // no atual / no anterior (area desenhada)
+	vec2 co = (cr + 0.5) / s - 0.5, po = (pr + 0.5) / s - 0.5;   // em pixels 4K
+	vec3 cs = samp4k(curt, co), ps = samp4k(prevt, po);
+	ivec2 cri = clamp(ivec2(round(cr)), ivec2(0), ivec2(RW - 1, RH - 1)), pri = clamp(ivec2(round(pr)), ivec2(0), ivec2(RW - 1, RH - 1));
+	vec2 mc = texelFetch(mvt, cri, 0).xy * k;
+	bool c_ok = length(mc - mh) < 1.0 + 0.1 * length(mh);
+	bool p_ok = texelFetch(pdt, pri, 0).x <= dh * 1.15 + 1e-5;
+	// busca fora da imagem (o chao escoando pela borda) nao vale
+	bool cin = all(greaterThanEqual(co, vec2(1.0))) && all(lessThan(co, OS - 2.0)) && all(greaterThanEqual(cr, vec2(0.0))) && all(lessThan(cr, vec2(RW - 1, RH - 1)));
+	bool pin = all(greaterThanEqual(po, vec2(1.0))) && all(lessThan(po, OS - 2.0)) && all(greaterThanEqual(pr, vec2(0.0))) && all(lessThan(pr, vec2(RW - 1, RH - 1)));
+	c_ok = c_ok && cin && hudat(co) < 0.02;                 // nao buscar pixel em cima do HUD
+	p_ok = p_ok && pin && hudat(po) < 0.02;
+	// HUD / legenda: igual no atual e no anterior no mesmo lugar, mas a cena ali se mexe e o pixel nao a acompanha
+	vec3 c0 = texelFetch(curt, o, 0).rgb, p0 = texelFetch(prevt, o, 0).rgb;
+	vec2 ms = texelFetch(mvt, ri, 0).xy * k;
+	vec3 pf = samp4k(prevt, vec2(o) + ms / s);
+	bool hud = maxc(abs(c0 - p0)) < 10.0 / 255.0 && maxc(abs(c0 - pf)) > 30.0 / 255.0 && length(ms) > 0.7;
+	// o atual confere: so ele (deslocado) - misturar com o anterior deixa membros/cabelo duplicados
+	vec3 outc = c_ok ? cs : p_ok ? ps : (hudat(co) < 0.02 ? cs : hudat(po) < 0.02 ? ps : c0);
+	vec3 G = imageLoad(outi, o).rgb;                          // o pixel que o Lossless gerou
+	// caixa de cores (min/max) na vizinhanca 3x3 do lugar certo no atual e no anterior
+	vec3 cmn = vec3(1.0), cmx = vec3(0.0), pmn = vec3(1.0), pmx = vec3(0.0);
+	for (int j = 0; j < 9; j++) {
+		vec2 off = vec2(float(j % 3 - 1), float(j / 3 - 1)) * 1.5;
+		vec3 a = samp4k(curt, co + off), b = samp4k(prevt, po + off);
+		cmn = min(cmn, a); cmx = max(cmx, a); pmn = min(pmn, b); pmx = max(pmx, b);
+	}
+	const float TOL = 0.045;
+	bool inC = all(greaterThanEqual(G, cmn - TOL)) && all(lessThanEqual(G, cmx + TOL));
+	bool inP = all(greaterThanEqual(G, pmn - TOL)) && all(lessThanEqual(G, pmx + TOL));
+	// PARADO NA TELA (a "mascara reativa" dos apps de PC): sombra e luz andam com o carro/camera, mas o vetor ali e o do
+	// asfalto. Se o pixel do gerador existe no MESMO lugar da tela no atual E no anterior, e coisa que acompanha a camera
+	// (carro, sombra dele): fica como o gerador fez. (Fantasma de algo que passou nao esta nos dois -> continua pego.)
+	vec3 smn = vec3(1.0), smx = vec3(0.0), tmn = vec3(1.0), tmx = vec3(0.0);
+	for (int j = 0; j < 9; j++) {
+		vec2 off = vec2(o) + vec2(float(j % 3 - 1), float(j / 3 - 1)) * 1.5;
+		vec3 a = samp4k(curt, off), b = samp4k(prevt, off);
+		smn = min(smn, a); smx = max(smx, a); tmn = min(tmn, b); tmx = max(tmx, b);
+	}
+	bool inS = all(greaterThanEqual(G, smn - TOL)) && all(lessThanEqual(G, smx + TOL)) &&
+	           all(greaterThanEqual(G, tmn - TOL)) && all(lessThanEqual(G, tmx + TOL));
+	bool judge = c_ok || p_ok;                                  // da para conferir (algum quadro de referencia vale)
+	bool bad = judge && !((c_ok && inC) || (p_ok && inP) || inS);   // inventado: nao existe em nenhum dos dois
+	vec3 res = G;
+	if (bad) {
+		res = c_ok ? cs : ps;                                   // versao segura (atual deslocado pelo vetor; senao o anterior)
+		// cabelo pontilhado (profundidade alternando entre vizinhos): mistura suave, o vetor nao tem o balanco do cabelo
+		float d0 = texelFetch(dpt, cri, 0).x; int flips = 0;
+		for (int j = 0; j < 4; j++) {
+			ivec2 q = clamp(cri + ivec2(j == 0 ? 1 : j == 1 ? -1 : 0, j == 2 ? 1 : j == 3 ? -1 : 0), ivec2(0), ivec2(RW - 1, RH - 1));
+			float dq = texelFetch(dpt, q, 0).x;
+			if (dq > d0 * 1.3 + 1e-6 || d0 > dq * 1.3 + 1e-6) flips++;
+		}
+		if (flips >= 3) res = (cs + ps) * 0.5;
+	}
+	if (hudat(vec2(o)) > 0.02) res = c0;                       // o proprio HUD: parado, do quadro atual
+	if (ext.e[2] < uint(RW * RH) / 4000u) res = G;             // cena parada no jogo (menu/pausa): fica o do Lossless
+	imageStore(outi, o, vec4(res, 1.0));
+}

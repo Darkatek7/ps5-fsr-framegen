@@ -1,0 +1,22 @@
+#version 450
+// LPZ Framegen: gravacao (diagnostico): copia (tamanho do destino) de uma textura (descritor do proprio jogo / nosso)
+// a partir de (x0, y0) pulando 'step' pixels: step 6 = quadro 4K inteiro reduzido para 640x360; step 1 = recorte.
+// org = x0 | y0 << 16 | modo << 28 | 1 << 31 (nunca 0). modo: 0 cor, 1 vetores (RG16F em pixels: 128 + 4*v),
+// 2 profundidade (R32F reversa: raiz quarta, para enxergar o longe)
+#extension GL_EXT_samplerless_texture_functions : require
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform texture2D src;
+layout(binding = 1, rgba8) uniform writeonly image2D dst;
+layout(push_constant) uniform Params { uint org, step; } pc;
+void main() {
+	ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+	if (any(greaterThanEqual(p, imageSize(dst)))) return;
+	ivec2 o = ivec2(int(pc.org & 0xffffu), int((pc.org >> 16) & 0xfffu));
+	uint mode = (pc.org >> 28) & 3u;
+	ivec2 q = o + p * int(pc.step);
+	vec4 c = all(lessThan(q, textureSize(src, 0))) ? texelFetch(src, q, 0) : vec4(0.0);
+	vec3 r = clamp(c.rgb, 0.0, 1.0);
+	if (mode == 1u) r = vec3(clamp(0.5 + c.r * (4.0 / 255.0), 0.0, 1.0), clamp(0.5 + c.g * (4.0 / 255.0), 0.0, 1.0), 0.0);
+	if (mode == 2u) r = vec3(sqrt(sqrt(clamp(c.r, 0.0, 1.0))));
+	imageStore(dst, p, vec4(r, 1.0));
+}

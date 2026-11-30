@@ -1,0 +1,26 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+// projecao do atual ate T: o mais perto (Z invertido: maior) vence -> chave = bits da profundidade + 1
+layout(binding = 0) uniform texture2D mvt;
+layout(binding = 1) uniform texture2D dpt;
+layout(std430, binding = 2) buffer KEY { uint k[]; } key;
+layout(std430, binding = 3) readonly buffer EXTB { uint e[]; } ext;
+
+// vetor "dilatado" (como no TAA): o do pixel mais PERTO da camera na vizinhanca 3x3 (cabelo pontilhado anda junto)
+void dil(ivec2 p, int RW, int RH, out vec2 m, out float d) {
+	d = -1.0; m = vec2(0.0);
+	for (int j = 0; j < 9; j++) {
+		ivec2 q = clamp(p + ivec2(j % 3 - 1, j / 3 - 1), ivec2(0), ivec2(RW - 1, RH - 1));
+		float dq = texelFetch(dpt, q, 0).x;
+		if (dq > d) { d = dq; m = texelFetch(mvt, q, 0).xy; }
+	}
+}
+void main() {
+	ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+	int RW = int(ext.e[0]), RH = int(ext.e[1]);
+	if (p.x >= RW || p.y >= RH) return;
+	vec2 m; float dd; dil(p, RW, RH, m, dd); m *= float(RW) / float(pc.EW);
+	ivec2 t = clamp(ivec2(round(vec2(p) + m * (1.0 - T))), ivec2(0), ivec2(RW - 1, RH - 1));
+	atomicMax(key.k[t.y * pc.EW + t.x], floatBitsToUint(max(dd, 0.0)) + 1u);
+}

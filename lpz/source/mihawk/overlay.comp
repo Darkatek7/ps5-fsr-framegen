@@ -1,0 +1,88 @@
+#version 450
+// Menoli overlay - contador de FPS desenhado no buffer de tela (4K, RGBA8, tiled).
+//   linha 1: "JOGO 30.0"  (quadros reais por segundo)
+//   linha 2: "TELA 60.0"  (reais + gerados)
+// Fonte 3x5, cada pixel da fonte vira um bloco de S x S pixels. Fundo escuro translucido.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0, rgba8) uniform image2D target;
+layout(push_constant) uniform Params {
+	uint real10;   // FPS real x10
+	uint tela10;   // FPS na tela x10
+	uint on;       // 0: nao desenha
+} pc;
+
+const int S = 7;                     // escala da fonte (4K)
+const int X0 = 48, Y0 = 48;          // canto do quadro
+const int CW = 4 * S, LH = 7 * S;    // largura de caractere (3 + espaco) e altura de linha
+const int NCH = 9, NLN = 2;
+const int PAD = 2 * S;
+const int W = NCH * CW + 2 * PAD - S, H = NLN * LH + 2 * PAD - 2 * S;
+
+// glifos 3x5, 15 bits (linha de cima nos bits altos)
+uint glyph(int c) {
+	switch (c) {
+	case 0: return 0x7B6Fu;  // 0
+	case 1: return 0x2C97u;  // 1
+	case 2: return 0x73E7u;  // 2
+	case 3: return 0x73CFu;  // 3
+	case 4: return 0x5BC9u;  // 4
+	case 5: return 0x79CFu;  // 5
+	case 6: return 0x79EFu;  // 6
+	case 7: return 0x7249u;  // 7
+	case 8: return 0x7BEFu;  // 8
+	case 9: return 0x7BCFu;  // 9
+	case 10: return 0x0002u; // .
+	case 11: return 0x126Eu; // J (aprox.)
+	case 12: return 0x7B6Fu; // O
+	case 13: return 0x796Fu; // G
+	case 14: return 0x7492u; // T
+	case 15: return 0x79E7u; // E
+	case 16: return 0x4927u; // L
+	case 17: return 0x2BEDu; // A
+	default: return 0u;      // espaco
+	}
+}
+int digit(uint v, int place) { return int((v / place) % 10u); }
+// caractere da posicao i na linha l
+int charAt(int l, int i) {
+	uint v = l == 0 ? pc.real10 : pc.tela10;
+	if (v > 9999u) v = 9999u;
+	if (i == 0) return l == 0 ? 11 : 14;   // J / T
+	if (i == 1) return l == 0 ? 12 : 15;   // O / E
+	if (i == 2) return l == 0 ? 13 : 16;   // G / L
+	if (i == 3) return l == 0 ? 12 : 17;   // O / A
+	if (i == 4) return 18;                 // espaco
+	if (i == 5) return v >= 1000u ? digit(v, 1000) : 18;
+	if (i == 6) return digit(v, 100);
+	if (i == 7) return digit(v, 10);
+	return -1;                             // i == 8 trata abaixo (".x")
+}
+void main() {
+	if (pc.on == 0u) return;
+	ivec2 q = ivec2(gl_GlobalInvocationID.xy);
+	if (q.x >= W || q.y >= H) return;
+	ivec2 p = ivec2(X0, Y0) + q;
+	vec4 bg = imageLoad(target, p);
+	vec4 c = mix(bg, vec4(0.0, 0.0, 0.0, 1.0), 0.6);
+	ivec2 t = q - ivec2(PAD);
+	if (t.x >= 0 && t.y >= 0) {
+		int l = t.y / LH, i = t.x / CW;
+		int fx = (t.x % CW) / S, fy = (t.y % LH) / S;
+		if (l < NLN && i < NCH && fx < 3 && fy < 5) {
+			uint g = 0u;
+			if (i == 8) {
+				// ".d": ponto no comeco da celula seguinte e o decimo
+				uint v = l == 0 ? pc.real10 : pc.tela10;
+				g = glyph(digit(min(v, 9999u), 1));
+			} else {
+				g = glyph(charAt(l, i));
+			}
+			bool on = ((g >> uint(14 - (fy * 3 + fx))) & 1u) != 0u;
+			if (on) c = l == 0 ? vec4(1.0, 1.0, 1.0, 1.0) : vec4(0.35, 1.0, 0.45, 1.0);
+		}
+		// ponto decimal entre a celula 7 e 8
+		int dx = t.x - 8 * CW + S, dy = t.y % LH;
+		if (t.y / LH < NLN && dx >= 0 && dx < S && dy >= 4 * S && dy < 5 * S) c = t.y / LH == 0 ? vec4(1.0) : vec4(0.35, 1.0, 0.45, 1.0);
+	}
+	imageStore(target, p, c);
+}
