@@ -1,0 +1,4 @@
+out/
+*.o
+tools/recon/out/
+tools/recon/*.elf
