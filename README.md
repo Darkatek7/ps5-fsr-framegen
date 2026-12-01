@@ -17,6 +17,10 @@ passes in that place.
 - SDR and HDR. In HDR the game's motion vectors no longer exist when the frame is shown, so a small block
   appended to the game's own command buffer copies them right after the game's upscaler ran.
 - The game's HUD layer is left alone (it is neither interpolated nor dragged along with the scene).
+- The game's frames have a darker outermost two rows and columns, which FSR would drag into the picture as a thin
+  line at camera turns: a small pass repairs them before FSR reads them.
+- The copy of the motion vectors arms itself about 40 s after the game's start, and menus and the console's
+  control center recover by themselves (FSR gets zero vectors while the game's upscaler is not called).
 - Every stage is compared with the same shaders run on the PC (lavapipe) or with a model of the pass
   (`tools/fsr/check-*.py`).
 
@@ -24,11 +28,13 @@ passes in that place.
 
 - Tested on **one console**: a PS5 Slim on firmware 13.00, title `PPSA38500` version 01.002.001. Addresses are
   tied to that title version. No PS5 Pro.
-- 7 to 8 ms of GPU time per game frame at 4K. In heavy scenes the game no longer holds its 30 frames a second
-  (about 27 at the heaviest place tried).
-- At very fast camera turns there are artefacts: stepped object edges, a thin line near the screen border (the
-  game's frames have a dark border; the fix for it, `FSR_EDGE=1`, crashes the game on the console) and short
-  displaced fragments.
+- 5.4 to 6 ms of GPU time per game frame at 4K (7 in dense foliage), with the optical flow cut at its second
+  finest level (`FSR_OF=lite`; the full flow takes 2 ms more and looks the same on this game). In heavy scenes the
+  game still does not hold its 30 frames a second (up to 36 ms a frame at the heaviest places tried).
+- At very fast camera turns stock FSR 3 leaves artefacts that are still there: a step where the previous frame's
+  sample leaves the screen (half the motion inside the edge the picture comes in from), short dashes and stepped
+  edges beside near objects, blocky patches at the edge the picture leaves through, and a faint outline on the
+  HUD icons' translucent rings. One of FSR's own inconsistencies in that area is patched (`FSR_DM=1`).
 - No scene change detection, fixed camera constants, no FSR upscaler yet, FSR's HDR colour settings untouched.
 - FSR 4 is not possible: it ships only as signed Windows binaries.
 
@@ -49,14 +55,17 @@ Docker is all that is needed.
 
 ```sh
 tools/docker-build.sh                 # LPZ as upstream builds it -> out/lpz_framegen.elf
-FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy FSR_HUD=layer tools/fsr/build-test.sh   # -> out/lpz_framegen_fsrtest.elf
+FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy FSR_HUD=layer FSR_DM=1 FSR_BORDER=repair FSR_OF=lite \
+  tools/fsr/build-test.sh             # the released build -> out/lpz_framegen_fsrtest.elf
 tools/fsr/docker-build.sh fi of up    # optional: every FSR pass alone -> out/fsr/, with a table of which ones fit
 ```
 
 The second command builds the passes it needs by itself. The third exits non-zero because three of the 28 passes
 do not fit LPZ's sequence builder as they are (the table says which and why).
 
-The test build is LPZ with one more mode (`modo=fsrteste`, `preset=3` in `/data/lpz/config.txt`). Without
+The test build is LPZ with one more mode (`modo=fsrteste`, `preset=3` in `/data/lpz/config.txt`; the
+[releases](https://github.com/Darkatek7/ps5-fsr-framegen/releases) carry the built payload, a config and its
+checksum). `tools/fsr/build-test.sh` lists the other options at its top. Without
 `-DLPZ_FSR` the payloads are byte for byte this repository's normal LPZ build. See `lpz/README.md` for how LPZ is installed
 and started.
 

@@ -21,11 +21,15 @@ one, with a model of the pass ("What ran of the complete interpolation" below). 
 (`FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy`): there the game's vectors are gone at the flip, so a block appended to the
 game's command buffer copies them right after the upscaler call and FSR reads the copy ("Still open", HDR). The
 copy arms itself through a ladder of checks, the copy image is cleared after use (no stale vectors in menus), and
-the game's HUD layer is left alone (`FSR_HUD=layer`). **That build ("c7c") ran 25 minutes in HDR**, through a pause
-menu and a restart of the game, with no failed check. Not there: scene change detection, per-frame constants (near,
-field of view), FSR's HDR colour settings, a cheaper list for heavy scenes (7.0 to 8.1 ms; the game falls to about
-27 frames a second at the heaviest place found), a cure for the artefacts of very fast turns that runs on the
-console (the border fix `FSR_EDGE=1` kills the game there), and the upscaler.
+the game's HUD layer is left alone (`FSR_HUD=layer`). **The release build ("f1": that plus `FSR_DM=1
+FSR_BORDER=repair FSR_OF=lite`) ran 30 minutes in HDR** after four launches, through pause menus, LPZ's menu and the
+console's control center, with no failed check ("The release build" under "Still open"): the frames' dark border
+is repaired before FSR reads it (no thin line at turns), the disocclusion mask tests the half vector (fewer doubled
+fragments near the edge), and the optical flow stops at level 1 (the list takes 5.4 to 6.0 ms, 7 in dense
+foliage). Not there: scene change detection, per-frame constants (near, field of view), FSR's HDR colour settings,
+the upscaler, and a cure for what stock FSR leaves at very fast turns (a step where the previous frame's sample
+leaves the screen, dashes beside near silhouettes, blocky patches at the edge the picture leaves through). In heavy
+scenes the game still falls below 30 frames a second (up to 36 ms a frame).
 
 The owner writes German: answer in German. Code, comments, commit messages and docs are English. That includes
 `lpz/`: its comments and its log, toast and generator strings were translated from upstream's Portuguese on
@@ -102,8 +106,13 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   alone; `check-hud.py`), `FSR_AUTO=0` (arming by trigger file only; the default arms by itself),
   `FSR_CLEAR=0` (no clear of the copy image and no fresh count), `FSR_PROF=1` (a GPU clock after every pass;
   `/data/lpz/fsr_prof` writes `fsr_prof.txt`, `check-prof.py` labels it) and `FSR_EDGE=1` (`ffx-edge.patch`:
-  **crashes the game on the console**, see "Still open"). The build that runs is
-  `FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy FSR_HUD=layer`. Every test build ends with `listlint.py`, which rebuilds
+  **crashes the game on the console**, see "Still open"); `FSR_INSET=2` (FSR's rects inset by two texels,
+  constants only: removes the edge line, costs accuracy elsewhere), `FSR_DM=1` (`ffx-dm.patch`: the disocclusion
+  mask's off-screen test on the half vector), `FSR_BORDER=repair` (`border_repair.comp`: the game frames' dark
+  outer two rows and columns replaced by the third at the start of every list; not with `FSR_EDGE` or
+  `FSR_INSET`; `check-border.py`) and `FSR_OF=lite` or `off` (the optical flow without level 0's search and
+  filter, or none at all; pass list only). The build that runs, and the one released, is
+  `FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy FSR_HUD=layer FSR_DM=1 FSR_BORDER=repair FSR_OF=lite`. Every test build ends with `listlint.py`, which rebuilds
   the per-frame lists with the injector's own builder on the PC and checks packet framing, every address and every
   pass's descriptors against its kernel (`--selftest`: 14 injected faults). The default uses the original
   pass-through hook. Creating
@@ -170,7 +179,12 @@ checkout `~/ps5-mcp`, which holds the console's address). Use its tools, not ad-
   answered, `ps5_stick` does not reach the game. The tools run one after another: a screenshot cannot be taken
   while a stick is held, so the moving picture is judged from captures.
 - Closing the game leaves LPZ's residents (`payload.elf`, waiting in `nanslp`); kill those before sending another
-  build, never the one in state 2 without a wait channel (RemoteEye).
+  build, never the one in state 2 without a wait channel (RemoteEye). After the game closes the old launcher sends
+  another boot3: list the processes again after killing and kill that one too, or it races the new build's boot3
+  (seen once: `main pool ... rc=-1` and "start refused cleanly").
+- A capture: create `/data/lpz/capturar` first, then hold the stick about 8 s; shorter holds capture after the
+  camera has stopped. The window of the HUD captures is the top right of the screen, so only the top and right
+  edges are ever judged.
 - **The game's code pages are execute-only.** Code put into them (LPZ's routine, the upscaler hook) cannot read
   its own bytes: no tables, no string constants, no `.rodata` next to the code. A hook that indexed two
   three-byte tables crashed the game at its first call (`App Crash`, reason `0xa0020328`), several runs in a row;
@@ -532,8 +546,49 @@ Still open before anything useful runs:
     that moves between runs would fit a texture with base 0 fetched at a texel offset (the scan lists a depth
     candidate with base 0 in the start-up screens), which the stock kernel would then have to skip; a guess.
     The first two crashes cost a run each because c6 changed three things at once: change one piece per build.
-  - LPZ's own `payload.elf` (not the game) died with SIGSEGV at the game's launch in three of five starts of that
-    night, at 0x800485090 or near it; boot3's and the launcher's work was done each time. Not looked at.
+  - LPZ's own `payload.elf` (not the game) died with SIGSEGV at almost every launch of the game, at 0x800485090 or
+    near it. It was boot3, after its last log line: it returned from `main` right after a toast, the SDK's crt then
+    unloads the libraries it loaded for the payload, and a thread in one of them was still running (thread name
+    "SceLibcI_Thr"; which library is inferred, not shown). Upstream has the same ending. boot3 now leaves with
+    `sleep(1); _exit()`: four launches of four without the fault, boot3's exit logged as `exit_value=0`.
+  **The release build** (f1, 2026-12-01, HDR; `stream-measure.md` from "The edge line by constants" on). What the
+  day's builds showed, each one change against a build that ran:
+  - **The edge line by constants** (`FSR_INSET=2`, c8): runs, and the line goes (the dark column in 2% and 0% of the
+    rows, as in the real frame; c7c 20 to 34%). But FSR maps the game's vectors, depth and mask onto the inset rect,
+    up to 2 px off: against a true mid frame (a synthetic turn, `out/score` of the day, not in the repository) 13 to
+    25% more pixels off in the rest of the frame. Not used.
+  - **The displaced fragments** have two causes, both stock FSR. (A) `fi_disocclusion_mask` tests the full vector
+    from the interpolated position, though the field holds the half vector and `fi_interpolate` samples with it:
+    in the strip from |v|/2 to |v| inside the edge, a frame is forced to "visible" (a wire drawn twice).
+    `FSR_DM=1` halves the errors there on the synthetic turn (70780 to 30192 pixels off by more than 24 codes at
+    400 px a frame). **A patched kernel can run**: c9 did, and where the two kernels differ the console equals the
+    patched one in 100% of 5048 and 6419 texels (c9m, `check-fg.py`'s `mask_variant`). (B) Beside near silhouettes
+    FSR rejects a frame when one bilinear tap of four is nearer, and inpaints: no cheap cure (near, field of view,
+    dilation, no inpainting: none helps or all are worse). The stepped silhouettes are probably the same.
+  - **The border repaired** (`FSR_BORDER=repair`, b1): two passes of a small kernel of ours overwrite the outer two
+    rows and columns of the current and the previous game frame with the third. On the PC the chain then equals
+    stock FSR on frames without the border, bit for bit. On the console the current frame's border is 0.0% darker
+    than the third row in every capture (17% and 8.5% without), the line's measure is the current frame's (8/6,
+    7/9, 2/1%; 27/16% without), GPU time unchanged. Only the top and right edges are in the captures. LPZ's own
+    passes wrote the game's buffers before (boxcopy, overlay); new was writing their outermost texels.
+  - **What the repair uncovers** is stock FSR: a step at x = W - |v|/2, where the previous frame's sample leaves the
+    screen and the 50/50 blend becomes the current frame alone. It shows where the two frames disagree under the
+    game's vectors; the dark line sat on the same column. No constant moves it. At a turn with a vertical part the
+    band at the edge the picture LEAVES through holds blocky patches (the field there has no entry of the current
+    frame), in every variant alike. A faint outline on the HUD icons' translucent ring is the current scene showing
+    through HUD texels that are copied whole.
+  - **A cheaper optical flow** (`FSR_OF`): the flow changes at most 6.6% of a fast turn's pixels on this game. lite
+    (no level-0 search and filter) differs from full in 0.004 to 0.4% of the pixels and is equal against the true
+    mid frame; off costs 3 to 8% mean error in content the game's vectors do not describe (shadows, water, smoke).
+    On the console the list is 7.6 / 8.0 ms (standing / turning) with the full flow, 5.5 / 6.0 with lite, 4.3 / 4.7
+    with off. The game's late frames fell standing and walking, not while turning at the deck house (about 35 ms a
+    frame either way): there the game itself is the limit.
+  - **f1's acceptance run**: four launches (armed at t=39 each time), then 30.8 minutes by the log: 174 of 184
+    ten-second lines all fresh, the other ten in two pause menus, LPZ's menu and the console's control center, fresh
+    again by itself each time; no failed check. List 5.4 to 6.0 ms on the deck, up to 7.1 (mean) in dense trees;
+    game 33.3 to 36.3 ms a frame, 0 to 83% late (worst on a forested island). One capture at 228 px: HUD left alone,
+    border repaired, line 5% / 3%. Not judged: the moving picture by eye, a left turn's HUD, the left and bottom
+    edges, driving on a road.
 - **GPU time in heavier scenes.** In the marker run's scene (night, a house with a deck, cutscene cameras) the
   game no longer held 33.3 ms with the `fg` list's 7 ms: 34 to 37 ms on average and 43 to 90% of its frames late,
   from before the first marker was armed. The c4 run at the same house by day: 33.3 ms and 0 to 3% late before
@@ -571,7 +626,9 @@ Still open before anything useful runs:
   harm; 256 MiB is tried (above). `tools/fsr/build-test.sh` writes the cut the sequence needs into
   `out/fsr/fsr_pool.h` (`FSR_POOL_CUT`, test build only). The upscaler's targets are not summed yet.
 - **GPU time.** ps5-framegen reports 2.1 to 2.5 ms for flow and its own interpolation together; the list here
-  takes 7 to 8 ms. Where it goes is measured pass by pass (above, "GPU time in heavier scenes").
+  takes 7 to 8 ms with the full flow, 5.4 to 6.0 with `FSR_OF=lite` (the release build), 4.3 to 4.7 without a flow.
+  Where it goes is measured pass by pass (above, "GPU time in heavier scenes"); what is left is the interpolation
+  (3.8 to 4.4 ms, `fi_interpolate` alone 1.8 to 2.0).
 - HDR: FSR's passes must see the same colour the display gets. LPZ's descriptor trick covers reading and writing
   the 10-bit buffers; what FSR needs on top (its HDR and tonemapping settings) is not worked out. Prepare luma has
   a PQ path (transfer function 1, with the display's peak luminance); it is not tried.

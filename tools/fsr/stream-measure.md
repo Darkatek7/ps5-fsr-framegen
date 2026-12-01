@@ -993,15 +993,15 @@ The edge line comes from the frames, not from FSR: PPSA38500's final frames are 
 columns (15 to 26% in the outermost, 8 to 15% in the second on the run 38 captures), and `fi_interpolate` drags that
 border half the motion inwards. `FSR_EDGE=1` patched the interpolation (and killed the game on the console);
 `FSR_INSET=2` moved FSR's rects (and remapped vectors, depth and mask by up to 2 pixels everywhere near the edges:
-13 to 25% more error than stock in the rest of the frame against a true mid frame, `out/score/REPORT.md` of the parent
-checkout). This option repairs the input instead: `tools/fsr/border_repair.comp` overwrites the outer two rows and
+13 to 25% more error than stock in the rest of the frame against a true mid frame: a synthetic camera turn, scratch work of 2026-12-01
+that is not in the repository). This option repairs the input instead: `tools/fsr/border_repair.comp` overwrites the outer two rows and
 columns of the game's frames with the third (rows 0 and 1 take row 2, rows h-2 and h-1 take h-3, the same for columns,
 the corners the texel (2, 2) and its mirrors), in the display buffers themselves, before any pass reads them. Every FSR
 pass then runs as it is, stock, on frames without the border, and the real frames on screen lose the border too, so
 real and generated frames agree at the edge. With stock FSR they do not while the camera moves: the generated frame's
 edge is interpolated from texels further in (run 38: its outer rows and columns 0 to 2.6% darker than the third, the
 current frame's 18 to 26%), so the edge alternates between dark and light; at a still camera both keep the border
-(`out/score/REPORT.md`, finding 4).
+(the same synthetic test).
 
 Build: `FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy FSR_HUD=layer FSR_BORDER=repair tools/fsr/build-test.sh` (b1: c7c plus
 the repair), the same with `FSR_DM=1` (b2: c9 plus the repair). It combines with `FSR_PROF=1` and the capture options;
@@ -1076,7 +1076,7 @@ list lint passes. The manifest differs in `border`, two `chain` entries, the pas
   is 0. Changes more than 200 pixels from an edge all come through the optical flow, whose luma pyramid sees the border:
   with the stock run's flow given to the repair run, none. The generated frame's outer rows and columns are as light
   as the third with and without the repair.
-- **Against a true mid frame** (the synthetic turn of `out/score/synth2.py`, copied, not changed: three layers with
+- **Against a true mid frame** (the synthetic turn of that scratch test, copied, not changed: three layers with
   parallax, both frames with the game's border x0.83 / x0.915, scored against the exact border-free mid frame; zero
   flow unless "on"). Max over RGB of |out - mid| in 8-bit codes; MAE, and > 8 counts. "stocknb" is stock on frames
   without any border (the ideal); the repair is stock on frames whose border is replaced by the third row, so its outer
