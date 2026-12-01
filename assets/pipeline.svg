@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 420" role="img" aria-label="What runs every game frame: the game's frames, motion vectors, depth and HUD layer go through FSR 3's optical flow and frame interpolation on the PS5's GPU; the display gets the game's frame, a generated frame and the next game frame at 60 Hz.">
+  <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#5eead4"/>
+    </marker>
+    <style>
+      text { font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+      .h { font-size: 11px; font-weight: 600; letter-spacing: 1.2px; fill: #94a3b8; }
+      .t { font-size: 15px; font-weight: 600; fill: #f1f5f9; }
+      .s { font-size: 12px; fill: #cbd5e1; }
+      .f { font-size: 12px; fill: #94a3b8; }
+      .b { fill: #1e293b; stroke: #334155; }
+      .g { fill: #134e4a; stroke: #0d9488; }
+      .o { fill: #78350f; stroke: #f59e0b; }
+    </style>
+  </defs>
+  <rect width="1000" height="420" rx="16" fill="#0f172a"/>
+
+  <text class="h" x="24" y="40">FROM THE GAME, EVERY FRAME</text>
+  <rect class="b" x="24" y="58" width="260" height="56" rx="8"/>
+  <text class="t" x="40" y="82">Frame k−1 and frame k</text>
+  <text class="s" x="40" y="101">the display buffers, SDR or 10-bit HDR</text>
+  <rect class="b" x="24" y="126" width="260" height="56" rx="8"/>
+  <text class="t" x="40" y="150">Motion vectors</text>
+  <text class="s" x="40" y="169">copied right after the game's upscaler</text>
+  <rect class="b" x="24" y="194" width="260" height="56" rx="8"/>
+  <text class="t" x="40" y="218">Depth</text>
+  <text class="s" x="40" y="237">read through the game's own descriptor</text>
+  <rect class="b" x="24" y="262" width="260" height="56" rx="8"/>
+  <text class="t" x="40" y="286">HUD layer</text>
+  <text class="s" x="40" y="305">its pixels stay the game's own</text>
+
+  <path d="M290 188 H342" stroke="#5eead4" stroke-width="2" fill="none" marker-end="url(#a)"/>
+
+  <text class="h" x="350" y="40">ON THE PS5'S GPU, ABOUT 6 MS</text>
+  <rect class="b" x="350" y="58" width="330" height="40" rx="8"/>
+  <text class="t" x="366" y="83">Border repair</text>
+  <text class="s" x="476" y="83">the frames' dark outer rows</text>
+  <rect class="g" x="350" y="110" width="330" height="72" rx="8"/>
+  <text class="t" x="366" y="136">FSR 3 optical flow</text>
+  <text class="s" x="366" y="155">luma pyramid, block search, filter</text>
+  <text class="s" x="366" y="171">20 passes</text>
+  <rect class="g" x="350" y="194" width="330" height="124" rx="8"/>
+  <text class="t" x="366" y="220">FSR 3 frame interpolation</text>
+  <text class="s" x="366" y="240">reconstruct and dilate, vector fields,</text>
+  <text class="s" x="366" y="256">disocclusion mask, interpolate, inpaint</text>
+  <text class="s" x="366" y="280">10 passes on the game's vectors and depth,</text>
+  <text class="s" x="366" y="296">and the optical flow where those fall short</text>
+
+  <path d="M686 188 H738" stroke="#5eead4" stroke-width="2" fill="none" marker-end="url(#a)"/>
+
+  <text class="h" x="746" y="40">ON SCREEN, 60 HZ</text>
+  <rect class="b" x="746" y="58" width="230" height="72" rx="8"/>
+  <text class="t" x="762" y="90">Frame k−1</text>
+  <text class="s" x="762" y="110">the game's</text>
+  <rect class="o" x="746" y="152" width="230" height="72" rx="8"/>
+  <text class="t" x="762" y="184">Generated frame</text>
+  <text class="s" x="762" y="204">half-way between the two</text>
+  <rect class="b" x="746" y="246" width="230" height="72" rx="8"/>
+  <text class="t" x="762" y="278">Frame k</text>
+  <text class="s" x="762" y="298">the game's</text>
+  <path d="M861 132 V148 M861 226 V242" stroke="#64748b" stroke-width="2" stroke-dasharray="3 3" fill="none"/>
+
+  <line x1="24" y1="346" x2="976" y2="346" stroke="#1e293b"/>
+  <text class="f" x="24" y="372">The passes are AMD's shaders (FidelityFX SDK v2.4.0, MIT), compiled on a PC with glslang and Mesa RADV to code for the PS5's GPU.</text>
+  <text class="f" x="24" y="392">There is no Vulkan on the console: the payload writes the GPU command lists itself and runs them at every flip.</text>
+</svg>

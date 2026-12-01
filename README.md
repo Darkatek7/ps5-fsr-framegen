@@ -1,55 +1,109 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
+<p align="center"><img src="assets/icon.svg" width="72" height="72" alt=""></p>
 
-# ps5-fsr-framegen
+<h1 align="center">ps5-fsr-framegen</h1>
 
-AMD FidelityFX Super Resolution 3 **frame generation** (frame interpolation plus optical flow) injected into a
-running game on a jailbroken PS5. Experimental: one title, one firmware, a test build.
+<p align="center">
+  <b>AMD FSR 3 frame generation on a jailbroken PS5.</b><br>
+  A 30 fps game on a 60 Hz screen, every second frame made by FidelityFX frame interpolation<br>
+  on the game's own motion vectors and depth. SDR and HDR.
+</p>
 
-It is built on [LPZ-Framegen](https://github.com/Lilpez/LPZ-Framegen), which is imported under `lpz/` and does the
-injection, the menu and the display handling. LPZ runs its own interpolators; this project puts the FidelityFX
-passes in that place.
+<p align="center">
+  <a href="https://github.com/Darkatek7/ps5-fsr-framegen/releases"><img alt="release" src="https://img.shields.io/github/v/release/Darkatek7/ps5-fsr-framegen?include_prereleases&label=release&color=0d9488"></a>
+  <img alt="licence" src="https://img.shields.io/badge/licence-GPL--3.0--or--later-0d9488">
+  <img alt="console" src="https://img.shields.io/badge/console-base%20PS5%2C%20firmware%2013.00-334155">
+  <img alt="title" src="https://img.shields.io/badge/title-PPSA38500%2001.002.001-334155">
+</p>
 
-## What works
+<!-- COMPARISON -->
 
-- All of FSR 3's frame interpolation and optical flow (FidelityFX SDK v2.4.0, the MIT part) compiled on a PC to
-  code for the PS5's GPU and run on the console on every game frame: 20 optical-flow passes (22 with the full
-  flow) and 10 interpolation passes, on the game's own motion vectors and depth.
-- SDR and HDR. In HDR the game's motion vectors no longer exist when the frame is shown, so a small block
-  appended to the game's own command buffer copies them right after the game's upscaler ran.
-- The game's HUD layer is left alone (it is neither interpolated nor dragged along with the scene).
-- The game's frames have a darker outermost two rows and columns, which FSR would drag into the picture as a thin
-  line at camera turns: a small pass repairs them before FSR reads them.
-- The copy of the motion vectors arms itself about 40 s after the game's start, and menus and the console's
-  control center recover by themselves (FSR gets zero vectors while the game's upscaler is not called).
-- The stages are compared with the same shaders run on the PC (lavapipe) or with a model of the pass
-  (`tools/fsr/check-*.py`): all of them in SDR with the full optical flow; in HDR the vector copy, the game
-  vector field, the disocclusion mask, the HUD rule and the border repair. Not compared in HDR: the
-  interpolation's optical-flow vector field (the cut flow's vectors themselves are as expected on the console).
+<p align="center"><img src="assets/pipeline.svg" width="900" alt="The game's frames, motion vectors, depth and HUD layer go through FSR 3's optical flow and frame interpolation on the PS5's GPU; the display gets a generated frame between every two game frames."></p>
 
-## What does not
+There is no FSR for the PS5 and no Vulkan on it. This project takes the open part of AMD's FidelityFX SDK (FSR 3's
+frame interpolation and optical flow, MIT), compiles its shaders on a PC to machine code for the PS5's GPU and
+runs them inside a running game, from GPU command lists the payload writes itself. It is built on
+[LPZ-Framegen](https://github.com/Lilpez/LPZ-Framegen), which does the injection, the menu and the display
+handling; LPZ runs its own interpolators, and this project puts the FidelityFX passes in that place.
 
-- Tested on **one console**: a PS5 Slim on firmware 13.00, title `PPSA38500` version 01.002.001. Addresses are
-  tied to that title version. No PS5 Pro.
-- 5.4 to 6 ms of GPU time per game frame at 4K (7 in dense foliage), with the optical flow cut at its second
-  finest level (`FSR_OF=lite`; the full flow takes 2 ms more and looks the same on this game). In heavy scenes the
-  game still does not hold its 30 frames a second (up to 36 ms a frame at the heaviest places tried).
-- At very fast camera turns stock FSR 3 leaves artefacts that are still there: a step where the previous frame's
-  sample leaves the screen (half the motion inside the edge the picture comes in from), short dashes and stepped
-  edges beside near objects, blocky patches at the edge the picture leaves through, and a faint outline on the
-  HUD icons' translucent rings. One of FSR's own inconsistencies in that area is patched (`FSR_DM=1`).
-- No scene change detection, fixed camera constants, no FSR upscaler yet, FSR's HDR colour settings untouched.
-- FSR 4 is not possible: it ships only as signed Windows binaries.
+**Experimental.** One title, one title version, tested on one console. It patches the memory of a running game.
 
-`CLAUDE.md` is the project's lab notebook: what was measured, on which run, and what is still open.
+## What you get
 
-## Layout
-
-| Path | What |
+| | |
 |---|---|
-| `lpz/` | LPZ-Framegen, imported with `git subtree` (GPL-3.0-or-later), its comments and log texts translated from Portuguese to English. Changes for FSR are behind `LPZ_FSR`. |
-| `tools/fsr/` | Building FSR's passes for the PS5's GPU, the pass sequence, the hook behind the game's upscaler, the PC reference and the check scripts. |
-| `tools/recon/` | Read-only probes. |
-| `tools/sdk/`, `tools/radv22/` | Container images for the builds. |
+| **60 frames on screen** | A generated frame between every two game frames, from all ten passes of FSR 3's frame interpolation and twenty of its optical flow, on every game frame. |
+| **HDR** | Works with HDR on, on 10-bit display buffers. In HDR the game's motion vectors are gone by the time a frame is shown, so a small block appended to the game's own command buffer copies them right after the game's upscaler ran. |
+| **A HUD that stays put** | The game's HUD layer is neither interpolated nor dragged along with the scene, in the current frame and in the one before. |
+| **No line at the edge** | The game's frames have dark outermost rows and columns, which FSR would pull into the picture at camera turns. A small pass repairs them first. |
+| **About 6 ms of GPU time** | 5.4 to 6.1 ms per game frame at 4K, 7 in dense foliage. |
+| **A menu** | LPZ's in-game menu with an "FSR 3" preset beside LPZ's own modes. Switching between them works while the game runs. |
+| **Checked, stage by stage** | The stages of the chain were captured on the console and compared with the same shaders run on a PC, or with a model of the pass: all of them in SDR, and in HDR all but the interpolation's optical-flow vector field. |
+
+## Requirements
+
+| | |
+|---|---|
+| Console | A base PS5 (tested: a Slim on firmware **13.00**), jailbroken. No PS5 Pro. |
+| Homebrew | kstuff, an ELF loader on port 9021, and a payload manager if the payload is to load by itself. |
+| Game | Title **`PPSA38500`, version 01.002.001**. Every address is tied to that title version; anything else is refused or will not work. |
+| Display | 60 Hz, SDR or HDR. |
+
+## Install
+
+1. Take `ps5-fsr-framegen-<version>.elf` and `config.txt` from the
+   [latest release](https://github.com/Darkatek7/ps5-fsr-framegen/releases) and check them against `SHA256SUMS`.
+2. Copy `config.txt` to `/data/lpz/config.txt` on the console (FTP).
+3. Send the payload **with the game closed** (a payload manager's autoload entry, or by hand to port 9021), then
+   start the game.
+
+Frame generation comes on a few seconds after the game has loaded. About 40 seconds in, the copy of the game's
+motion vectors arms itself; until then, and in menus, FSR runs on zero vectors. Do not run another FPS unlocker or
+frame generation payload beside it.
+
+To remove it: take the payload out of the autoload list and delete `/data/lpz/`.
+
+## Using it
+
+| Hold | |
+|---|---|
+| **L1 + R1 + Right** | Open or close the menu |
+| **L1 + R1 + Left** | Frame generation on or off |
+
+In the menu, **Preset** switches between *FSR 3* and LPZ's own *Balanced* and *Responsive* (its neural
+interpolator, which is cheaper; in HDR on this console its Guard reads motion vectors that are no longer valid). The
+FPS counter is off in the release's config and can be turned on there. The rest of the menu is LPZ's: see
+[`lpz/README.md`](lpz/README.md).
+
+The config must keep `modo=fsrteste`, `preset=3`, `res_pct=60` and `lista_ib=0`: the pass list is built for a
+render size of 2304x1296. If the game dies within 15 seconds of a start, LPZ's guard falls back to its mode 0 at
+the next start and says so; delete `/data/lpz/modo_em_teste` to try again.
+
+## Known limits
+
+- **Heavy scenes.** The game does not always hold its 30 frames a second with 6 ms of GPU time taken away (up to
+  36 ms a frame at the heaviest places tried), and frame generation cannot hide that.
+- **Fast camera turns.** Stock FSR 3 leaves artefacts there, and most are still in: a step where the previous
+  frame's sample leaves the screen, short dashes and stepped edges beside near objects, blocky patches at the edge
+  the picture leaves through. Narrow gaps between HUD elements and a screen edge have nothing to interpolate from.
+- **Not there:** scene change detection, per-frame camera constants, FSR's HDR colour settings, the FSR upscaler.
+- **One console.** Everything here was measured on a single PS5 Slim.
+- FSR 4 is not possible this way: it ships only as signed Windows binaries.
+
+## How it works
+
+- **Shaders without Vulkan.** FSR's HLSL passes are compiled with glslang to SPIR-V and with Mesa RADV, on a PC
+  without a GPU, to code for the PS5's GPU family. The payload carries that code and runs it through command lists
+  it builds itself, at every flip of the game.
+- **The game's own data.** Motion vectors, depth and the HUD layer are read through the game's own descriptors.
+  A pass-through hook behind the game's upscaler appends a few GPU packets that copy the motion vectors while they
+  are still valid; it saves and restores every register it touches and switches itself off when a check fails.
+- **Careful with the game's memory.** Before every write the payload compares the bytes it expects and refuses on
+  a mismatch.
+- **Measured, not assumed.** `tools/fsr/check-*.py` judge a capture from the console stage by stage against the
+  PC; `listlint.py` rebuilds every command list on the PC and checks its framing, addresses and descriptors.
+
+[`CLAUDE.md`](CLAUDE.md) is the project's lab notebook (what was measured, on which run, what is open) and
+[`tools/fsr/stream-measure.md`](tools/fsr/stream-measure.md) has the experiments one by one.
 
 ## Building
 
@@ -57,28 +111,30 @@ Docker is all that is needed.
 
 ```sh
 tools/docker-build.sh                 # LPZ as upstream builds it -> out/lpz_framegen.elf
-FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy FSR_HUD=layer FSR_DM=1 FSR_BORDER=repair FSR_OF=lite \
+FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy FSR_HUD=layer FSR_DM=1 FSR_BORDER=repair FSR_OF=lite FSR_HUDPREV=1 \
   tools/fsr/build-test.sh             # the released build -> out/lpz_framegen_fsrtest.elf
 tools/fsr/docker-build.sh fi of up    # optional: every FSR pass alone -> out/fsr/, with a table of which ones fit
 ```
 
-The second command builds the passes it needs by itself. The third exits non-zero because three of the 28 passes
-do not fit LPZ's sequence builder as they are (the table says which and why).
+The second command builds the passes it needs by itself; `tools/fsr/build-test.sh` lists the other options at its
+top. The third exits non-zero because three of the 28 passes do not fit LPZ's sequence builder as they are (the
+table says which and why). Without `-DLPZ_FSR` the payloads are byte for byte this repository's normal LPZ build.
 
-The test build is LPZ with one more mode (`modo=fsrteste`, `preset=3` in `/data/lpz/config.txt`; the
-[releases](https://github.com/Darkatek7/ps5-fsr-framegen/releases) carry the built payload, a config and its
-checksum). `tools/fsr/build-test.sh` lists the other options at its top. Without
-`-DLPZ_FSR` the payloads are byte for byte this repository's normal LPZ build. See `lpz/README.md` for how LPZ is installed
-and started.
+| Path | What |
+|---|---|
+| `lpz/` | LPZ-Framegen, imported with `git subtree` (GPL-3.0-or-later), its comments and log texts translated from Portuguese to English. Changes for FSR are behind `LPZ_FSR`. |
+| `tools/fsr/` | Building FSR's passes for the PS5's GPU, the pass sequence, the hook behind the game's upscaler, the PC reference and the check scripts. |
+| `tools/media/` | The comparison video from one recording. |
+| `tools/recon/` | Read-only probes. |
+| `tools/sdk/`, `tools/radv22/` | Container images for the builds. |
 
 ## What is not in this repository
 
-No game files, no dumps or disassembly, no frame captures, no firmware, nothing from Sony's SDK. The payloads are
-built with the open [ps5-payload-sdk](https://github.com/ps5-payload-dev/sdk). FSR's sources are fetched from
-AMD's repository at build time and patched (`tools/fsr/*.patch`).
+No game files, no dumps or disassembly, no firmware, nothing from Sony's SDK. The payloads are built with the open
+[ps5-payload-sdk](https://github.com/ps5-payload-dev/sdk). FSR's sources are fetched from AMD's repository at
+build time and patched (`tools/fsr/*.patch`).
 
-The payload patches the memory of a running game. It compares the original bytes before every write and refuses
-on a mismatch, but it is test software: use it on your own console, with a game you own, at your own risk.
+This is test software: use it on your own console, with a game you own, at your own risk.
 
 ## Credits and licences
 
