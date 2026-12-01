@@ -30,12 +30,20 @@ display's 10-bit words. The mask is the shader's test (ffx-hud.patch): a channel
   --png    previous, current, generated (in HDR the 10-bit codes >> 2, as they are), the HUD layer (rgb, alpha), the
            mask, the regions (mask white, band blue, prone red, control green) and |generated - current| x 4.
            Game pictures: they go to the folder given, never into the repository.
+  border   information, not part of the verdict: the game's frames are darker in their outermost two rows and columns
+           (15 to 18% and 8 to 9%). For the captured current frame and the generated one, at the window's two display
+           edges (top rows 0, 1 against row 2; right columns -1, -2 against -3): how much darker each is (mean colour
+           code) and the share of its texels exactly equal to the third row or column. FSR_BORDER=repair (manifest
+           "border") replaces them by the third before FSR's passes, so a capture of that build must show the current
+           frame "repaired" (every texel equal: 100%, about 0% darker); a stock capture shows the dark border.
 
 --selftest: a synthetic window (a textured scene panning, a static HUD of text-like blocks and discs with soft edges)
 judged as captured with four layers (the right one, zeros, noise, the right one shifted) and two generated frames (the
 stock pass' doubled HUD, modelled as the half-way warp of both frames by the scene's vector everywhere; and the HUD
 variant's rule in numpy), at 23 pixels a frame, and the two generated frames again at 122 (a fast turn); the first two
-cases once more written as a capture and read back through a manifest. Each must give its expected verdict.
+cases once more written as a capture and read back through a manifest. Each must give its expected verdict. The border
+line on a window with the game's dark border, with it replaced by the third row and column, and with an unrelated
+change: "dark border", "repaired", "not repaired".
 
 --pc: the whole chain on lavapipe (tools/fsr/fichain.py; the kernels of build.py's groups fi, fihm and fih in
 LSFG_FSR_DIR) on an FSR_SEQ=in capture (SDR) with a synthetic HUD drawn into both frames and into a layer: stock and HUD
@@ -226,11 +234,55 @@ def check(folder, manifest, hdr, pngdir):
     r = judge(c['previous'], c['current'], c['output'], c['hud_layer'], vec, pngdir=pngdir)
     good = r['layer'] == 'a HUD' and r.get('inside') == 'the current frame' and r['verdict'].startswith('no more')
     print('HUD left alone' if good else 'not shown: %s' % r['verdict'])
-    edge_line(c, win, (M['width'], M['height']), vec, M.get('edge', 0), M.get('inset', 0))
+    edge_line(c, win, (M['width'], M['height']), vec, M.get('edge', 0), M.get('inset', 0), M.get('border'))
+    for n in ('current', 'output'): border_line(c[n], win, (M['width'], M['height']), n, M.get('border'))
     return 0 if good else 1
 
 
-def edge_line(c, win, display, vec, edge, inset=0):
+BORDER_ROWS = 2                                           # the game's darker rows and columns at every edge
+
+
+def border_measure(img, win, display):
+    """The window's rows and columns at the display's top and right edge against the third: for each of the outer two,
+    (side, index, how much darker in %, share of texels equal to the third's). None where the window does not reach
+    that edge. A pixel is a 10-bit word or RGBA8, compared whole."""
+    x0, y0, w, h = win
+    a = img if img.dtype == np.uint32 else img.view(np.uint32).reshape(img.shape[:2])   # one word a texel
+    a = a.reshape(a.shape[0], a.shape[1])
+    c, _ = rgb(img)
+    lum = c.astype(np.float64).mean(-1)
+    out = []
+    k = BORDER_ROWS
+    if y0 == 0:                                           # the top edge: rows 0, 1 against row 2, columns clear of corners
+        xs = slice(k + 1 if x0 == 0 else 0, w - k - 1 if x0 + w == display[0] else w)
+        for i in range(k):
+            out.append(('top', i, 100 * (1 - lum[i, xs].mean() / max(lum[k, xs].mean(), 1e-9)), np.mean(a[i, xs] == a[k, xs])))
+    if x0 + w == display[0]:                              # the right edge: columns -1, -2 against -3
+        ys = slice(k + 1 if y0 == 0 else 0, h - k - 1 if y0 + h == display[1] else h)
+        for i in range(k):
+            out.append(('right', i, 100 * (1 - lum[ys, w - 1 - i].mean() / max(lum[ys, w - 1 - k].mean(), 1e-9)),
+                        np.mean(a[ys, w - 1 - i] == a[ys, w - 1 - k])))
+    return out
+
+
+def border_verdict(m):
+    if not m: return 'not judged: the window touches no display edge'
+    if all(e == 1.0 for *_, e in m): return 'repaired'      # the outer rows/columns are copies of the third
+    if all(d > 5 for _, i, d, _ in m if i == 0): return 'dark border'
+    return 'not repaired'
+
+
+def border_line(img, win, display, name, mode=None, log=print):
+    """Information, not part of the verdict: the frame's darker outermost rows and columns (FSR_BORDER, sequence.py)."""
+    m = border_measure(img, win, display)
+    v = border_verdict(m)
+    log('border of the %s frame (%s): %s%s' % (name, 'FSR_BORDER=%s' % mode['mode'] if mode else 'stock', v, ''.join(
+        '; %s %s darker than the third by %.1f%%, %.1f%% of it equal to it' % (side, ('row %d' if side == 'top' else 'column -%d') % (i if side == 'top' else i + 1), d, 100 * e)
+        for side, i, d, e in m)))
+    return v
+
+
+def edge_line(c, win, display, vec, edge, inset=0, border=None):
     """The thin dark line about half the motion inside the edge the picture comes in from (ffx-edge.patch): a column
     of the generated frame darker than the columns four pixels to each side in most of its rows, where the line is
     expected (a quarter to three quarters of the median horizontal motion inside the right edge). The same share in
@@ -241,7 +293,8 @@ def edge_line(c, win, display, vec, edge, inset=0):
     m = float(np.median(np.abs(vec[..., 0])))
     lo, hi = int(W - 0.75 * m) - win[0], int(W - 0.25 * m) - win[0]
     lo, hi = max(lo, 8), min(hi, win[2] - 8)
-    tag = ', '.join(['FSR_EDGE=%d' % edge] * bool(edge) + ['FSR_INSET=%d' % inset] * bool(inset)) or 'stock'
+    tag = ', '.join(['FSR_EDGE=%d' % edge] * bool(edge) + ['FSR_INSET=%d' % inset] * bool(inset) +
+                    (['FSR_BORDER=%s' % border['mode']] if border else [])) or 'stock'
     if m < 16 or hi - lo < 4:
         print('edge line (%s): not judged: median horizontal motion %.0f display pixels' % (tag, m))
         return
@@ -363,6 +416,22 @@ def selftest(hdr):
             bad += not ok
         if layers: slow = prev, cur, doubled, clean, v
     prev, cur, doubled, clean, v = slow
+    # the border line: the scene's current frame with the game's dark border (x0.83, x0.915), that border replaced by
+    # the third row and column, and a frame whose outer rows are changed some other way (lighter by 2 codes)
+    Wd = 3840
+    win_ = [Wd - w, 0, w, h]
+    def dark(a):
+        f = np.ones(a.shape[:2], F)
+        for i, m_ in ((0, 0.83), (1, 0.915)): f[i, :] *= m_; f[:, w - 1 - i] *= m_
+        o = a.copy(); o[..., :3] = np.rint(a[..., :3] * f[..., None]).astype(np.uint8); return o
+    def fixed(a):
+        o = a.copy(); o[:2] = o[2]; o[:, -2:] = o[:, -3:-2]; return o
+    lighter = cur.copy(); lighter[:2, :, :3] = np.minimum(cur[:2, :, :3].astype(np.int32) + 2, 255)
+    for name, img, want in (('dark border', dark(cur), 'dark border'), ('repaired', fixed(dark(cur)), 'repaired'),
+                            ('other change', lighter, 'not repaired')):
+        got = border_line(conv(img), win_, (Wd, 2160), name, log=lambda s: print('  ' + s))
+        print('  %s' % ('ok' if got == want else 'FAIL: "%s", expected "%s"' % (got, want)))
+        bad += got != want
     # the two first cases once more as files of a capture, read back through a manifest as the console writes them
     import tempfile
     W, H, RW, RH = 3840, 2160, 2304, 1296

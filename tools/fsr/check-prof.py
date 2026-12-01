@@ -41,7 +41,7 @@ def group(kernel):
     for p in ('of_', 'fi_'):
         if k.startswith(p):
             return {'of_': 'optical flow', 'fi_': 'interpolation'}[p]
-    return {'vg_clear': 'clears', 'boxcopy': 'copies', 'hud_window': 'captures'}.get(k, k)
+    return {'vg_clear': 'clears', 'boxcopy': 'copies', 'hud_window': 'captures', 'border_repair': 'border repair'}.get(k, k)
 
 
 def main():

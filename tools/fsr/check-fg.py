@@ -525,6 +525,8 @@ def check(folder, manifest, log=print, hdr=False):
     dm = bool(M.get('dm', 0))                              # FSR_DM=1: the mask stage runs fi_disocclusion_mask_dm (ffx-dm.patch)
     rec = fgcap.record(game, hdr=hdr, dm=dm)
     if dm: log('FSR_DM=1: the disocclusion mask is judged with its half-vector kernel (fi_disocclusion_mask_dm)')
+    if M.get('border'): log('FSR_BORDER=%s: the frames as captured are the repaired ones, what every stage read (the repair runs '
+                            'first in the list; tools/fsr/check-border.py)' % M['border']['mode'])
     if M.get('copy', {}).get('feed'): log('FSR_MV=copy: FSR\'s passes read the copy of the game\'s vectors; game_vectors is that copy as they read it')
     elif hdr: log('NOTE  HDR without FSR_MV=copy: FSR\'s passes read the game\'s vectors at the flip, which hold no vector field in HDR')
     if hdr: log('HDR: the frames, the interpolated picture and the output are 10-bit words; unorm compares 10-bit codes')

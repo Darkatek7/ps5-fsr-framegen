@@ -984,3 +984,136 @@ What a run of c9 (or c10) has to show, HDR, as c7c (step 6b's procedure):
    the fragments' strip, half the motion to the full motion inside the edge the picture comes in from, without a
    doubled object. Watching the picture while turning: no fragments in that strip. The dashes along silhouettes away
    from the edge stay; they are the other mechanism.
+
+## The frame's border repaired (`FSR_BORDER=repair`, b1 and b2)
+
+### What it is
+
+The edge line comes from the frames, not from FSR: PPSA38500's final frames are darker in their two outermost rows and
+columns (15 to 26% in the outermost, 8 to 15% in the second on the run 38 captures), and `fi_interpolate` drags that
+border half the motion inwards. `FSR_EDGE=1` patched the interpolation (and killed the game on the console);
+`FSR_INSET=2` moved FSR's rects (and remapped vectors, depth and mask by up to 2 pixels everywhere near the edges:
+13 to 25% more error than stock in the rest of the frame against a true mid frame, `out/score/REPORT.md` of the parent
+checkout). This option repairs the input instead: `tools/fsr/border_repair.comp` overwrites the outer two rows and
+columns of the game's frames with the third (rows 0 and 1 take row 2, rows h-2 and h-1 take h-3, the same for columns,
+the corners the texel (2, 2) and its mirrors), in the display buffers themselves, before any pass reads them. Every FSR
+pass then runs as it is, stock, on frames without the border, and the real frames on screen lose the border too, so
+real and generated frames agree at the edge (stock generated frames have no dark border of their own: at the edges they
+are interpolated from texels further in, so stock flickers between a dark real edge and a light generated one).
+
+Build: `FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy FSR_HUD=layer FSR_BORDER=repair tools/fsr/build-test.sh` (b1: c7c plus
+the repair), the same with `FSR_DM=1` (b2: c9 plus the repair). It combines with `FSR_PROF=1` and the capture options;
+with `FSR_EDGE=1` or `FSR_INSET=2` build-test.sh and sequence.py refuse (they are alternatives to it). The manifest has
+`"border": {"mode": "repair", "passes": [2, 3], "rows": 2}` (absent without the option), `fsr_copy.h` defines
+`FSR_SEQ_BORDER`, and the injector's first line then ends `..., FSR_EDGE=0, FSR_BORDER=repair)` (named only when set).
+
+### Design
+
+- **Which buffers, when.** Two passes at the start of every list (after the two copies that restore the previous frame
+  under LPZ's counter and menu boxes, which lie 48 pixels and more from every edge: no texel in common), the first on
+  the current game frame (-2), the second on the previous one (-1). Both in every list: the previous frame was repaired
+  as the current one of the list before only if that list was a frame generation list, not after a "game only" list
+  (frame generation off, LPZ's menu) or at the first list after frame generation comes on; repairing a repaired frame
+  changes nothing (the kernel is idempotent). So no list depends on another for its frames. Not repaired: the "game
+  only" lists (mode 4) leave the frames as the game drew them. The optical flow's "previous" luma pyramid is made by
+  the list before from its current frame, repaired by that list; after a "game only" stretch it is as stale as without
+  the repair.
+- **Writing a game display buffer is not new.** Every FT list already writes the game's buffers through storage image
+  descriptors: boxcopy restores the counter and menu boxes into the previous frame (the list's first two passes), and
+  LPZ's overlay and menu kernels read and write the current and the previous frame in place (imageLoad, then imageStore
+  on one binding: a read-modify-write, the same as here). All of them get `lp_image_desc` for -1 and -2: the game's
+  buffer address, 3840x2160, swizzle mode 27 and `g_disp_fmt`, which is 8_8_8_8 (56) in SDR and 2_10_10_10 (50) in HDR.
+  The kernel declares `rgba8` like boxcopy; the hardware converts by the descriptor's format, so in HDR a 10-bit code k
+  is loaded as k/1023 and stored back as k, and the 2-bit alpha likewise (boxcopy's restore in HDR relies on the same).
+  `HIPATCH` is unrelated (the high address dword of `s_movk_i32 0x8000`, two more entries for the new kernel). What is
+  new: a kernel that writes the buffers' outermost rows and columns (the overlay and menu boxes are inside), and the
+  previous frame written while it may still be on screen (the overlay already redraws it there).
+- **The kernel.** GLSL, 64x1 threads a group, one thread a column (its two top and two bottom texels) or a row (its two
+  left and two right texels): w + h = 6000 threads, 94 groups, per frame. Every texel written takes the texel at
+  (clamp(x, 2, w-3), clamp(y, 2, h-3)), which no thread writes, so the threads need no order and a corner written by two
+  threads gets one value. One storage image binding (no sampler), two push dwords (w, h = 3840, 2160: the injector
+  passes a two-dword push as it is when the binding is no game texture, as for `rawmvf` on -44); no `imageSize`.
+  build.py's group `hc`: 328 bytes, RSRC1 0x602c0001, RSRC2 0x8a (5 user SGPRs: 0, 0, table, push), no scratch, no
+  `TG_SIZE`, no LDS, 32 lanes; mklsfg's and the list lint's checks pass. Instructions: `image_load` and `image_store`
+  (dmask 0xf, 2D, unorm; plain and NSA address forms), `s_load_dwordx8`, `s_movk_i32`, `s_add_u32`, `s_mov_b32`,
+  `s_andn2_b32`, `s_cbranch_execz`, `s_clause`, `s_waitcnt`, `s_endpgm`, `v_lshl_add_u32`, `v_cmpx_gt_i32_e32`,
+  `v_max_i32_e32`, `v_min_i32_e32`, `v_mov_b32_e32`, `v_subrev_nc_u32_e32`. Each of these occurs in a kernel of c7c's
+  list; the one combination that does not is `image_store` in the NSA form with dmask 0xf without `glc` (c7c's pyramid
+  kernels have it with `glc`, and without `glc` in the plain address form).
+
+### What changes, as built
+
+Against c7c rebuilt from this tree (the default and the other test builds are unchanged byte for byte, below), b1's
+`lsfg_pipe_ft.h`: one kernel more (23), `FT_CODE` 73300 -> 73812 bytes (the new kernel, 328 bytes in a 512-byte slot,
+is the second in first use, so the kernels after it move by 0x200; every kernel's code and registers are byte for byte
+c7c's), `FT_HIPATCH` 22 -> 24 entries, two passes more (104; at 2 and 3, `{2, 1, 0, 94, 1, "I", {-2 | -1}, {3840,
+2160}}`), every other pass, image and constant as c7c's. The lists are 2447 words (2363 + 2 x 42), "game only" 223; the
+list lint passes. The manifest differs in `border`, two `chain` entries, the pass indices (+2: the copy pass 84,
+`clear_pass` 91) and nothing else. b2 against c9 is the same.
+
+### On the PC (2026-12-01, lavapipe)
+
+- **The kernel** (`check-border.py --selftest`): on random RGBA8 frames and random 2:10:10:10 words (all alpha values)
+  at 3840x2160, 101x37 and 5x5, the result equals numpy's replication in every texel, changes 23984 texels at 4K (the
+  border, nothing inside it), and a second run changes nothing.
+- **The chain** (`check-border.py --pc`, fichain with `border=True`; run 38's HDR `in` captures with the frames as
+  captured in 8 bits): the repair run equals stock FSR on frames repaired by numpy beforehand, bit for bit, in every
+  image every one of the 34 passes wrote (in1, in2, in6; in2 also with `--dm`). Against stock on the frames as they are:
+
+| capture | edge line share: stock / repair (current) | current frame's border: stock (repair) | > 4 codes: 0..1 / 2..39 / 40..199 / 200.. px from an edge | > 4, 200.. px, stock's flow given |
+|---|---|---|---|---|
+| in1 | 26 / 22% (26%) | 19.1 / 11.0% darker top, 17.6 / 10.3% right (0%, all equal) | 635 / 6807 / 17455 / 6560 | 0 |
+| in2 | 72 / 6% (13%) | 23.2 / 13.6%, 21.8 / 12.7% (0%) | 734 / 9449 / 19620 / 788 | 0 |
+| in6 | 33 / 26% (22%) | 18.3 / 10.8%, 25.9 / 14.9% (0%) | 791 / 11559 / 9547 / 5951 | 0 |
+
+  The line goes as with the edge patch and the inset (in2: 72% to 6%, the patch and the inset 6%), and the picture is
+  by construction the reference of "The edge line by constants" (the chain on repaired frames), so its line value there
+  is 0. Changes more than 200 pixels from an edge all come through the optical flow, whose luma pyramid sees the border:
+  with the stock run's flow given to the repair run, none. The generated frame's outer rows and columns are as light
+  as the third with and without the repair.
+- **Against a true mid frame** (the synthetic turn of `out/score/synth2.py`, copied, not changed: three layers with
+  parallax, both frames with the game's border x0.83 / x0.915, scored against the exact border-free mid frame; zero
+  flow unless "on"). Max over RGB of |out - mid| in 8-bit codes; MAE, and > 8 counts. "stocknb" is stock on frames
+  without any border (the ideal); the repair is stock on frames whose border is replaced by the third row, so its outer
+  two rows are a stretch, not the scene.
+
+| motion | rest > 8: stock / repair / stocknb | line MAE (> 8) | tight > 24 | outer 2 MAE | all but outer 2 MAE |
+|---|---|---|---|---|---|
+| H+400 | 406894 / 406843 / 406856 | 2.82 (7005) / 2.43 (5518) / 2.17 (5122) | 2102 / 1947 / 1819 | 15.8 / 8.07 / 4.51 | 3.640 / 3.634 / 3.631 |
+| V+150 | 156128 / 156120 / 156126 | 2.81 (6267) / 2.01 (2922) / 1.48 (2420) | 1649 / 1633 / 1158 | 11.2 / 6.91 / 4.62 | 1.163 / 1.152 / 1.145 |
+| V-150 | 151700 / 151690 / 151695 | 2.60 (6131) / 1.70 (2465) / 1.21 (2068) | 4685 / 4784 / 3842 | 10.7 / 6.46 / 4.28 | 1.285 / 1.273 / 1.265 |
+| +180+80 | 245831 / 245830 / 245830 | 3.70 (11162) / 2.64 (6035) / 2.19 (5238) | 4591 / 3660 / 2934 | 8.46 / 8.47 / 8.46 | 1.911 / 1.892 / 1.882 |
+| H+400 on | 407034 / 406988 / 407000 | 2.90 (6895) / 2.43 (5529) / 2.28 (5171) | 2127 / 1951 / 1844 | 15.8 / 8.06 / 4.50 | 3.571 / 3.562 / 3.560 |
+
+  In every motion the repair equals stock on pre-repaired frames bit for bit; "rest" is stock's to a few dozen pixels
+  (the inset added 13 to 25% there); the line's region is between stock and the ideal, closer to the ideal; the outer
+  two rows are much nearer the border-free truth (and therefore 2.3 times further from the bordered one, which is what
+  the repaired real frames show too). Against stocknb the repair differs in 6000 to 9000 pixels by more than 4 codes,
+  all in the outer two rows, the line's bands and the "tight" rows (the samples whose taps fall in the stretched rows),
+  at most 26 elsewhere with the flow zero; with the flow on 1304 more in the strip, where the two runs' flows differ. The top-row streaks of the report's finding 2 (topband) are untouched: stock behaviour.
+
+### The checks
+
+`check-hud.py` prints, for the captured current and generated frame, the border at the window's two display edges
+(top rows 0, 1 against row 2, right columns -1, -2 against -3): how much darker, and the share of texels exactly equal
+to the third. A b1 capture must say `border of the current frame (FSR_BORDER=repair): repaired` (100% equal, 0%
+darker); a stock capture `dark border` (about 15 to 25% darker). Its self-test has the three cases (dark, repaired,
+another change). The edge-line measure is tagged `FSR_BORDER=repair` and still judges (its band starts 8 pixels inside
+the window, clear of the repaired texels). The capture copies of the frames (the HUD capture's and fgcap's
+`previous` and `current`) are taken after the repair: they are what the passes read, and `check-fg.py` says so for a
+manifest with `border`. `check-prof.py` labels the passes "border repair". `fichain.Chain(..., border=True)` and
+`ref.run(..., push=[...])` (fsrref's new `push` statement) run it on the PC.
+
+### Not run on the console yet
+
+What a run of b1 (or b2) has to show, HDR, as c7c (step 6b's procedure):
+1. The game survives the first minutes after frame generation comes on. The new kernel writes the game's own display
+   buffers at their edges, the previous one possibly while it is on screen; nothing on the PC can show that this is
+   harmless (a page fault here would point at the descriptor or the tiling at the buffer's last 64 KiB blocks).
+2. First line `fsr: hook variant FSR_HOOK=copy (c7: ..., HUD layer, FSR_EDGE=0, FSR_BORDER=repair)` (b2: `..., FSR_DM=1,
+   FSR_BORDER=repair)`), `LSFG lists: 2447 2447 2447 / 2447 2447 2447  game only 223 223 words`, the copy armed by itself, the fresh count all fresh in play, no failed check.
+3. The picture's border, standing and turning: no dark frame at the screen's edges, on real and generated frames alike
+   (a screenshot standing still: its outer two rows equal the third).
+4. Captures at a fast turn with the picture coming in from the right: `check-hud.py --hdr` with "HUD left alone",
+   `border of the current frame (FSR_BORDER=repair): repaired` (a stock capture: `dark border`), and the `edge line`
+   share of the generated frame near the current frame's (c5/c7c stock: 40% and 83% against 9% and 13%).
