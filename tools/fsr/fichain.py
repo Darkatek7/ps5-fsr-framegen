@@ -18,6 +18,8 @@ then run as their *_hud variants (tools/fsr/ffx-hud.patch, built by build.py's g
 hud_prev= (with hud=) the previous frame's HUD coverage, (H/2, W/2) uint8, HUD where above 127 (tools/fsr/hud_keep.comp's
 image; keep_hud() below computes it from a layer): fi_interpolate then runs as fi_interpolate_hudprev (ffx-hudprev.patch,
 build.py's group fihmp), which also leaves out the previous frame's taps on that frame's own HUD.
+hud_fall=True (with hud_prev=): fi_interpolate runs as fi_interpolate_hudfall (ffx-hudfall.patch, build.py's group fihmf):
+the current frame's pixel, not inpainted, where one frame's sample lies on the HUD and the other's off screen.
 edge=True: fi_interpolate runs as its *_edge variant (tools/fsr/ffx-edge.patch, build.py's groups fie and fihme), which
 leaves the frames' outermost two rows and columns out of its samples.
 dm=True: fi_disocclusion_mask runs as its *_dm variant (tools/fsr/ffx-dm.patch, build.py's group fidm), whose off-screen
@@ -219,7 +221,7 @@ def uniform_members(name, index=0):
 
 class Chain:
     def __init__(self, prev, cur, vectors, depth, game=None, given=None, log=print, snapshots=True, search='model', hud=None, edge=False, dm=False,
-                 border=False, of='full', hud_prev=None, sil=False):
+                 border=False, of='full', hud_prev=None, sil=False, hud_fall=False):
         self.g = dict(GAME, **(game or {}))
         self.given, self.log, self.snapshots, self.search = dict(given or {}), log, snapshots, search
         for k, v in self.given.items():
@@ -255,6 +257,8 @@ class Chain:
             assert self.hud and not edge, 'hud_prev needs hud and has no edge variant'
             assert hud_prev.shape == (dh // 2, dw // 2) and hud_prev.dtype == np.uint8, (hud_prev.shape, hud_prev.dtype)
             I('hud_prev', 'r8', hud_prev)
+        self.hud_fall = hud_fall                                         # fi_interpolate_hudfall (ffx-hudfall.patch)
+        assert not hud_fall or self.hud_prev, 'hud_fall is built on the hud_prev kernel'
         # cbFI and the two cbInpaintingPyramid blocks
         self.cb_fi_rows = fi_constants(self.g)
         fi_cb = uniform_members('fi_interpolate')
@@ -476,7 +480,7 @@ class Chain:
                        'rw_disocclusion_mask': 'disocclusion_mask', 'cb0': cb},
                       'fi_disocclusion_mask', src=FI_CPP + ':1257' + (' (half-vector variant)' if self.dm else '') + (' (silhouette variant)' if self.sil else ''))
         hud, hb = ('_hud', {'r_hud_layer': 'hud_layer'}) if self.hud else ('', {})
-        hp, hpb = ('prev', {'r_hud_previous': 'hud_prev'}) if self.hud_prev else ('', {})
+        hp, hpb = ('fall' if self.hud_fall else 'prev', {'r_hud_previous': 'hud_prev'}) if self.hud_prev else ('', {})
         self.dispatch('fi_interpolate' + hud + hp + ('_edge' if self.edge else ''), (dgx, dgy),
                       dict({'r_game_motion_vector_field_x': 'game_motion_vector_field_x', 'r_game_motion_vector_field_y': 'game_motion_vector_field_y',
                             'r_optical_flow_motion_vector_field_x': 'optical_flow_motion_vector_field_x',
@@ -484,7 +488,7 @@ class Chain:
                             'r_previous_interpolation_source': 'prev_color', 'r_current_interpolation_source': 'cur_color',
                             'r_disocclusion_mask': 'disocclusion_mask', 'r_inpainting_pyramid': 'inpainting_pyramid',
                             'rw_output': 'output', 'rw_inpainting_mask': 'inpainting_mask', 'cb0': cb, 'r_counters': 'counters'}, **hb, **hpb),
-                      'fi_interpolate', src=FI_CPP + ':1260' + (' (HUD variant)' if hud else '') + (' (previous HUD)' if hp else '') + (' (edge variant)' if self.edge else ''))
+                      'fi_interpolate', src=FI_CPP + ':1260' + (' (HUD variant)' if hud else '') + (' (previous HUD)' if hp else '') + (' (HUD fallback)' if self.hud_fall else '') + (' (edge variant)' if self.edge else ''))
         self.pyramid('fi_compute_inpainting_pyramid' + hud, 'color', dict({'r_output': 'output', 'r_inpainting_mask': 'inpainting_mask'}, **hb),
                      FI_CPP + ':1263-1284' + (' (HUD variant)' if hud else ''), 'fi_compute_inpainting_pyramid')
         self.dispatch('fi_inpainting', (dgx, dgy),

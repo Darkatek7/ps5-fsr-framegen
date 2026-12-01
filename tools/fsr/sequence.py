@@ -28,6 +28,9 @@
 #                 fi_interpolate as its variant that also leaves out the previous frame's taps on that frame's own HUD
 #                 (tools/fsr/ffx-hudprev.patch): a HUD element that moved, faded out or vanished is not reprojected as
 #                 scene (stream-measure.md, "The HUD of the previous frame"). One kernel swapped, one image, one pass.
+#                 FSR_HUDFALL=1 (with FSR_HUDPREV=1) runs fi_interpolate_atlas_hudfall (tools/fsr/ffx-hudfall.patch): where
+#                 one frame's sample lies on the HUD and the other's off screen, the current frame's pixel, not inpainted
+#                 (stream-measure.md, "The strip beside the minimap"). One kernel, nothing else changes.
 #                 FSR_EDGE=1 runs fi_interpolate as its edge variant (tools/fsr/ffx-edge.patch): the frames' outermost two
 #                 rows and columns, darker in this game's frames, are left out of its samples (stream-measure.md, step 6).
 #                 FSR_INSET=2 insets FSR's letterbox rects (colorRect, interpolationRect) by two texels on every side, with
@@ -83,6 +86,9 @@ assert not HUD or SEQ == 'fg', 'FSR_HUD=layer needs FSR_SEQ=fg'
 HUDPREV = os.environ.get('FSR_HUDPREV', '') not in ('', '0')    # FSR_HUDPREV=1: the previous frame's HUD kept (ffx-hudprev.patch)
 assert os.environ.get('FSR_HUDPREV', '') in ('', '0', '1'), 'FSR_HUDPREV: 1, 0 or nothing'
 assert not HUDPREV or (SEQ == 'fg' and HUD), 'FSR_HUDPREV=1 needs FSR_SEQ=fg FSR_HUD=layer'
+HUDFALL = os.environ.get('FSR_HUDFALL', '') not in ('', '0')    # FSR_HUDFALL=1: the current pixel in the HUD's pockets (ffx-hudfall.patch)
+assert os.environ.get('FSR_HUDFALL', '') in ('', '0', '1'), 'FSR_HUDFALL: 1, 0 or nothing'
+assert not HUDFALL or HUDPREV, 'FSR_HUDFALL=1 needs FSR_HUDPREV=1 (its kernel is built on the hudprev one)'
 EDGE = os.environ.get('FSR_EDGE', '') not in ('', '0')    # FSR_EDGE=1: fi_interpolate leaves the frames' edge out (ffx-edge.patch)
 assert not EDGE or SEQ == 'fg', 'FSR_EDGE=1 needs FSR_SEQ=fg'
 INSET = int(os.environ.get('FSR_INSET') or 0)             # FSR_INSET=2: FSR's colour and interpolation rects inset by 2 texels
@@ -375,7 +381,7 @@ else:
         FMT_RG16F = 29; BPP[FMT_RG16F] = 4                 # 16_16_FLOAT: the dilated motion vectors
         FMT = dict(rgba8=FMT_RGBA8, r8=FMT_R8, rg8=FMT_RG8, rg16f=FMT_RG16F, rgba16f=FMT_RGBA16F, r32f=FMT_R32F, r32ui=FMT_R32UI,
                    rg16i=FMT_RG16I, raw_mv=FMT_RGBA8, raw_depth=FMT_RGBA8)
-        rec = fgcap.record(G, hud=bool(HUD), edge=EDGE, dm=DM, of=OF, sil=SIL, **({'hudprev': True} if HUDPREV else {}))
+        rec = fgcap.record(G, hud=bool(HUD), edge=EDGE, dm=DM, of=OF, sil=SIL, **({'hudprev': True} if HUDPREV else {}), **({'hudfall': True} if HUDFALL else {}))
         # constants: cbOF per level and cbOF_SPD (the optical flow above reads slots 0..7), cbFI, the two
         # cbInpaintingPyramid, the counters. Every block packed by fichain; with fichain's defaults its cbOF are this
         # file's CB_OF, which the console has run.
@@ -515,6 +521,7 @@ else:
                 if OF == 'lite': f.write('/* FSR_OF=lite: the optical flow without level 0\'s search and filter */\n#define FSR_SEQ_OF_LITE 1\n')
                 if OF == 'off': f.write('/* FSR_OF=off: no optical flow and no fi_optical_flow_vector_field */\n#define FSR_SEQ_OF_OFF 1\n')
                 if HUDPREV: f.write('/* FSR_HUDPREV=1: the previous frame\'s HUD coverage kept (hud_keep.comp, ffx-hudprev.patch) */\n#define FSR_SEQ_HUDPREV 1\n')
+                if HUDFALL: f.write('/* FSR_HUDFALL=1: the current pixel where one frame is on the HUD, the other off screen (ffx-hudfall.patch) */\n#define FSR_SEQ_HUDFALL 1\n')
             COPYINFO = dict(images=CP_IMG, control=CP_CTL, passes=CP_PASS, size=[RW, RH])
             if FEED: COPYINFO.update(feed=True, alias=CP_ALIAS, fed='game_vectors', flip='flip_vectors')
         # The capture: FSR_CAP's stages, every item they read or write (tools/fsr/fgcap.py plan), copied into linear
@@ -676,6 +683,7 @@ else:
                                    window=[HX, HY, HW, HH] if HUDCAP else None)
         if HUDPREV: INFO['hud']['previous'] = dict(image='hud_previous', block=2, size=[HW2, HH2], keep_pass=HUDKEEP_PASS, pairs='hud_previous_pairs',
                                                    bits='byte (x, y): kept texel (4x + i, y) this frame bit 2i, as read bit 2i + 1')   # absent without it
+        if HUDFALL: INFO['hud']['fallback'] = 1          # FSR_HUDFALL: fi_interpolate_atlas_hudfall (absent without it)
         if SCREENCAP: INFO['hud']['screen'] = dict(step=STEP, size=[SW, SH])   # only then: other manifests stay as they were
         if SCREENCAP: INFO['capture'] = 'screen'
     assert images[-1]['sw'] == 0                          # last in memory: an image only bounded copies write

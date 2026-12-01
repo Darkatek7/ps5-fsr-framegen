@@ -4,7 +4,7 @@
 them LPZ's sequence builder would accept.
 
   tools/fsr/docker-build.sh            every pass
-  tools/fsr/docker-build.sh fi of      only these groups (fi, of, up; fia, fih, fihm, fie, fiae, fihme, fihe, fidm, fiadm, fisil, fiasil, fihp, fihmp, hc only when named)
+  tools/fsr/docker-build.sh fi of      only these groups (fi, of, up; fia, fih, fihm, fie, fiae, fihme, fihe, fidm, fiadm, fisil, fiasil, fihp, fihmp, fihf, fihmf, hc only when named)
   FSR_SDK_DIR, FSR_OUT_DIR    other directories than out/ffx-sdk, out/fsr (relative: to the repo); docker-build.sh
                               does not pass them on, so give them to its docker run with -e
 
@@ -29,7 +29,9 @@ on the half vector (ffx-dm.patch): <pass>_dm for the PC, <pass>_atlas_dm for the
 "fiasil" add ffx-sil.patch to that (a depth estimate where the current frame left none): <pass>_dm_sil and
 <pass>_atlas_dm_sil (FSR_SIL=1). "fihp" and "fihmp"
 are fi_interpolate with the previous frame's HUD coverage as well (ffx-hudprev.patch on top of the HUD patch):
-<pass>_atlas_hudprev for the console (FSR_HUDPREV=1), <pass>_hudprev for the PC. "hc" is this directory's own GLSL kernels (*.comp), each <name>.* in
+<pass>_atlas_hudprev for the console (FSR_HUDPREV=1), <pass>_hudprev for the PC; "fihf" and "fihmf" add ffx-hudfall.patch
+(the current frame's pixel in the pockets between the HUD and the screen's edge): <pass>_atlas_hudfall (FSR_HUDFALL=1) and
+<pass>_hudfall. "hc" is this directory's own GLSL kernels (*.comp), each <name>.* in
 the output, with its push constants.
 
 Output: out/fsr/<pass>.{spv,json,txt,bin,cache} and a table. The exit status is 0 only if every pass is accepted.
@@ -86,6 +88,11 @@ HUDPREV = HUD + ['-DFFX_FRAMEINTERPOLATION_HUD_PREVIOUS=1']
 HUDPREV_PATCH = ('ffx-atlas.patch', 'ffx-hud.patch', 'ffx-hudprev.patch')
 GROUPS['fihp'] = dict(GROUPS['fih'], suffix='_atlas_hudprev', patch=HUDPREV_PATCH, defs=GROUPS['fia']['defs'] + HUDPREV, only=['pass'])
 GROUPS['fihmp'] = dict(GROUPS['fih'], suffix='_hudprev', patch=HUDPREV_PATCH, defs=GROUPS['fi']['defs'] + HUDPREV, only=['pass'])
+# and the current frame's pixel where one frame is on the HUD and the other off screen (ffx-hudfall.patch on top): fihf,
+# <pass>_atlas_hudfall for the console (FSR_HUDFALL=1), and fihmf, <pass>_hudfall for the PC
+HUDFALL = HUDPREV + ['-DFFX_FRAMEINTERPOLATION_HUD_FALLBACK=1']
+GROUPS['fihf'] = dict(GROUPS['fihp'], suffix='_atlas_hudfall', patch=HUDPREV_PATCH + ('ffx-hudfall.patch',), defs=GROUPS['fia']['defs'] + HUDFALL)
+GROUPS['fihmf'] = dict(GROUPS['fihmp'], suffix='_hudfall', patch=HUDPREV_PATCH + ('ffx-hudfall.patch',), defs=GROUPS['fi']['defs'] + HUDFALL)
 # the interpolation with the frame's edge left out (ffx-edge.patch, on top of the others): <pass>_edge (PC, mip chain),
 # _atlas_edge (console), _hud_edge (PC, HUD layer), _atlas_hud_edge (console, HUD layer); FSR_EDGE=1 of sequence.py
 EDGE = ['-DFFX_FRAMEINTERPOLATION_EDGE_TEXELS=2']

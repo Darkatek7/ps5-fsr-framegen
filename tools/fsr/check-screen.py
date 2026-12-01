@@ -37,6 +37,16 @@ printed is in display pixels. Elements one display pixel wide can fall between t
              is interpolated scene, not a copy: with motion "= current" is not expected; what would be wrong is the
              previous frame's HUD carried to p - v/2, which (b) cannot see and the PNG prevhud.png (the coverage read,
              grey, the current one white) helps to look for.
+  pockets    scene between a HUD element and a screen edge, or between two elements, at fast motion (stream-measure.md, "The
+             strip beside the minimap"): the pixels two capture pixels or more from the coverage where, by the game's
+             vector v at the pixel, both p + v/2 (previous frame; with FSR_HUDPREV=1 the coverage read counts too) and
+             p - v/2 (current frame) are off screen or on the HUD, one at least on the HUD. ffx-hud.patch rejects both frames
+             there and the pixel is inpainted. Per connected area (cells of 4 capture pixels, 100 capture pixels or more):
+             which samples, the frames' texture there (mean neighbour difference of the summed channels, 8-bit codes), the
+             output's texture against it ("ratio"; under 0.5 "flat", not judged where the frames' texture is under 1) and the
+             share where the output equals the current frame; the same ratio over all other scene pixels for comparison. A
+             prediction: FSR samples with its scattered vector field, not with the vector at the pixel. pockets.png: the
+             coverage white, the pockets grey.
   --png      previous, current, output (in HDR the 10-bit codes >> 2, nothing else), the coverage, |output - current|
              and |output - previous| (summed over the channels, in 8-bit codes, x 4). Game pictures: they go to the
              folder given, never into the repository.
@@ -45,7 +55,9 @@ printed is in display pixels. Elements one display pixel wide can fall between t
 output copies (passes), the same with the output ghosting it (flagged), an element the layer does not cover over the
 moving scene (found), and no motion at all (inconclusive); and two of FSR_HUDPREV=1's kept coverage, the element moved
 between the frames: kept as hud_keep.comp keeps it (consistent, HUD only in the previous frame found) and kept one
-texel off (not consistent). Each written as a capture, read back through a manifest.
+texel off (not consistent); and two pockets: a pan of 100 display pixels a frame past a translucent panel 24 pixels
+from the left edge, the strip left of it inpainted flat (found, flat) or the current frame (found, textured, = current).
+Each written as a capture, read back through a manifest.
 Needs numpy (the image ps5fg-shaders)."""
 import importlib.util, json, os, sys
 import numpy as np
@@ -65,6 +77,10 @@ MOVING = 0.05                                             # share of the screen 
 CONTRAST = 8                                              # 3x3 range in 8-bit codes: not flat
 MIN_AREA = 200                                            # capture pixels of an uncovered static area
 TILES = (8, 6)
+POCKET_CELL = 4                                           # capture pixels a cell when pockets are grouped into areas
+POCKET_MIN = 100                                          # capture pixels of an area that is listed
+POCKET_REF = 1.0                                          # texture of the frames (8-bit codes) below which an area is not judged
+POCKET_FLAT = 0.5                                         # texture ratio under which an area counts as flat
 
 
 # --- helpers --------------------------------------------------------------------------------------------------------
@@ -170,6 +186,82 @@ def judge_previous(prev, cur, out, layer, now, read, log=print, pngdir=None):
     if pngdir:
         os.makedirs(pngdir, exist_ok=True)
         png(os.path.join(pngdir, 'prevhud.png'), np.where(m, 255, np.where(read, 128, 0)).astype(np.uint8))
+    return r
+
+
+def gradient(c, m):
+    """Mean |difference| of the summed colour channels between horizontal and vertical neighbours that both lie in m:
+    how much texture the picture has there."""
+    s = c.sum(-1).astype(F)
+    gx, mx = np.abs(s[:, 1:] - s[:, :-1]), m[:, 1:] & m[:, :-1]
+    gy, my = np.abs(s[1:] - s[:-1]), m[1:] & m[:-1]
+    n = int(mx.sum() + my.sum())
+    return float((gx[mx].sum() + gy[my].sum()) / n) if n else 0.0
+
+
+def pockets(m, vec, read=None):
+    """Scene pixels (two capture pixels or more from the coverage m) where fi_interpolate, by the game's vector v at the
+    pixel, finds both frames' samples gone: the previous frame's at p + v/2 and the current frame's at p - v/2 each off
+    screen or on the HUD (the previous one also on read, the coverage it read with FSR_HUDPREV=1), and at least one of them
+    on the HUD. ffx-hud.patch then rejects both frames and the pixel is inpainted. vec: capture pixels a frame. Returns
+    the mask and, per pixel, which (previous off screen, previous on HUD, current off screen, current on HUD)."""
+    h, w = m.shape
+    ys, xs = np.mgrid[0:h, 0:w].astype(F)
+    def lost(sx, sy, cov):
+        xi, yi = np.floor(sx).astype(np.int64), np.floor(sy).astype(np.int64)
+        off = (xi < 0) | (yi < 0) | (xi >= w) | (yi >= h)
+        on = np.zeros_like(off)
+        on[~off] = cov[yi[~off], xi[~off]]
+        return off, on
+    p_off, p_hud = lost(xs + vec[..., 0] / 2, ys + vec[..., 1] / 2, m if read is None else m | read)
+    c_off, c_hud = lost(xs - vec[..., 0] / 2, ys - vec[..., 1] / 2, m)
+    pk = (p_off | p_hud) & (c_off | c_hud) & (p_hud | c_hud) & ~dilate(m, 2)
+    return pk, (p_off, p_hud, c_off, c_hud)
+
+
+def judge_pockets(prev, cur, out, layer, vec, step=2, read=None, log=print, pngdir=None):
+    """The scene between a HUD element and a screen edge (or another element) at fast motion: tools/fsr/stream-measure.md,
+    "The strip beside the minimap". pockets() predicts the pixels from the game's vectors; per area of them, how much
+    texture the output has against the two frames there (flat = inpainted), and how much of it is the current frame."""
+    P, full = rgb(prev); C, _ = rgb(cur); O, _ = rgb(out)
+    k8 = full / 255
+    m = hud_mask(layer)
+    pk, (p_off, p_hud, c_off, c_hud) = pockets(m, vec / step, read)
+    ctrl = ~dilate(m, 2) & ~dilate(pk, 4)
+    ref = lambda a: (gradient(P, a) + gradient(C, a)) / 2
+    rc = ref(ctrl)
+    r = dict(pixels=int(pk.sum()) * step * step, control=gradient(O, ctrl) / rc if rc else None, areas=[])
+    eq_oc = (O == C).all(-1)
+    lab, n = label(cells(pk, POCKET_CELL))
+    for k in range(1, n + 1):
+        px = pixels_of(lab, k, pk.shape, POCKET_CELL) & pk
+        cnt = int(px.sum())
+        if cnt < POCKET_MIN: continue
+        g = ref(px)
+        kind = '%s off + %s on the HUD' % (('previous', 'current') if p_off[px].mean() >= c_off[px].mean() else ('current', 'previous'))
+        if p_off[px].mean() < 0.5 and c_off[px].mean() < 0.5: kind = 'both on the HUD'
+        ratio = gradient(O, px) / g if g >= POCKET_REF * k8 else None
+        r['areas'].append(dict(box=box(px, step), pixels=cnt * step * step, kind=kind, reference=g / k8, ratio=ratio,
+                               out_cur=float(eq_oc[px].mean()),
+                               verdict='too little texture to judge' if ratio is None else 'flat' if ratio < POCKET_FLAT else 'textured'))
+    r['areas'].sort(key=lambda d: -d['pixels'])
+    allg = ref(pk) if pk.any() else 0
+    r['ratio'] = gradient(O, pk) / allg if allg >= POCKET_REF * k8 else None
+    r['out_cur'] = float(eq_oc[pk].mean()) if pk.any() else None
+    if not pk.any():
+        log('pockets: none (no scene pixel has both frames\' samples off screen or on the HUD by the game\'s vectors)')
+        return r
+    log('pockets (scene where both frames\' samples p +- v/2 are off screen or on the HUD, one at least on the HUD: inpainted by '
+        'ffx-hud.patch): %d display pixels; texture of the output against the frames (1 = as much): %s there, %.2f elsewhere; output = '
+        'current %.1f%%' % (r['pixels'], '%.2f' % r['ratio'] if r['ratio'] is not None else 'n/a', r['control'] or 0, 100 * r['out_cur']))
+    log('  %-24s %8s  %-34s %9s %7s %8s  %s' % ('box x0,y0-x1,y1', 'pixels', 'samples', 'texture', 'ratio', 'out=cur', 'verdict'))
+    for d in r['areas'][:20]:
+        log('  %-24s %8d  %-34s %9.1f %7s %7.1f%%  %s' % ('%d,%d-%d,%d' % d['box'], d['pixels'], d['kind'], d['reference'],
+            '%.2f' % d['ratio'] if d['ratio'] is not None else '-', 100 * d['out_cur'], d['verdict']))
+    if len(r['areas']) > 20: log('  ... %d more' % (len(r['areas']) - 20))
+    if pngdir:
+        os.makedirs(pngdir, exist_ok=True)
+        png(os.path.join(pngdir, 'pockets.png'), np.where(m, 255, np.where(pk, 128, 0)).astype(np.uint8))
     return r
 
 
@@ -302,6 +394,13 @@ def check(folder, manifest, hdr, pngdir, log=print, tiles_shown=None):
     log('capture %s: %dx%d, display pixel (%d x, %d y) of %dx%d%s' % (folder, w, h, step, step, M['width'], M['height'], ', HDR' if hdr else ''))
     vec = screen_vectors(c['vectors'], (w, h), (M['width'], M['height']), step)
     r = judge(c['previous'], c['current'], c['output'], c['hud_layer'], vec, step=step, log=log, pngdir=pngdir, tiles_shown=tiles_shown)
+    if 'hud_now' in c: assert step == 2 and c['hud_now'].shape == (h, w), (step, c['hud_now'].shape)
+    r['pockets'] = judge_pockets(c['previous'], c['current'], c['output'], c['hud_layer'], vec, step=step, read=c.get('hud_read'),
+                                 log=log, pngdir=pngdir)
+    if M.get('hud', {}).get('fallback'):
+        log('  FSR_HUDFALL=1 (ffx-hudfall.patch): where one frame\'s sample is on the HUD and the other\'s off screen or on the HUD too, '
+            'the output is the current frame: expect out=cur near 100% in every area above ("previous off", "current off", "both on '
+            'the HUD") and none flat; the prediction uses the game\'s vector at the pixel, FSR its scattered field, so not exactly 100%')
     if 'hud_now' in c:
         assert step == 2 and c['hud_now'].shape == (h, w), (step, c['hud_now'].shape)   # kept texel (x, y) = capture pixel (x, y)
         r['previous'] = judge_previous(c['previous'], c['current'], c['output'], c['hud_layer'], c['hud_now'], c['hud_read'], log=log, pngdir=pngdir)
@@ -358,6 +457,28 @@ def selftest(hdr):
                   lambda r: r['previous']['keep'] == 'consistent' and r['previous']['only_previous']['pixels'] > 0, good_k))
     cases.append(('kept coverage one texel off', pm, c, om, lay(HX, HY), mv_move,
                   lambda r: r['previous']['keep'] == 'NOT consistent', kept(hud_mask(lay(HX + 1, HY)), hud_mask(lay(HX, HY + 8)))))
+    # 7, 8: a fast pan (100 display pixels a frame) past a translucent panel 24 display pixels from the left edge: the strip
+    # left of it has the previous frame's sample on the panel and the current one's off screen. Inpainted flat (stock
+    # ffx-hud.patch) it is a flat pocket; as the current frame (FSR_HUDFALL=1) a textured one
+    sf = 50
+    fast = np.repeat(np.repeat(rng.integers(0, 256, (h // 2 + 1, (w + 2 * sf) // 2 + 1, 4), np.uint8), 2, 0), 2, 1)[:h, :w + 2 * sf]
+    fast[..., 3] = 255
+    fp, fc, fm = fast[:, 0:w].copy(), fast[:, sf:sf + w].copy(), fast[:, sf // 2:sf // 2 + w].copy()
+    LP = np.zeros((h, w, 4), np.uint8); LP[300:400, 12:160] = (30, 60, 40, 160)
+    panel = LP[..., 3] > 0
+    for a in (fp, fc, fm): a[panel, :3] = np.rint(a[panel, :3] * (95 / 255) + LP[panel, :3] * (160 / 255)).astype(np.uint8)
+    mv_fast = np.broadcast_to(F([2 * sf * RW / W, 0]), (RH, RW, 2))
+    strip = np.zeros((h, w), bool); strip[300:400, 0:12] = True
+    of = fm.copy(); of[panel] = fc[panel]; of[strip, :3] = fm[strip, :3].reshape(-1, 3).mean(0).astype(np.uint8)
+    oc = of.copy(); oc[strip] = fc[strip]
+    def pocket_is(verdict, cur_share):
+        def ok(r):
+            a = r['pockets']['areas']
+            return len(a) >= 1 and a[0]['box'][0] == 0 and a[0]['box'][1] <= 300 * step + 8 and a[0]['box'][3] >= 400 * step - 8 \
+                and a[0]['kind'] == 'current off + previous on the HUD' and a[0]['verdict'] == verdict and a[0]['out_cur'] >= cur_share
+        return ok
+    cases.append(('pocket left of a panel, inpainted', fp, fc, of, LP, mv_fast, pocket_is('flat', 0)))
+    cases.append(('pocket left of a panel, the current frame', fp, fc, oc, LP, mv_fast, pocket_is('textured', 0.99)))
     bad = 0
     for name, p_, c_, o_, l_, mv, ok, *k_ in cases:
         with tempfile.TemporaryDirectory() as tmp:
@@ -377,7 +498,7 @@ def selftest(hdr):
             print('%s:' % name)
             pd = os.path.join(tmp, 'png') if not bad and name == cases[0][0] else None    # the PNGs once
             r = check(tmp, man, hdr, pd, log=lambda s: print('  ' + s), tiles_shown=3)
-            good = bool(ok(r)) and (pd is None or len(os.listdir(pd)) == 6)
+            good = bool(ok(r)) and (pd is None or len(os.listdir(pd)) in (6, 7))   # pockets.png only where there are pockets
             print('  %s' % ('ok' if good else 'FAIL'))
             bad += not good
     print('self-test %s' % ('passed' if not bad else 'FAILED (%d cases)' % bad))

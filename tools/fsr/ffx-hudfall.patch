@@ -1,0 +1,62 @@
+Changes to AMD FidelityFX SDK v2.4.0's FSR shader sources (MIT, see the SDK's docs/license.md), on top of
+ffx-glslang.patch, ffx-atlas.patch, ffx-hud.patch and ffx-hudprev.patch. tools/fsr/build.py applies this to the SDK only
+when the group "fihf" or "fihmf" is asked for. It applies with or without ffx-edge.patch, ffx-dm.patch and ffx-sil.patch
+applied before it (tools/fsr/build-test.sh's order), but ffx-edge.patch does not apply on top of it.
+
+The strip between a HUD element and the screen's edge, for FSR_HUD=layer's game (PPSA38500), whose minimap sits about 64
+display pixels from the left edge. At a fast turn an output pixel in that strip has one frame's sample (p +- v/2) off
+screen and the other frame's sample on the HUD with every tap. ffx-hud.patch rejects that frame like a disoccluded one,
+the off-screen test rejects the other: both rejected, fi_inpainting fills the pixel from the colour pyramid, which has
+nothing of the scene nearer than the far side of the strip (HUD texels give it no weight). The strip is flat and smeared
+in every generated frame and textured in every real one. Everything is behind FFX_FRAMEINTERPOLATION_HUD_FALLBACK (with
+FFX_FRAMEINTERPOLATION_HUD_LAYER); without it the shaders preprocess to the same text.
+- fi_interpolate: where one frame is rejected by the HUD test alone (accepted by the mask and on screen, every tap on the
+  HUD, the previous frame's kept coverage included) and the other frame's game-vector sample lies off screen, or is
+  rejected by the HUD test alone as well, the output is the current frame's pixel with inpainting weight 0, as on the
+  HUD itself. Nowhere else does anything change: a frame on the HUD whose partner is rejected by the disocclusion mask
+  (on screen) is inpainted as before.
+- The colour pyramid then takes those pixels with full weight, as every interpolated one: inpainted pixels near them
+  change through it.
+
+--- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h
++++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h
+@@ -130,4 +130,7 @@
+ 
+     FfxFloat32 fDisoccludedFactor = 0.0f;
++#if defined(FFX_FRAMEINTERPOLATION_HUD_FALLBACK)
++    FfxBoolean bHudFallback = false;
++#endif
+ 
+     // Disocclusion logic
+@@ -137,6 +140,17 @@
+ #if defined(FFX_FRAMEINTERPOLATION_BIND_SRV_HUD_LAYER)
+         // a frame whose every tap lies on the HUD has nothing of the scene here: as if the mask had rejected it
++#if defined(FFX_FRAMEINTERPOLATION_HUD_FALLBACK)
++        // (rejected by the HUD alone: accepted until this test)
++        const FfxBoolean bPrevHudOnly = fDisocclusionFactor.x > 0.0f && fPrevColorGame.fBilinearWeightSum == 0.0f && fPrevColorGame.fHudWeightSum > 0.0f;
++        const FfxBoolean bCurrHudOnly = fDisocclusionFactor.y > 0.0f && fCurrColorGame.fBilinearWeightSum == 0.0f && fCurrColorGame.fHudWeightSum > 0.0f;
++#endif
+         fDisocclusionFactor.x *= FfxFloat32(!(fPrevColorGame.fBilinearWeightSum == 0.0f && fPrevColorGame.fHudWeightSum > 0.0f));
+         fDisocclusionFactor.y *= FfxFloat32(!(fCurrColorGame.fBilinearWeightSum == 0.0f && fCurrColorGame.fHudWeightSum > 0.0f));
++#if defined(FFX_FRAMEINTERPOLATION_HUD_FALLBACK)
++        // one frame rejected by the HUD alone, the other one's sample off screen (or on the HUD alone too): neither frame
++        // has the scene here, and inpainting would fill it from far away (the flat strip between a HUD element and the
++        // screen's edge at a fast turn). The current frame's pixel instead, below.
++        bHudFallback = (bPrevHudOnly && (bCurrHudOnly || gameMv.bNegOutside)) || (bCurrHudOnly && gameMv.bPosOutside);
++#endif
+ #endif
+ 
+@@ -202,4 +216,13 @@
+         fInterpolatedColor = ffxLerp(ofColor, fInterpolatedColor, ffxSaturate(fGameMvBias));
+     }
++
++#if defined(FFX_FRAMEINTERPOLATION_HUD_FALLBACK)
++    if (bHudFallback)
++    {
++        // the current frame's pixel, as on the HUD itself, and not inpainted
++        fInterpolatedColor = LoadCurrentBackbuffer(FfxInt32x2(iPxPos));
++        fInPaintingWeight  = 0.0f;
++    }
++#endif
+ }
+ 

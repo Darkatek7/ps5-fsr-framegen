@@ -1573,3 +1573,176 @@ depth threshold (the 90th percentile of the middle third's depth), which can als
   the wrong frame (the largest share of the remaining error), thin gaps that neither frame shows are inpainted, and a
   rest of both-rejected texels on the uncovered side (about 3000 pixels at 61 px a frame on the synthetic scene) whose
   cause was not traced.
+
+## The strip beside the minimap (`FSR_HUDFALL=1`, h6s)
+
+### What the owner saw
+
+While the camera turns, the scene between the screen's left edge and the minimap (about 64 display pixels wide, the
+minimap's whole height) is flat and smeared in the generated frame, without the asphalt's grain, while the same columns
+above the minimap are textured. With real and generated frames alternating, that is a 30 Hz flicker of the strip. It is
+there with and without `FSR_HUDPREV` (run51-turnleft, build s1; run56-turn-hud2 and run56-turnleft-hud2, build h4s).
+
+### The cause, as found
+
+At a turn of v display pixels a frame, `fi_interpolate` samples the previous frame at p + v/2 and the current frame at
+p - v/2. For a pixel in the strip one of the two lies off screen (the off-screen test rejects that frame) and the other
+lies on the minimap with every bilinear tap (ffx-hud.patch rejects that frame like a disoccluded one). Both are rejected,
+the pixel is black with inpainting weight 1, and `fi_inpainting` fills it from the colour pyramid. That pyramid has
+nothing of the scene nearby: HUD pixels and the strip itself give it no weight. Read stage by stage on a synthetic turn
+(1920x1080, 100 px a frame to the left, a translucent panel 32 px from the left edge; the released chain with DM, border
+repair, flow lite and `fi_interpolate_hudprev`), in the strip:
+- `fi_disocclusion_mask`: (1, 1), both frames visible. The rejection is not the mask's.
+- `fi_interpolate`: black in 100% of the pixels, inpainting weight 1 in 100%.
+- The colour pyramid's alpha there by level (level 0 = half size): 0, 0, 0, 0, 0.20, 0.33, 0.50, 1, 1, 1. The fill comes
+  from 32-pixel blocks and coarser: flat. The output's texture against the true mid frame is 0.01.
+- The same frames with an empty HUD layer: not inpainted, textured from the current frame alone (the mask unchanged).
+  So the HUD test is the second rejection.
+
+The same mechanism makes every gap between a HUD element and a screen edge, and between two elements, at fast motion:
+the hypothesis holds. Seen on the captures through `check-screen.py`'s new "pockets" section, which predicts these pixels
+from the game's vectors and measures the output's texture against the two frames' (1 = as much).
+
+### Before: the console captures (`check-screen.py --hdr`, pockets)
+
+| capture | pocket pixels | ratio in the pockets (elsewhere) | left of / below the minimap | top-left and top-right elements |
+|---|---|---|---|---|
+| run51-turn (s1) | 43280 | 0.24 (0.91) | 24676 px, 0.12 flat | 10 areas, 0.04 to 0.39 flat, one 0.90 |
+| run51-turnleft (s1) | 51416 | 0.27 (0.92) | 31104 px, 0.20 flat | 0.11 to 0.39 flat, two 0.56 and 0.71 |
+| run51-strafe (s1) | 28964 | 0.31 (0.91) | 13772 px, 0.30 flat | 0.17 and 0.48 flat |
+| run51-diag (s1) | 61704 | 0.49 (0.83) | below the map 26576 px, 0.73 (see below) | 9836 px above the top-left element 0.20; 0.16 to 0.43 flat |
+| run51-run (s1) | 1560 | 0.31 | - | 1552 px, 0.31 flat |
+| run56-turn-hud1 (h4s) | 47672 | 0.14 (0.92) | 30156 px, 0.12 flat | 0.09 to 0.37, all flat |
+| run56-turn-hud2 (h4s) | 50144 | 0.19 (0.93) | 33024 px, 0.06 flat | 0.11 to 0.54; two small dark ones above 1 |
+| run56-turn-hud3 (h4s) | 45332 | 0.18 (0.90) | 28216 px, 0.10 flat | 0.05 to 0.48 flat, three small ones 0.67 to 1.05 |
+| run56-turnleft-hud1 (h4s) | 57448 | 0.20 (0.92) | 37204 px, 0.14 flat | 0.19 to 0.40 flat, one 0.71 |
+| run56-turnleft-hud2 (h4s) | 53840 | 0.17 (0.92) | 35016 px, 0.14 flat | 0.24 to 0.46, all flat |
+| run56-strafe-hud (h4s) | 31092 | 0.31 (0.94) | 14548 px, 0.57 | 0.13 and 0.46 flat |
+
+In every pocket area the output equals the current frame in 0 to 3% of the pixels. Captures with slow motion (walk,
+the fades, the wheel, turnslow) have no pocket or a few hundred pixels; the HUD fade captures have small ones beside
+the top-right icons (0.08 to 0.87). "Texture" is the mean neighbour difference of the summed channels; areas whose
+frames have under one 8-bit code of it are not judged (run51's night scenes have 1.2 to 6, run56's 1.3 to 12). The
+pocket below the minimap in run51-diag is predicted but not flat: its output is close to the current frame's pixel (16
+of 1023 against 29 to the previous). The band is 24 pixels deep with 117 px of vertical motion, and FSR's scattered
+field there evidently differs from the game's vector at the pixel, which the prediction uses. That is inferred, not
+traced.
+
+### The change
+
+`tools/fsr/ffx-hudfall.patch` (on top of ffx-hudprev.patch, behind `FFX_FRAMEINTERPOLATION_HUD_FALLBACK`): in
+`fi_interpolate`, when one frame is rejected by the HUD test alone and the other frame's game-vector sample lies off
+screen (or is rejected by the HUD test alone as well), the output is the current frame's pixel with inpainting weight 0,
+as on the HUD itself. "Rejected by the HUD test alone": accepted by the mask and on screen, every tap on the HUD, the
+previous frame's kept coverage included. A frame on the HUD whose partner the disocclusion mask rejects (on screen) is
+inpainted as before.
+- Kernels `fi_interpolate_hudfall` (PC, 5812 bytes) and `fi_interpolate_atlas_hudfall` (console, 6612 bytes against
+  `_atlas_hudprev`'s 6544; 15 bindings, 32 lanes, accepted). No new binding, image or pass.
+- Wiring: build.py groups `fihf` and `fihmf`; `FSR_HUDFALL=1` (needs `FSR_HUDPREV=1`) in sequence.py and build-test.sh,
+  `"fallback": 1` under the manifest's `hud`, `FSR_SEQ_HUDFALL` in `fsr_copy.h`; the injector's first line ends
+  `, FSR_HUDPREV=1, FSR_HUDFALL=1`. fichain's `hud_fall=`, fgcap's `hudfall=`.
+- The patch applies after ffx-edge.patch, ffx-dm.patch and ffx-sil.patch (build-test.sh's order) and without them;
+  ffx-edge.patch does not apply on top of it. `FSR_HUDPREV` already excludes `FSR_EDGE`.
+
+### Candidates, and what the numbers say
+
+Synthetic scenes on lavapipe, against a true mid frame: a pan past the minimap's panel (32 px from the left edge), a
+panel 31 px from the right edge and two top-left elements with a 24 px gap. Nine motions: -48, -100, -160, +100, +160
+horizontal, (-100, -60) and (100, 60) diagonal, +-120 vertical. An occluder variant adds a near static object 74 px
+right of the panel (+-60, +-120, (100, -40)). Two textures: 4-pixel random blocks, and a "structured" scene (large-scale
+shading, hard diagonal lines every 160 px, 2-pixel grain). "Pocket" = the pixels where variant 1 changes the inpainting
+mask (all within |v|/2 + 2 of the HUD in every run). The scripts and full tables are kept outside the repository (the main
+checkout's out/hudfall/).
+
+Candidates (each one kernel define, built for lavapipe):
+1. the current frame's pixel wherever both frames are rejected and one by the HUD test alone;
+2. as 1, but the other frame's own sample where it has one (its mask rejected it on screen);
+3. as 1, but only where the other frame's sample is off screen, or on the HUD as well (**chosen**);
+4. as 2, and the off-screen frame's sample clamped onto the screen (the nearest valid sample).
+
+The result in one line: every candidate brings the texture back, and every one is further from the true mid frame per
+pixel than stock FSR's flat fill, except on the vertical pans. Where neither frame shows the scene, a flat average is the
+error-minimising guess; the current pixel has the right texture at the wrong place (half the motion off).
+
+Structured scene, pocket, stock -> chosen (3): pixels more than 24 codes off the true mid frame / texture ratio against it:
+
+| motion | >24 off | texture | low-pass error (25 px box) |
+|---|---|---|---|
+| -48 | 475 -> 2321 | 0.11 -> 1.01 | 3.3 -> 10.8 |
+| -100 | 4229 -> 5901 | 0.04 -> 1.00 | 15.6 -> 20.9 |
+| -160 | 3669 -> 7400 | 0.04 -> 0.91 | 13.1 -> 23.3 |
+| +100 | 2224 -> 4693 | 0.03 -> 0.99 | 7.7 -> 14.9 |
+| +160 | 3770 -> 6189 | 0.04 -> 0.92 | 13.3 -> 24.0 |
+| (-100, -60) | 9134 -> 22509 | 0.07 -> 0.95 | 12.9 -> 27.0 |
+| (100, 60) | 9845 -> 25510 | 0.07 -> 1.02 | 17.9 -> 35.2 |
+| +120 vertical | 12409 -> 13297 | 0.03 -> 0.96 | 36.2 -> 24.7 |
+| -120 vertical | 15588 -> 11352 | 0.03 -> 1.00 | 33.3 -> 20.0 |
+| occluder +60 / -60 | 1207 -> 3532 / 743 -> 3871 | 0.08 -> 1.03 / 0.06 -> 1.00 | 6.2 -> 12.1 / 5.1 -> 11.4 |
+| occluder +120 / -120 | 4021 -> 6125 / 5615 -> 8219 | 0.04 -> 0.94 / 0.05 -> 0.94 | 15.2 -> 20.1 / 17.5 -> 24.9 |
+| occluder (100, -40) | 6826 -> 6353 | 0.07 -> 1.02 | 20.9 -> 14.8 |
+
+On the block scene the ">24" count is saturated (97 to 99% of the pocket either way) and the mean error rises from 63 to
+66 to 90 to 93 codes; the texture goes from 0.02 to 0.20 to 0.93 to 1.03.
+
+So by the measure this task set ("pixels more than 24 codes off the true mid frame, in the strip"), **the cure is worse
+in 12 of 14 structured runs and better in 3** (both vertical pans, the diagonal occluder). It is chosen anyway for what
+the owner sees: texture in the strip in every frame (ratio 0.91 to 1.03 against 0.03 to 0.11) instead of a flat smear
+every second frame. That is a judgement about visibility, not a measured improvement; the console run decides it by eye.
+What the cure shows instead: the strip in the generated frame is the current frame's, half a frame's motion off (the
+strip stutters at 30 Hz instead of going flat).
+
+The bound on the game's content: in the captures' strip left of the minimap the current and the previous frame differ by
+more than 24 codes in 0 to 28% of the pixels in the turns (76% in run56-strafe-hud). Their low-pass difference is 3.6 to
+14 codes (8-bit), against 13 to 36 on the structured scene. That bounds the full motion's change, and the cure is off by
+half of it. It is a bound, not an error against a true mid frame.
+
+Why 3 and not the others:
+- 1 against 3: equal in every pan (no occluder there). With the occluder, 1 also replaces "one frame on the HUD, the
+  other rejected by the mask" (about 40% of the pocket at 120 px). There it has more ">24" pixels than 3 (11007 against
+  10170 at +120, 12878 against 9690 at -120, 8167 against 7511 at (100, -40)), and that case cannot be seen on the
+  captures (no depth). 3 leaves it to stock: there the texture ratio stays 0.57 to 0.79.
+- 2: in that same case the other frame's sample is the occluder: mean error 57 and 50 against 29 (3) at +-120.
+- 4: streaks along the motion (texture 0.44 to 0.64) and the highest mean error on the block scene.
+
+Nothing worse farther away: `fi_interpolate`'s output and mask are equal to `_hudprev`'s at every pixel more than |v|/2 + 2
+from the HUD, in all 28 runs. The final frame changes there only through the colour pyramid, which now takes the
+fallback pixels with full weight: inpainted pixels elsewhere change in 0 to 255 pixels by the ">24" test (structured
+(-100, -60): 195 worse and 22 better; (100, 60): 21 worse and 234 better; block scene: at most 42, 35 worse), never by
+more than 4 codes on the block scene outside |v|/2 + 2.
+
+### The proofs (PC)
+
+- `check-hudprev.py --selftest` (new case "fallback"; a 100 px pan past the two panels and a near object):
+  `fi_interpolate` differs from `_hudprev` in 8054 pixels, all within 52 px of the left or right edge. The 4860 pixels
+  between the panel and the object (one sample on the panel, the other on the object) are inpainted by both kernels
+  alike. Both strips equal the current frame in 100% of their pixels, with texture 0.85 and 0.95 against 0.01 and 0.03.
+  With an empty layer and kept image the generated frame and mask equal `_hudprev`'s bit for bit.
+  `fi_interpolate_atlas_hudfall` equals `fi_interpolate_hudfall` bit for bit. The earlier cases pass unchanged.
+- `check-screen.py --selftest` (SDR and `--hdr`): two new pocket cases (a strip inpainted flat: found, "flat"; the
+  current frame: found, "textured", out=cur 100%). The other cases are unchanged. Through the h6s manifest on a real
+  capture it loads and prints the `FSR_HUDFALL` line.
+- Pocket pixels that differ from the current frame in the synthetic runs (2 to 6% of the pocket) all lie in the outer
+  two rows and columns, which the border repair rewrites: the compared frame is the unrepaired one. In a capture the
+  frames are the repaired ones.
+- The list lint passes on h6s (2417 words a list, 99 passes, as h4s).
+- Option off: the h4s configuration still gives `dee16566...`, the normal payloads `097ef177...`, `a47e9215...`,
+  `2f2c94fc...`; all 88 earlier `.bin` and `.spv` in `out/fsr` and the h4s manifest are byte for byte as before.
+- h6s: `f4ac2cb4a25a05915ef1dd3cadd4e8ada850de10db01af86007943c6cb5568bf`. The manifest differs from h4s's only in the
+  kernel name (two passes) and `hud.fallback`.
+
+### Cost (estimate)
+
+A few comparisons per pixel and one more load where the fallback fires; code +68 bytes. Well under 0.02 ms on a
+`fi_interpolate` of 1.5 to 2.1 ms. Not measured.
+
+### Not checked
+
+- On the console: nothing. What h6s has to show is in `out/fsrtest_h6s_READY.txt`: first line ending
+  `FSR_HUDPREV=1, FSR_HUDFALL=1)`, the pockets "textured" with out=cur near 100%, and by eye no flicker of the strip.
+- Whether the stutter of the strip is less visible than the flat flicker: the reason for the choice, a guess until seen.
+- The prediction in `check-screen.py` uses the game's vector at the pixel, not FSR's scattered field (run51-diag's
+  band below the minimap); it cannot see the "partner rejected by the mask" case (no depth in the capture).
+- Unblending the translucent minimap (the scene under it is partly visible) would give the true content under the HUD;
+  the game's blend in HDR is not known, so it was not tried.
+- Neither the atlas variant on the console nor any number above beyond lavapipe; `FSR_CAP=hud` with the option was not
+  built.

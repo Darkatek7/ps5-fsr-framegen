@@ -28,7 +28,7 @@ the same inputs: its output and inpainting mask must equal fi_interpolate_hudpre
 Finally hud_keep.comp and hud_pair.comp themselves on lavapipe against fichain.keep_hud and fichain.hud_pairs, on a
 layer of random discs with texels just under and just over the threshold and a kept image of random coverage (stored
 2048 wide, as on the console; hud_keep must leave the padding alone).
-Needs numpy, lavapipe and the kernels of build.py's groups fi, fihm, fihmp, fidm and hc (the image ps5fg-shaders;
+Needs numpy, lavapipe and the kernels of build.py's groups fi, fihm, fihmp, fihmf, fihf, fidm and hc (the image ps5fg-shaders;
 tools/fsr/build-test.sh builds them all)."""
 import os, struct, sys, time
 import numpy as np
@@ -86,8 +86,8 @@ def bbox(m):
     return (int(xs.min()), int(ys.min()), int(xs.max()), int(ys.max())) if len(xs) else None
 
 
-def atlas_equal(c):
-    """fi_interpolate_atlas_hudprev (the console's) on the inputs fi_interpolate_hudprev had in the chain c (as
+def atlas_equal(c, kind='hudprev'):
+    """fi_interpolate_atlas_<kind> (the console's) on the inputs fi_interpolate_<kind> had in the chain c (as
     check-hud.py's atlas_equal does for the HUD kernels): output and inpainting mask bit for bit."""
     (aw, ah), rects = fgcap.atlas_layout(W, H)
     a = ref.Img('rgba16f', size=(aw, ah))
@@ -102,12 +102,93 @@ def atlas_equal(c):
                                   ('r_disocclusion_mask', 'disocclusion_mask'), ('r_hud_layer', 'hud_layer'), ('r_hud_previous', 'hud_prev'))}
     b.update(r_inpainting_pyramid=a, rw_output=outimg, rw_inpainting_mask=maskimg, cb0=c.cb_fi,
              r_counters=ref.Buf(struct.pack('<2I', 0, max(0, c.g['frames_since_reset']))))
-    ref.run('fi_interpolate_atlas_hudprev', (fichain.cd(W, 8), fichain.cd(H, 8), 1), b)
+    ref.run('fi_interpolate_atlas_' + kind, (fichain.cd(W, 8), fichain.cd(H, 8), 1), b)
     got = outimg.levels[0]
     ok = np.array_equal(got, np.asarray(want['output']).reshape(got.shape)) and np.array_equal(maskimg.levels[0][..., 0], want['inpainting_mask'])
-    print('  fi_interpolate_atlas_hudprev against fi_interpolate_hudprev on the same inputs: %s'
-          % ('bit for bit' if ok else '%d output texels differ' % np.sum(got != np.asarray(want['output']).reshape(got.shape))))
+    print('  fi_interpolate_atlas_%s against fi_interpolate_%s on the same inputs: %s'
+          % (kind, kind, 'bit for bit' if ok else '%d output texels differ' % np.sum(got != np.asarray(want['output']).reshape(got.shape))))
     return ok
+
+
+def texture(c, m):
+    """Mean |difference| of the summed colour channels between neighbours inside m (check-screen.py's gradient)."""
+    s = c[..., :3].astype(F).sum(-1)
+    gx, mx = np.abs(s[:, 1:] - s[:, :-1]), m[:, 1:] & m[:, :-1]
+    gy, my = np.abs(s[1:] - s[:-1]), m[1:] & m[:-1]
+    return float((gx[mx].sum() + gy[my].sum()) / max(1, mx.sum() + my.sum()))
+
+
+def fallback_case(need):
+    """FSR_HUDFALL=1 (fi_interpolate_hudfall, ffx-hudfall.patch): a pan of VF display pixels a frame to the left past a
+    translucent panel 32 pixels from the left edge (the minimap's place) and one 31 pixels from the right edge, and a
+    near static object 74 pixels right of the left panel (its own vectors 0, depth nearer). The strips between the panels
+    and the edges have one frame's sample on the panel and the other's off screen: fi_interpolate_hudprev inpaints them
+    (flat), fi_interpolate_hudfall takes the current frame's pixel. Between the left panel and the object one frame's
+    sample is on the panel and the other's on the object (rejected by the disocclusion mask, on screen): inpainted by
+    both kernels alike. Checks: the strips are the current frame and keep their texture (against a true mid frame: a
+    ratio near 1, where hudprev's is near 0); fi_interpolate's output and mask equal hudprev's everywhere else, i.e. every
+    pixel that differs lies within VF/2 + 2 of the left or right screen edge (none beside the object); with an empty
+    layer and kept image the two kernels give the same generated frame bit for bit; fi_interpolate_atlas_hudfall (the
+    console's) equals fi_interpolate_hudfall bit for bit."""
+    VF = 100
+    rng = np.random.default_rng(23)
+    canvas = np.repeat(np.repeat(rng.integers(30, 226, (H // 4 + 1, (W + 2 * VF) // 4 + 1, 3)), 4, 0), 4, 1)[:H, :W + 2 * VF].astype(F)
+    sc = np.zeros((H, W + 2 * VF, 4), np.uint8); sc[..., :3] = np.rint(canvas); sc[..., 3] = 255
+    s_prev, s_cur, s_mid = sc[:, 0:W].copy(), sc[:, VF:VF + W].copy(), sc[:, VF // 2:VF // 2 + W].copy()
+    ox0, oy0, ox1, oy1 = 420, 760, 700, H                              # the near object, static
+    obj = np.repeat(np.repeat(rng.integers(0, 120, ((oy1 - oy0) // 8 + 1, (ox1 - ox0) // 8 + 1, 3)), 8, 0), 8, 1)[:oy1 - oy0, :ox1 - ox0]
+    for a in (s_prev, s_cur, s_mid): a[oy0:oy1, ox0:ox1, :3] = obj
+    mv = np.empty((RH, RW, 2), F); mv[:] = (VF * RW / W, 0)
+    rx0, ry0, rx1 = (int(round(v * RW / W)) for v in (ox0, oy0, ox1))
+    mv[ry0:, rx0:rx1] = 0
+    mv = mv.astype(np.float16)
+    dp = np.full((RH, RW), 0.01, F); dp[ry0:, rx0:rx1] = 0.2              # reversed depth: the object nearer
+    L = np.zeros((H, W, 4), np.uint8)
+    L[870:1050, 32:346, :3] = (20, 40, 30); L[870:1050, 32:346, 3] = 150   # the minimap's panel, translucent
+    L[870:873, 32:346] = L[1047:1050, 32:346] = (220, 220, 220, 255)
+    L[27:101, 1754:1889, :3] = 200; L[27:101, 1754:1889, 3] = 230
+    prev, cur, mid = composite(s_prev, L), composite(s_cur, L), composite(s_mid, L)
+    quiet = lambda *a: None
+    base = fichain.Chain(prev, cur, mv, dp, game=GAME, log=quiet, snapshots=False, dm=True, of='lite'); base.optical_flow()
+    flow = base.get('optical_flow')
+    def run(layer, kept, fall):
+        return fichain.Chain(prev, cur, mv, dp, game=GAME, log=quiet, given={'optical_flow': flow}, hud=layer, dm=True, hud_prev=kept,
+                             hud_fall=fall).run()
+    t = time.time()
+    kept = fichain.keep_hud(L)
+    hp, hf = run(L, kept, False), run(L, kept, True)
+    print('fallback (FSR_HUDFALL=1), a pan of %d pixels a frame past two panels near the edges and a near object: 2 runs in %.0f s'
+          % (VF, time.time() - t))
+    a, b = hp.after['fi_interpolate'], hf.after['fi_interpolate']
+    diff = (a['output'] != b['output']).any(-1) | (a['inpainting_mask'] != b['inpainting_mask'])
+    edge = np.zeros((H, W), bool); edge[:, :VF // 2 + 2] = True; edge[:, W - VF // 2 - 2:] = True
+    hud = hud_px(L)
+    print('  fi_interpolate: %d pixels differ from hudprev%s, %s within %d pixels of the left or right edge'
+          % (diff.sum(), ' in %s' % (bbox(diff),) if diff.any() else '', 'all' if not (diff & ~edge).any() else 'NOT all', VF // 2 + 2))
+    need(diff.any() and not (diff & ~edge).any(), 'fallback: fi_interpolate changes only the pockets at the screen\'s edges')
+    between = np.zeros((H, W), bool); between[870:1050, 346:ox0] = True; between &= ~hud
+    inp = (a['inpainting_mask'] > 0) & between
+    print('  between the panel and the object (one sample on the panel, the other on the object): %d pixels inpainted by hudprev, %d of them '
+          'still by hudfall' % (inp.sum(), ((b['inpainting_mask'] > 0) & inp).sum()))
+    need(inp.sum() > 1000 and np.array_equal(a['inpainting_mask'][between], b['inpainting_mask'][between]),
+         'fallback: a panel sample whose partner the mask rejects is inpainted as before')
+    T, C = mid[..., :3].astype(np.int32), cur[..., :3].astype(np.int32)
+    for nm, sl in (('left strip', (slice(873, 1047), slice(0, 32))), ('right strip', (slice(30, 98), slice(1889, W)))):
+        m = np.zeros((H, W), bool); m[sl] = True; m &= ~hud
+        o_hp, o_hf = hp.get('output')[..., :3].astype(np.int32), hf.get('output')[..., :3].astype(np.int32)
+        r_hp, r_hf = texture(o_hp, m) / texture(T, m), texture(o_hf, m) / texture(T, m)
+        eq = (o_hf[m] == C[m]).all(-1).mean()
+        e_hp, e_hf = (np.abs(o_hp - T).max(-1)[m] > 24).mean(), (np.abs(o_hf - T).max(-1)[m] > 24).mean()
+        print('  %s: texture against the true mid frame hudprev %.2f, hudfall %.2f; hudfall = current frame %.1f%%; more than 24 off the '
+              'true mid frame: hudprev %.0f%%, hudfall %.0f%%' % (nm, r_hp, r_hf, 100 * eq, 100 * e_hp, 100 * e_hf))
+        need(r_hp < 0.3 and r_hf > 0.8 and eq == 1.0, 'fallback: the %s is the current frame and textured' % nm)
+    e0 = np.zeros((H, W, 4), np.uint8)
+    z0, z1 = run(e0, np.zeros_like(kept), False), run(e0, np.zeros_like(kept), True)
+    same = np.array_equal(z0.get('output'), z1.get('output')) and np.array_equal(z0.after['fi_interpolate']['inpainting_mask'],
+                                                                                 z1.after['fi_interpolate']['inpainting_mask'])
+    print('  empty layer and kept image: hudfall %s hudprev (the generated frame and the mask)' % ('equal to' if same else 'NOT equal to'))
+    need(same, 'fallback: with no HUD the kernel is fi_interpolate_hudprev bit for bit')
+    need(atlas_equal(hf, 'hudfall'), 'fi_interpolate_atlas_hudfall is fi_interpolate_hudfall')
 
 
 def selftest():
@@ -187,6 +268,7 @@ def selftest():
                   % (ds.sum(), ', all within %d pixels of the layer' % (V // 2 + 2) if not (ds & ~grow(mc, V // 2 + 2)).any() else ', NOT all near the layer'))
             need(not (ds & ~grow(mc, V // 2 + 2)).any(), 'a static HUD kept changes nothing away from the HUD')
             need(atlas_equal(chains['snap']), 'fi_interpolate_atlas_hudprev is fi_interpolate_hudprev')
+    fallback_case(need)
     # hud_keep.comp against fichain.keep_hud
     lay = np.zeros((H, W, 4), np.uint8)
     for k in range(60):
