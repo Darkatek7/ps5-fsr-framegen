@@ -25,9 +25,9 @@ static void *proc_list(size_t *psz) {
 }
 static void files_of(pid_t pid) {
   int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_FILEDESC, pid}; size_t sz = 0;
-  if (sysctl(mib, 4, NULL, &sz, NULL, 0)) { fprintf(f, "    (filedesc: erro)\n"); return; }
+  if (sysctl(mib, 4, NULL, &sz, NULL, 0)) { fprintf(f, "    (filedesc: error)\n"); return; }
   sz = sz * 2 + 4096; char *b = malloc(sz);
-  if (!b || sysctl(mib, 4, b, &sz, NULL, 0)) { free(b); fprintf(f, "    (filedesc: erro 2)\n"); return; }
+  if (!b || sysctl(mib, 4, b, &sz, NULL, 0)) { free(b); fprintf(f, "    (filedesc: error 2)\n"); return; }
   for (char *p = b; p < b + sz;) { struct kinfo_file *k = (struct kinfo_file *)p; if (k->kf_structsize <= 0) break; p += k->kf_structsize;
     if (k->kf_path[0]) fprintf(f, "    fd %d type %d %s\n", k->kf_fd, k->kf_type, k->kf_path); }
   free(b);
@@ -55,7 +55,7 @@ int main(void) {
   f = fopen("/data/lpz/hdrscan.txt", "w"); if (!f) return 1;
   setvbuf(f, NULL, _IONBF, 0);
   size_t sz = 0; char *pl = proc_list(&sz); pid_t game = -1;
-  fprintf(f, "== processos (payloads e jogo)\n");
+  fprintf(f, "== processes (payloads and game)\n");
   for (char *p = pl; pl && p < pl + sz;) { struct kinfo_proc *ki = (struct kinfo_proc *)p; if (ki->ki_structsize <= 0) break; p += ki->ki_structsize;
     int isgame = 0;
     if (!strcmp(ki->ki_comm, "eboot.bin")) { app_info_t ai; memset(&ai, 0, sizeof ai);
@@ -63,28 +63,28 @@ int main(void) {
     if (!strcmp(ki->ki_comm, "payload.elf") || isgame) { fprintf(f, "  pid %d %s start=%ld\n", ki->ki_pid, ki->ki_comm, (long)ki->ki_start.tv_sec); if (!isgame) files_of(ki->ki_pid); }
   }
   free(pl);
-  fprintf(f, "== jogo pid=%d\n", game);
+  fprintf(f, "== game pid=%d\n", game);
   if (game < 0) { fclose(f); return 0; }
-  hexdump(game, BASE + 0xE7BBA80, 0x80, "formato/contagem");
-  hexdump(game, BASE + 0xE3BEE20, 0x100, "tabela de buffers (8 x 32)");
-  hexdump(game, BASE + 0xE7C6F80, 0x80, "estado do 3o buffer");
-  hexdump(game, BASE + 0x851e0d5, 5, "gancho registro");
-  hexdump(game, BASE + 0x852213b, 5, "gancho flip");
+  hexdump(game, BASE + 0xE7BBA80, 0x80, "format/count");
+  hexdump(game, BASE + 0xE3BEE20, 0x100, "buffer table (8 x 32)");
+  hexdump(game, BASE + 0xE7C6F80, 0x80, "third buffer state");
+  hexdump(game, BASE + 0x851e0d5, 5, "registration hook");
+  hexdump(game, BASE + 0x852213b, 5, "flip hook");
   dumpfile(game, BASE + 0x851d000, 0x6000, "/data/lpz/hdrscan_code_851d000.bin");
   dumpfile(game, BASE + 0xE7BB000, 0x2000, "/data/lpz/hdrscan_data_e7bb000.bin");
   dumpfile(game, BASE + 0xE3BE000, 0x2000, "/data/lpz/hdrscan_data_e3be000.bin");
   uint64_t gb[8]; for (int i = 0; i < 8; i++) { uint64_t e[4] = {0}; kernel_proc_copyout(game, BASE + 0xE3BEE20 + i * 32, e, 32); gb[i] = e[0]; }
   /* scan of the T# descriptors (like LPZ's ext_scan) */
   int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_VMMAP, game}; size_t msz = 0;
-  if (sysctl(mib, 4, NULL, &msz, NULL, 0)) { fprintf(f, "vmmap erro\n"); fclose(f); return 0; }
+  if (sysctl(mib, 4, NULL, &msz, NULL, 0)) { fprintf(f, "vmmap error\n"); fclose(f); return 0; }
   msz = msz * 4 / 3; char *map = malloc(msz);
-  if (!map || sysctl(mib, 4, map, &msz, NULL, 0)) { fprintf(f, "vmmap erro 2\n"); fclose(f); return 0; }
+  if (!map || sysctl(mib, 4, map, &msz, NULL, 0)) { fprintf(f, "vmmap error 2\n"); fclose(f); return 0; }
   const uint32_t CH = 1 << 20; uint8_t *buf = malloc(CH); time_t t0 = time(NULL); uint64_t total = 0;
-  fprintf(f, "== mapa de memoria (regioes >= 16 MiB ou que contem os buffers)\n");
+  fprintf(f, "== memory map (regions >= 16 MiB or holding the buffers)\n");
   for (char *p = map; p < map + msz;) { struct kinfo_vmentry *e = (struct kinfo_vmentry *)p; if (e->kve_structsize <= 0) break; p += e->kve_structsize;
     uint64_t len = e->kve_end - e->kve_start; int has = 0;
     for (int i = 0; i < 8; i++) if (gb[i] >= e->kve_start && gb[i] < e->kve_end) has = 1;
-    if (len >= (16u << 20) || has) fprintf(f, "  %#lx-%#lx %6lu MiB prot %x type %d %s%s\n", e->kve_start, e->kve_end, len >> 20, e->kve_protection, e->kve_type, has ? "[buffer de tela] " : "", e->kve_path);
+    if (len >= (16u << 20) || has) fprintf(f, "  %#lx-%#lx %6lu MiB prot %x type %d %s%s\n", e->kve_start, e->kve_end, len >> 20, e->kve_protection, e->kve_type, has ? "[display buffer] " : "", e->kve_path);
   }
   for (char *p = map; buf && p < map + msz;) { struct kinfo_vmentry *e = (struct kinfo_vmentry *)p; if (e->kve_structsize <= 0) break; p += e->kve_structsize;
     uint64_t len = e->kve_end - e->kve_start;
@@ -111,13 +111,13 @@ int main(void) {
         if (j == nc && nc < 1024) { c[nc] = (struct cand){base, fmt, sw, w, h, 1, {0}}; memcpy(c[nc].d, wv + i, 32); nc++; }
       }
     }
-    if (time(NULL) - t0 > 90) { fprintf(f, "(varredura cortada em 90 s)\n"); break; }
+    if (time(NULL) - t0 > 90) { fprintf(f, "(scan cut off at 90 s)\n"); break; }
   }
-  fprintf(f, "== varredura: %.0f MiB em %ld s\n", total / 1048576.0, (long)(time(NULL) - t0));
-  fprintf(f, "== descritores que apontam para buffers de tela: %d\n", nh);
-  for (int j = 0; j < nh; j++) { fprintf(f, "  n=%-5u em %#lx:", hits[j].n, hits[j].first); for (int q = 0; q < 8; q++) fprintf(f, " %08x", hits[j].d[q]); fprintf(f, "\n"); }
-  fprintf(f, "== texturas de tela (>= 2 referencias): %d candidatas\n", nc);
+  fprintf(f, "== scan: %.0f MiB in %ld s\n", total / 1048576.0, (long)(time(NULL) - t0));
+  fprintf(f, "== descriptors pointing at display buffers: %d\n", nh);
+  for (int j = 0; j < nh; j++) { fprintf(f, "  n=%-5u at %#lx:", hits[j].n, hits[j].first); for (int q = 0; q < 8; q++) fprintf(f, " %08x", hits[j].d[q]); fprintf(f, "\n"); }
+  fprintf(f, "== display textures (>= 2 references): %d candidates\n", nc);
   for (int j = 0; j < nc; j++) if (c[j].n >= 2) { fprintf(f, "  base=%#lx fmt=%u sw=%u %ux%u n=%u :", c[j].base, c[j].fmt, c[j].sw, c[j].w, c[j].h, c[j].n); for (int q = 0; q < 8; q++) fprintf(f, " %08x", c[j].d[q]); fprintf(f, "\n"); }
-  fprintf(f, "== fim\n"); fclose(f);
+  fprintf(f, "== end\n"); fclose(f);
   return 0;
 }

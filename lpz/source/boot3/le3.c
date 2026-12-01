@@ -37,11 +37,11 @@ int main(void) {
   pid_t pid = find_game(); fprintf(f, "pid=%d\n", pid);
   if (pid < 0) { fclose(f); return 1; }
   uint32_t st[10]; kernel_proc_copyout(pid, BASE + 0xE7C6F80, st, sizeof st);
-  fprintf(f, "estado=%u indice=%u va=%#lx phys=%#lx rc_alloc=%#x rc_map=%#x count_entrada=%u\n", st[0], st[1],
+  fprintf(f, "state=%u index=%u va=%#lx phys=%#lx rc_alloc=%#x rc_map=%#x count_in=%u\n", st[0], st[1],
           *(uint64_t *)&st[2], *(uint64_t *)&st[4], st[6], st[7], st[8]);
   for (int i = 0; i < 4; i++) fprintf(f, "buf[%d]=%#lx\n", i, kernel_proc_getlong(pid, BASE + 0xE3BEE20 + i * 32));
   fprintf(f, "count=%u\n", kernel_proc_getint(pid, BASE + 0xE7BBAC4));
-  uint8_t h[5]; kernel_proc_copyout(pid, BASE + 0x851e0d5, h, 5); fprintf(f, "chamada=%02x%02x%02x%02x%02x\n", h[0], h[1], h[2], h[3], h[4]);
-  fclose(f); notify("Menoli: leitura do 3o buffer pronta");
+  uint8_t h[5]; kernel_proc_copyout(pid, BASE + 0x851e0d5, h, 5); fprintf(f, "call=%02x%02x%02x%02x%02x\n", h[0], h[1], h[2], h[3], h[4]);
+  fclose(f); notify("Menoli: third buffer read done");
   return 0;
 }

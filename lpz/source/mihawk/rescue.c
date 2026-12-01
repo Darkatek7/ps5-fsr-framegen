@@ -44,20 +44,20 @@ static int write_code(pid_t pid, intptr_t addr, const void *buf, size_t len) {
 int main(void) {
   FILE *f = fopen("/data/menoli/resgate.txt", "w"); if (!f) return 1;
   setvbuf(f, NULL, _IONBF, 0);
-  pid_t pid = find_game(); fprintf(f, "resgate pid=%d\n", pid);
-  if (pid < 0) { fclose(f); notify("Menoli resgate: jogo nao esta aberto"); return 1; }
+  pid_t pid = find_game(); fprintf(f, "rescue pid=%d\n", pid);
+  if (pid < 0) { fclose(f); notify("Menoli rescue: the game is not open"); return 1; }
   struct mh_state s; kernel_proc_copyout(pid, MH_STATE_ADDR, &s, sizeof s);
   uint8_t cur[5]; kernel_proc_copyout(pid, HOOK, cur, 5);
-  fprintf(f, "antes: magic=%#lx stage=%d calls=%lu va=%#lx gancho=%02x%02x%02x%02x%02x\n", s.magic, s.stage, s.calls, s.va, cur[0], cur[1], cur[2], cur[3], cur[4]);
+  fprintf(f, "before: magic=%#lx stage=%d calls=%lu va=%#lx hook=%02x%02x%02x%02x%02x\n", s.magic, s.stage, s.calls, s.va, cur[0], cur[1], cur[2], cur[3], cur[4]);
   if (s.magic == MH_MAGIC && memcmp(cur, ORIG, 5)) {
     int32_t one = 1; kernel_proc_copyin(pid, &one, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, req_stop), 4);
     for (int i = 0; i < 100; i++) { usleep(100000); kernel_proc_copyout(pid, MH_STATE_ADDR, &s, sizeof s); if (s.stage == 9 || s.stage < 0) break; }
-    fprintf(f, "parada: stage=%d munmap=%#x release=%#x\n", s.stage, s.rc_munmap, s.rc_release);
+    fprintf(f, "stop: stage=%d munmap=%#x release=%#x\n", s.stage, s.rc_munmap, s.rc_release);
   }
   if (memcmp(cur, ORIG, 5)) write_code(pid, HOOK, ORIG, 5);
   kernel_proc_copyout(pid, HOOK, cur, 5);
-  fprintf(f, "gancho original=%d\n", !memcmp(cur, ORIG, 5));
+  fprintf(f, "hook original=%d\n", !memcmp(cur, ORIG, 5));
   fclose(f);
-  notify("Menoli resgate: concluido");
+  notify("Menoli rescue: done");
   return 0;
 }

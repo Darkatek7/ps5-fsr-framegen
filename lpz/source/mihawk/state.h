@@ -72,4 +72,4 @@ struct mh_state {
 #define MH_DBL_SLOT 0x10000ULL
 #define MH_OFF_DBL 0x100000ULL           /* double lists (2 x 64 KB) */
 #define MH_OFF_DBL_TABLES 0x120000ULL    /* tables of the passes that write to the fourth buffer */
-_Static_assert(sizeof(struct mh_state) <= 0xF00, "estado grande demais");
+_Static_assert(sizeof(struct mh_state) <= 0xF00, "state too large");

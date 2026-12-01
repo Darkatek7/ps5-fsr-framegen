@@ -1391,7 +1391,7 @@ static int fsr_copy_poll(pid_t pid, FILE *f, struct mh_state *s) {
  *            must not repeat at every start), or the kill switch, or too many refusals. /data/lpz/fsr_copy_auto starts
  *            again from here (it removes the guard file); never past the kill switch, which lasts until the payload is
  *            sent again.
- *   wait     until LPZ's mode guard has passed ("protecao: modo .. ok") and the upscaler has been called at least
+ *   wait     until LPZ's mode guard has passed ("mode guard: mode .. ok") and the upscaler has been called at least
  *            FSR_CA_RATE times a second in FSR_CA_STEADY seconds in a row, each time with the same motion vector
  *            descriptor of the copy's size and format (2304x1296, 16_16_FLOAT). A menu, loading or a pause stops the
  *            calls: the count starts again.

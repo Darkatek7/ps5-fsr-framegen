@@ -248,12 +248,12 @@ static void menu_tick(pid_t pid, uint32_t b, uint64_t now_ms, FILE *log) {
     g_combo_fired = 1; g_menu_open = !g_menu_open; g_msg[0] = 0; g_page = 0; g_sel = 0;
     if (!g_menu_open) settings_save();
     changed = live = 1;
-    if (log) fprintf(log, "menu %s\n", g_menu_open ? "aberto" : "fechado");
+    if (log) fprintf(log, "menu %s\n", g_menu_open ? "opened" : "closed");
   } else if (!g_combo_fired && g_hold_fg_ms && now_ms - g_hold_fg_ms >= 400) {
     g_combo_fired = 1; g_set.fg = !g_set.fg; settings_save();
     changed = live = 1;
     notify(g_set.fg ? "LPZ Framegen: frame generation ON" : "LPZ Framegen: frame generation OFF");
-    if (log) fprintf(log, "atalho: frame gen %d\n", g_set.fg);
+    if (log) fprintf(log, "shortcut: frame gen %d\n", g_set.fg);
   } else if (g_menu_open && !(b & (BT_L1 | BT_R1))) {
     /* navigation (with repeat while holding up/down) */
     uint32_t nav = pressed;
@@ -301,7 +301,7 @@ static void menu_tick(pid_t pid, uint32_t b, uint64_t now_ms, FILE *log) {
       if (g_page) { g_page = 0; g_sel = IT_ADV; changed = 1; }
       else { g_menu_open = 0; settings_save(); changed = live = 1; }
     }
-    if (!g_menu_open && log) fprintf(log, "menu fechado (salvo)\n");
+    if (!g_menu_open && log) fprintf(log, "menu closed (saved)\n");
   }
   g_prev_b = b;
   if (live) apply_live(pid);

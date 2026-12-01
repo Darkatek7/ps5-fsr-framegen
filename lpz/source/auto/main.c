@@ -74,17 +74,17 @@ static int unlocker_running(void) {
 int main(void) {
   mkdir("/data/lpz", 0777);
   g_log = fopen("/data/lpz/auto.txt", "w");
-  logf2("lpz framegen auto: residente");
+  logf2("lpz framegen auto: resident");
   /* what the frame gen needs from the GTA VI FPS Unlocker now comes with LPZ itself (boot3). If it is running alongside,
    * it may unlock the FPS (its default is fps=60) and fight over the same fixes: warn. */
-  if (unlocker_running()) { logf2("aviso: GTA VI FPS Unlocker rodando junto (nao e preciso)"); notify("LPZ Framegen: GTA VI FPS Unlocker is not needed - remove it from autoload"); }
+  if (unlocker_running()) { logf2("warning: GTA VI FPS Unlocker running alongside (not needed)"); notify("LPZ Framegen: GTA VI FPS Unlocker is not needed - remove it from autoload"); }
   notify("LPZ Framegen: automatic frame generation active");
   for (int ciclo = 1; ; ciclo++) {
     char line[160];
     /* 1. no game: launch boot3 (it waits for the game forever) */
     while (find_game() > 0) sleep(2);              /* (if started with the game open, wait for it to close) */
     int r = launch(elf_boot3, elf_boot3_end);
-    snprintf(line, sizeof line, "ciclo %d: boot3 disparado rc=%d", ciclo, r); logf2(line);
+    snprintf(line, sizeof line, "cycle %d: boot3 launched rc=%d", ciclo, r); logf2(line);
     if (r) { sleep(10); continue; }
     /* 2. wait for the game to start and the third buffer to be registered */
     pid_t pid = -1;
@@ -101,7 +101,7 @@ int main(void) {
       sleep(1);
     }
     { uint32_t st[32]; memset(st, 0, sizeof st); kernel_proc_copyout(pid, BASE + 0xE7C6F80, st, sizeof st);   /* registration record (mkcave3.py) */
-      snprintf(line, sizeof line, "ciclo %d: jogo pid=%d 3o buffer=%d hdr=%d (format %u, registrations %u, appended %u, index %u, count %u, pixel format %#lx)",
+      snprintf(line, sizeof line, "cycle %d: game pid=%d third buffer=%d hdr=%d (format %u, registrations %u, appended %u, index %u, count %u, pixel format %#lx)",
                ciclo, pid, ok, hdr, st[11], st[10], st[30], st[1], st[8], *(unsigned long *)&st[20]); logf2(line);
       snprintf(line, sizeof line, "  attribute: %08x %08x %08x %08x %08x %08x %08x %08x", st[12], st[13], st[14], st[15], st[16], st[17], st[18], st[19]); logf2(line); }
     if (hdr) {
@@ -110,14 +110,14 @@ int main(void) {
       sleep(8);                                     /* let the start-up settle */
       if (find_game() == pid) {
         r = launch(elf_mihawk, elf_mihawk_end);
-        snprintf(line, sizeof line, "ciclo %d: frame gen disparada rc=%d", ciclo, r); logf2(line);
+        snprintf(line, sizeof line, "cycle %d: frame gen launched rc=%d", ciclo, r); logf2(line);
       }
     } else {
       notify("LPZ Framegen: third buffer missing, frame generation not started");
     }
     /* 3. wait for the game to close */
     while (find_game() == pid) sleep(2);
-    snprintf(line, sizeof line, "ciclo %d: jogo fechou", ciclo); logf2(line);
+    snprintf(line, sizeof line, "cycle %d: game closed", ciclo); logf2(line);
     sleep(2);
   }
   return 0;

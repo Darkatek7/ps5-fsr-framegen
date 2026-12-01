@@ -230,7 +230,7 @@ static int upload(pid_t pid, uint64_t va, const void *src, uint64_t len, FILE *f
     if (d != seq) rc = -2;
     done += n;
   }
-  fprintf(f, "envio %-8s %8lu bytes -> %#lx rc=%d\n", what, len, va, rc);
+  fprintf(f, "upload %-8s %8lu bytes -> %#lx rc=%d\n", what, len, va, rc);
   return rc;
 }
 static void dump(pid_t pid, uint64_t va, uint64_t len, const char *path) {
@@ -261,23 +261,23 @@ static void pace_report(FILE *f, struct mh_state *s) {
   if (!g_tsc_mhz) { uint64_t a = rd_tsc(); usleep(200000); g_tsc_mhz = (rd_tsc() - a) / 200000.0; }
   uint32_t n = s->ring_i < 32 ? s->ring_i : 32, i0 = s->ring_i - n;
   if (n < 3) return;
-  char ln[1600]; int k = snprintf(ln, sizeof ln, "ritmo (ms entre entregas):");
+  char ln[1600]; int k = snprintf(ln, sizeof ln, "pace (ms between submissions):");
   for (uint32_t j = 1; j < n; j++) {
     uint32_t a = (i0 + j - 1) & 31, b = (i0 + j) & 31;
     k += snprintf(ln + k, sizeof ln - k, " %.1f", (s->ring[b].tsc - s->ring[a].tsc) / g_tsc_mhz / 1000.0);
   }
   fprintf(f, "%s\n", ln);
-  k = snprintf(ln, sizeof ln, "fila: trocas/entrega,pendentes,tela:");
+  k = snprintf(ln, sizeof ln, "queue: flips/submission,pending,display:");
   for (uint32_t j = 1; j < n; j++) {
     uint32_t a = (i0 + j - 1) & 31, b = (i0 + j) & 31;
     k += snprintf(ln + k, sizeof ln - k, " %lu,%u,%u", s->ring[b].flips - s->ring[a].flips, s->ring[b].pending, s->ring[b].curbuf);
   }
   fprintf(f, "%s\n", ln);
-  k = snprintf(ln, sizeof ln, "limitador fila_max=%d: espera_us,pend_depois,gcq:", s->fila_max);
+  k = snprintf(ln, sizeof ln, "limiter fila_max=%d: wait_us,pend_after,gcq:", s->fila_max);
   for (uint32_t j = 1; j < n; j++) { uint32_t b = (i0 + j) & 31; k += snprintf(ln + k, sizeof ln - k, " %u,%u,%u", s->ring[b].wait_us, s->ring[b].pend_after, s->ring[b].gcq); }
   fprintf(f, "%s\n", ln);
-  fprintf(f, "limitador: esperas=%lu media_us=%lu estouros=%lu\n", s->lat_waits, s->lat_waits ? s->lat_wait_us / s->lat_waits : 0, s->lat_timeouts);
-  k = snprintf(ln, sizeof ln, "ms entre trocas exibidas:");
+  fprintf(f, "limiter: waits=%lu mean_us=%lu timeouts=%lu\n", s->lat_waits, s->lat_waits ? s->lat_wait_us / s->lat_waits : 0, s->lat_timeouts);
+  k = snprintf(ln, sizeof ln, "ms between shown flips:");
   for (uint32_t j = 1; j < n; j++) {
     uint32_t a = (i0 + j - 1) & 31, b = (i0 + j) & 31;
     if (s->ring[b].last_flip_tsc != s->ring[a].last_flip_tsc)
@@ -289,10 +289,10 @@ static void pace_report(FILE *f, struct mh_state *s) {
  * each game frame = generated + real; 3 + 1 = one frame of 50 ms and the next of 16.7 ms). Report every 30 s. */
 static uint32_t g_tr_last; static uint64_t g_tr_n, g_tr_bad;
 /* details of each stumble (to find the cause): up to 40 lines per 30 s report, in /data/lpz/tropecos.txt
- *   jogo_ms  = interval between this submission of the game and the previous one (33.3 = normal; longer = the game itself was late)
- *   antes_ms = the interval of the previous submission;  trocas = flips on the display between the two (2 = right)
- *   pend/pos = frames pending in the queue on arrival / after the limiter;  espera = us the limiter held back
- *   gcq      = state of the game's command queue;  tela = buffer on the display */
+ *   game_ms    = interval between this submission of the game and the previous one (33.3 = normal; longer = the game itself was late)
+ *   prev_ms    = the interval of the previous submission;  flips = flips on the display between the two (2 = right)
+ *   pend/after = frames pending in the queue on arrival / after the limiter;  wait = us the limiter held back
+ *   gcq        = state of the game's command queue;  display = buffer on the display */
 static FILE *g_trf; static uint32_t g_trf_lines, g_dbl_last;
 /* game time between submissions, split by frame gen [0] off / [1] on: total, late (> 34.5 ms) and sum */
 static uint64_t g_it_n[2], g_it_late[2]; static double g_it_sum[2], g_it_max[2];
@@ -312,7 +312,7 @@ static void trip_sample(struct mh_state *s) {
       g_tr_bad++;
       if (g_trf && g_trf_lines < 40) {
         g_trf_lines++;
-        fprintf(g_trf, "jogo_ms=%.1f antes_ms=%.1f trocas=%lu pend=%u pos=%u espera=%u gcq=%u tela=%u\n",
+        fprintf(g_trf, "game_ms=%.1f prev_ms=%.1f flips=%lu pend=%u after=%u wait=%u gcq=%u display=%u\n",
                 (s->ring[b].tsc - s->ring[a].tsc) / g_tsc_mhz / 1000.0, (s->ring[a].tsc - s->ring[z].tsc) / g_tsc_mhz / 1000.0,
                 d, s->ring[b].pending, s->ring[b].pend_after, s->ring[b].wait_us, s->ring[b].gcq, s->ring[b].curbuf);
       }
@@ -322,15 +322,15 @@ static void trip_sample(struct mh_state *s) {
 }
 static void trip_report(FILE *f, int t, struct mh_state *s) {
   for (int k = 0; k < 2; k++) if (g_it_n[k]) {
-    fprintf(f, "t=%d tempo do jogo (frame gen %s): media %.1f ms, max %.1f ms, atrasados %.1f%% (%lu de %lu)\n", t, k ? "LIGADA" : "desligada",
+    fprintf(f, "t=%d game time (frame gen %s): mean %.1f ms, max %.1f ms, late %.1f%% (%lu of %lu)\n", t, k ? "ON" : "off",
             g_it_sum[k] / g_it_n[k], g_it_max[k], 100.0 * g_it_late[k] / g_it_n[k], g_it_late[k], g_it_n[k]);
     g_it_n[k] = g_it_late[k] = 0; g_it_sum[k] = g_it_max[k] = 0;
   }
   if (!g_tr_n) return;
-  fprintf(f, "t=%d tropecos: %lu em %lu quadros do jogo (%.1f%%), fila_max=%d, quadros extras: %u\n", t, g_tr_bad / 2, g_tr_n, 100.0 * g_tr_bad / 2 / g_tr_n, s->fila_max, s->dbl_frames - g_dbl_last);
+  fprintf(f, "t=%d stumbles: %lu in %lu game frames (%.1f%%), fila_max=%d, extra frames: %u\n", t, g_tr_bad / 2, g_tr_n, 100.0 * g_tr_bad / 2 / g_tr_n, s->fila_max, s->dbl_frames - g_dbl_last);
   g_dbl_last = s->dbl_frames;
   if (!g_trf) g_trf = fopen("/data/lpz/tropecos.txt", "w");
-  if (g_trf) { fprintf(g_trf, "--- t=%d: %lu de %lu entregas fora de 2 trocas, fila_max=%d\n", t, g_tr_bad, g_tr_n, s->fila_max); fflush(g_trf); }
+  if (g_trf) { fprintf(g_trf, "--- t=%d: %lu of %lu submissions not 2 flips, fila_max=%d\n", t, g_tr_bad, g_tr_n, s->fila_max); fflush(g_trf); }
   g_trf_lines = 0;
   g_tr_n = g_tr_bad = 0;
 }
@@ -352,14 +352,14 @@ static int ext_ready(void) { return g_ext_addr[0] && g_ext_addr[1] && g_ext_cnt[
 static int lsfg_upload(pid_t pid, FILE *f, struct mh_state *s) {
   g_va = s->va; g_lp = LP_PIPES[s->pipe_kind - 1];
   g_vg_hold = 0;
-  if (g_lp->need_ext && !g_ext_addr[0] && !ext_scan(pid, f)) { fprintf(f, "vetores do jogo: texturas nao achadas\n"); return 0; }
+  if (g_lp->need_ext && !g_ext_addr[0] && !ext_scan(pid, f)) { fprintf(f, "game vectors: textures not found\n"); return 0; }
   if (g_lp->need_ext && !ext_ready()) {                 /* loading screen: the textures are still provisional */
-    g_vg_hold = 1; fprintf(f, "vetores do jogo: esperando o jogo carregar (vetores %u, profundidade %u referencias)\n", g_ext_cnt[0], g_ext_cnt[1]);
+    g_vg_hold = 1; fprintf(f, "game vectors: waiting for the game to load (vectors %u, depth %u references)\n", g_ext_cnt[0], g_ext_cnt[1]);
     notify("LPZ Framegen: waiting for the game to load");
   }
   /* size limit: only for the definitive textures. While the game loads (hold) the provisional ones are not read, and they can be
    * larger (2304x1312 on the loading screen at 60%, issue #11); the search after loading checks the size again */
-  if (g_lp->need_ext && (!g_ext_addr[0] || !g_ext_addr[1] || (!g_vg_hold && (g_ext_w[0] > ((g_lp == &LH50 || g_lp == &LG50 || g_lp == &MG) ? 2304u : 2580u) || g_ext_h[0] > ((g_lp == &LH50 || g_lp == &LG50 || g_lp == &MG) ? 1296u : 1452u))))) { fprintf(f, "vetores do jogo: texturas fora do previsto\n"); return 0; }
+  if (g_lp->need_ext && (!g_ext_addr[0] || !g_ext_addr[1] || (!g_vg_hold && (g_ext_w[0] > ((g_lp == &LH50 || g_lp == &LG50 || g_lp == &MG) ? 2304u : 2580u) || g_ext_h[0] > ((g_lp == &LH50 || g_lp == &LG50 || g_lp == &MG) ? 1296u : 1452u))))) { fprintf(f, "game vectors: textures not as expected\n"); return 0; }
   uint64_t tbl_bytes = 2ULL * LP_NVAR * g_lp->npasses * (uint64_t)g_lp->table_sz;
   uint8_t *code = malloc(g_lp->code_len), *tables = calloc(1, tbl_bytes), *streams = calloc(1, 8 * MH_STREAM_SLOT);
   if (!code || !tables || !streams) { free(code); free(tables); free(streams); return 0; }
@@ -379,20 +379,20 @@ static int lsfg_upload(pid_t pid, FILE *f, struct mh_state *s) {
     s->slot_words[6 + k] = lp_build_stream((uint32_t *)(streams + (6 + k) * MH_STREAM_SLOT), k, 0, 1, s->slot_ov[6 + k], &ovn, s->slot_cap[6 + k]);
   }
   s->off_stream = g_lp->off_stream; s->off_ui = g_lp->off_ui; s->nvar = LP_NVAR; s->solo0 = 6;
-  fprintf(f, "LSFG listas: %u %u %u / %u %u %u  so jogo %u %u palavras (fluxo %dx%d)\n", s->slot_words[0], s->slot_words[1], s->slot_words[2],
+  fprintf(f, "LSFG lists: %u %u %u / %u %u %u  game only %u %u words (flow %dx%d)\n", s->slot_words[0], s->slot_words[1], s->slot_words[2],
           s->slot_words[3], s->slot_words[4], s->slot_words[5], s->slot_words[6], s->slot_words[7], g_lp->flow_w, g_lp->flow_h);
   int big = 0; for (int i = 0; i < 8; i++) if (s->slot_words[i] * 4 > MH_STREAM_SLOT) big = 1;
   static uint8_t zero[0x10000];
   int ok = !big &&
-           upload(pid, g_va, code, g_lp->code_len, f, "codigo") == 0 &&
-           upload(pid, g_va + g_lp->off_tables, tables, tbl_bytes, f, "tabelas") == 0 &&
-           upload(pid, g_va + g_lp->off_mark, zero, 0x1000, f, "marcas") == 0 &&
-           upload(pid, g_va + g_lp->off_const, g_lp->consts, g_lp->consts_len, f, "constantes") == 0 &&
-           upload(pid, g_va + g_lp->off_stream, streams, 8 * MH_STREAM_SLOT, f, "listas") == 0 &&
-           upload(pid, g_va + g_lp->off_ui + 4096, FONT, FONT_LEN, f, "fonte") == 0 &&
-           upload(pid, lp_img_addr(g_lp->null_img), zero, 0x10000, f, "preta") == 0 &&
-           (!g_lp->init || upload(pid, lp_img_addr(g_lp->init_img), g_lp->init, g_lp->init_len, f, "pesos") == 0);
-  if (ok) { uint32_t a[4]; kernel_proc_copyout(pid, g_va, a, 16); ok = !memcmp(a, code, 16); fprintf(f, "conferencia ok=%d\n", ok); }
+           upload(pid, g_va, code, g_lp->code_len, f, "code") == 0 &&
+           upload(pid, g_va + g_lp->off_tables, tables, tbl_bytes, f, "tables") == 0 &&
+           upload(pid, g_va + g_lp->off_mark, zero, 0x1000, f, "marks") == 0 &&
+           upload(pid, g_va + g_lp->off_const, g_lp->consts, g_lp->consts_len, f, "constants") == 0 &&
+           upload(pid, g_va + g_lp->off_stream, streams, 8 * MH_STREAM_SLOT, f, "lists") == 0 &&
+           upload(pid, g_va + g_lp->off_ui + 4096, FONT, FONT_LEN, f, "font") == 0 &&
+           upload(pid, lp_img_addr(g_lp->null_img), zero, 0x10000, f, "black") == 0 &&
+           (!g_lp->init || upload(pid, lp_img_addr(g_lp->init_img), g_lp->init, g_lp->init_len, f, "weights") == 0);
+  if (ok) { uint32_t a[4]; kernel_proc_copyout(pid, g_va, a, 16); ok = !memcmp(a, code, 16); fprintf(f, "check ok=%d\n", ok); }
 #if defined(LPZ_FSR) && defined(FSR_CP_FEED)
   if (ok && g_lp == &FT) {   /* FSR_MV=copy: FSR reads the copy image; zero vectors (no game motion) until the first copy */
     uint8_t *z = calloc(1, g_lp->images[FSR_CP_IMG0].size);
@@ -426,19 +426,19 @@ static int pipe_upload(pid_t pid, FILE *f, struct mh_state *s) {
     s->slot_words[4] = build_stream((uint32_t *)(streams + 4 * MH_STREAM_SLOT), 1, 0, 1);
     for (int k = 0; k < 2; k++) { s->slot_ov[k][0] = g_ov_off[k][0]; s->slot_ov[k][1] = g_ov_off[k][1]; s->slot_ov[k][2] = g_ov_off[k][2]; s->slot_ov[3 + k][0] = g_ov_solo[k]; s->slot_rc[k] = g_rc_off[k]; }
     s->off_stream = MP_OFF_STREAM; s->off_ui = MP_OFF_UI; s->nvar = 1; s->solo0 = 3; s->pipe_kind = 0;
-    fprintf(f, "MihawkGen listas: k0=%u k1=%u foto=%u so jogo=%u/%u palavras\n", s->slot_words[0], s->slot_words[1], s->slot_words[2], s->slot_words[3], s->slot_words[4]);
+    fprintf(f, "MihawkGen lists: k0=%u k1=%u snapshot=%u game only=%u/%u words\n", s->slot_words[0], s->slot_words[1], s->slot_words[2], s->slot_words[3], s->slot_words[4]);
     static uint8_t zero[0x1000];
-    ok = upload(pid, g_va + MP_OFF_CODE, code, sizeof MP_CODE, f, "codigo") == 0 &&
-         upload(pid, g_va + MP_OFF_TABLES, tables, 0x20000, f, "tabelas") == 0 &&
-         upload(pid, g_va + MP_OFF_MARK, zero, sizeof zero, f, "marcas") == 0 &&
-         upload(pid, g_va + MP_OFF_STREAM, streams, 5 * MH_STREAM_SLOT, f, "listas") == 0 &&
-         upload(pid, g_va + MP_OFF_UI + 4096, FONT, FONT_LEN, f, "fonte") == 0 &&
-         upload(pid, g_va + MP_OFF_WEIGHTS, WEIGHTS, WEIGHTS_LEN, f, "pesos") == 0;
+    ok = upload(pid, g_va + MP_OFF_CODE, code, sizeof MP_CODE, f, "code") == 0 &&
+         upload(pid, g_va + MP_OFF_TABLES, tables, 0x20000, f, "tables") == 0 &&
+         upload(pid, g_va + MP_OFF_MARK, zero, sizeof zero, f, "marks") == 0 &&
+         upload(pid, g_va + MP_OFF_STREAM, streams, 5 * MH_STREAM_SLOT, f, "lists") == 0 &&
+         upload(pid, g_va + MP_OFF_UI + 4096, FONT, FONT_LEN, f, "font") == 0 &&
+         upload(pid, g_va + MP_OFF_WEIGHTS, WEIGHTS, WEIGHTS_LEN, f, "weights") == 0;
     if (ok) {   /* checks a sample of each region */
       uint32_t a[4];
       kernel_proc_copyout(pid, g_va + MP_OFF_CODE, a, 16); ok &= !memcmp(a, code, 16);
       kernel_proc_copyout(pid, g_va + MP_OFF_WEIGHTS + WEIGHTS_LEN - 16, a, 16); ok &= !memcmp(a, WEIGHTS + WEIGHTS_LEN - 16, 16);
-      fprintf(f, "conferencia ok=%d\n", ok);
+      fprintf(f, "check ok=%d\n", ok);
     }
     if (ok) {
       pipe_publish(pid, s);
@@ -460,11 +460,11 @@ static uint64_t kind_size(uint32_t kind) { return kind ? LP_PIPES[kind - 1]->tot
 /* space left in the game's list every frame (the skipped frames happen when it runs short) */
 static int g_cb_logged;
 static void space_report(FILE *f, struct mh_state *s) {
-  fprintf(f, "espaco na lista (palavras): minimo=%u pulados=%lu margem=%u pedidos=%u ok=%u\n  por faixa de 1024:", s->sp_min, s->skip_space, s->margin, s->grow_calls, s->grow_ok);
+  fprintf(f, "space in the list (words): min=%u skipped=%lu margin=%u requests=%u ok=%u\n  per band of 1024:", s->sp_min, s->skip_space, s->margin, s->grow_calls, s->grow_ok);
   for (int i = 0; i < 16; i++) fprintf(f, " %u", s->sp_hist[i]);
   fprintf(f, "\n");
   if (s->cb_dumped && !g_cb_logged) {
-    g_cb_logged = 1; fprintf(f, "estrutura da lista:");
+    g_cb_logged = 1; fprintf(f, "list structure:");
     for (int i = 0; i < 16; i++) fprintf(f, " %#lx", s->cb_dump[i]);
     fprintf(f, "\n");
   }
@@ -530,7 +530,7 @@ static int ext_scan(pid_t pid, FILE *f) {
   for (int j = 0; j < nc; j++) {   /* sticky choice: the texture in use stays if it still exists (>= 20 references) */
     int e = c[j].fmt == 29 ? 0 : 1;
     if (g_ext_addr[e] && c[j].base == g_ext_addr[e] && c[j].n >= 20) best[e] = -2 - j;
-    if (c[j].n >= 3) fprintf(f, "  candidato %s base=%#lx %ux%u sw=%u vezes=%u\n", e ? "profundidade" : "vetores", c[j].base, c[j].w, c[j].h, c[j].sw, c[j].n);
+    if (c[j].n >= 3) fprintf(f, "  candidate %s base=%#lx %ux%u sw=%u times=%u\n", e ? "depth" : "vectors", c[j].base, c[j].w, c[j].h, c[j].sw, c[j].n);
     if (e == 0 && best[0] > -2 && (best[0] < 0 || c[j].n > c[best[0]].n)) best[0] = j;
   }
   if (best[0] <= -2) best[0] = -2 - best[0];
@@ -557,14 +557,14 @@ static int ext_scan(pid_t pid, FILE *f) {
     if (bj < 0) break;
     g_ext_addr[e] = c[bj].base; g_ext_w[e] = c[bj].w; g_ext_h[e] = c[bj].h; g_ext_sw[e] = c[bj].sw; g_ext_fmt[e] = c[bj].fmt; g_ext_n[e] = c[bj].n;
     for (int q = 0; q < 8; q++) g_ext_desc[e][q] = c[bj].d[q];
-    fprintf(f, "  cena sem HUD? candidata %d: %#lx formato %u vezes %u\n", e - 2, c[bj].base, c[bj].fmt, c[bj].n);
+    fprintf(f, "  scene without HUD? candidate %d: %#lx format %u times %u\n", e - 2, c[bj].base, c[bj].fmt, c[bj].n);
   }
-  fprintf(f, "varredura: %.0f MiB em %ld s\n", total / 1048576.0, (long)(time(NULL) - t0));
+  fprintf(f, "scan: %.0f MiB in %ld s\n", total / 1048576.0, (long)(time(NULL) - t0));
   for (int e = 0; e < 2; e++) if (best[e] >= 0) {
     g_ext_addr[e] = c[best[e]].base; g_ext_w[e] = c[best[e]].w; g_ext_h[e] = c[best[e]].h; g_ext_sw[e] = c[best[e]].sw;
     for (int q = 0; q < 8; q++) g_ext_desc[e][q] = c[best[e]].d[q];
-    fprintf(f, "  descritor:"); for (int q = 0; q < 8; q++) fprintf(f, " %08x", g_ext_desc[e][q]); fprintf(f, "\n");
-    fprintf(f, "escolhido %s: %#lx %ux%u\n", e ? "profundidade" : "vetores", g_ext_addr[e], g_ext_w[e], g_ext_h[e]);
+    fprintf(f, "  descriptor:"); for (int q = 0; q < 8; q++) fprintf(f, " %08x", g_ext_desc[e][q]); fprintf(f, "\n");
+    fprintf(f, "chosen %s: %#lx %ux%u\n", e ? "depth" : "vectors", g_ext_addr[e], g_ext_w[e], g_ext_h[e]);
   }
 #ifdef LPZ_FSR
   for (int q = 0; q < nali; q++)
@@ -580,7 +580,7 @@ static int ext_scan(pid_t pid, FILE *f) {
 #endif
   g_ext_addr[6] = 0;
   if (alt >= 0) { g_ext_addr[6] = c[alt].base; g_ext_w[6] = c[alt].w; g_ext_h[6] = c[alt].h; g_ext_sw[6] = c[alt].sw; for (int q = 0; q < 8; q++) g_ext_desc[6][q] = c[alt].d[q];
-                  fprintf(f, "  outra candidata a profundidade: %#lx\n", g_ext_addr[6]); }
+                  fprintf(f, "  other depth candidate: %#lx\n", g_ext_addr[6]); }
   return best[0] >= 0 || best[1] >= 0;
 }
 /* rebuilds the descriptor tables and the lists (after finding the game's textures) */
@@ -590,7 +590,7 @@ static int lsfg_rebuild(pid_t pid, FILE *f, struct mh_state *s) {
   if (!tables || !streams) { free(tables); free(streams); return 0; }
   for (int k = 0; k < 2; k++) for (int h = 0; h < LP_NVAR; h++) for (uint32_t p = 0; p < g_lp->npasses; p++)
     lp_build_table((uint32_t *)(tables + ((uint64_t)(k * LP_NVAR + h) * g_lp->npasses + p) * (uint64_t)g_lp->table_sz), &g_lp->passes[p], k);
-  int ok = upload(pid, g_va + g_lp->off_tables, tables, tbl_bytes, f, "tabelas") == 0;
+  int ok = upload(pid, g_va + g_lp->off_tables, tables, tbl_bytes, f, "tables") == 0;
   if (ok && g_lp->need_ext) {                            /* the size of the game's texture goes into the lists (push) */
     for (int k = 0; k < 2; k++) {
       uint32_t ovn;
@@ -598,7 +598,7 @@ static int lsfg_rebuild(pid_t pid, FILE *f, struct mh_state *s) {
         s->slot_words[slot] = lp_build_stream((uint32_t *)(streams + slot * MH_STREAM_SLOT), k, h, 0, s->slot_ov[slot], &ovn, s->slot_cap[slot]); }
       s->slot_words[6 + k] = lp_build_stream((uint32_t *)(streams + (6 + k) * MH_STREAM_SLOT), k, 0, 1, s->slot_ov[6 + k], &ovn, s->slot_cap[6 + k]);
     }
-    ok = upload(pid, g_va + g_lp->off_stream, streams, 8 * MH_STREAM_SLOT, f, "listas") == 0;
+    ok = upload(pid, g_va + g_lp->off_stream, streams, 8 * MH_STREAM_SLOT, f, "lists") == 0;
     if (ok && s->pipe_kind == 9) lp_dbl_setup(pid, f, s);
     if (ok) pipe_publish(pid, s);
   }
@@ -627,7 +627,7 @@ static void fsr_dump(pid_t pid, FILE *f, struct mh_state *s, const struct lp_pip
 #endif
 static int cap_once(pid_t pid, FILE *f, struct mh_state *s, const char *pre, int quiet) {
   if (s->pipe_kind < 1 || s->pipe_kind > LP_NPIPES || !LP_PIPES[s->pipe_kind - 1]->cap_img[0]) {
-    fprintf(f, "captura: so nos modos com captura\n"); notify("LPZ Framegen: capture needs a Guard mode"); return 0;
+    fprintf(f, "capture: only in the modes with a capture\n"); notify("LPZ Framegen: capture needs a Guard mode"); return 0;
   }
   const struct lp_pipe *lp = LP_PIPES[s->pipe_kind - 1];
   if (!g_ext_addr[0] && !g_ext_addr[1]) {
@@ -640,7 +640,7 @@ static int cap_once(pid_t pid, FILE *f, struct mh_state *s, const char *pre, int
   uint32_t before = s->cap_done, one = 1, now = before;
   kernel_proc_copyin(pid, &one, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, cap_req), 4);
   for (int i = 0; i < 60 && now == before; i++) { usleep(50000); kernel_proc_copyout(pid, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, cap_done), &now, 4); }
-  if (now == before) { fprintf(f, "captura: o quadro nao rodou\n"); return 0; }
+  if (now == before) { fprintf(f, "capture: the frame did not run\n"); return 0; }
   usleep(quiet ? 60000 : 200000);
 #ifdef LPZ_FSR
   if (lp == &FT) { fsr_up_watch(pid, f, 200, 0); fsr_dump(pid, f, s, lp); return 1; }
@@ -658,7 +658,7 @@ static int cap_once(pid_t pid, FILE *f, struct mh_state *s, const char *pre, int
     char path[96]; snprintf(path, sizeof path, "%s%s.rgba", pre, nome[j]);
     int rc = kernel_proc_copyout(pid, a, b, len);
     FILE *o = rc ? NULL : fopen(path, "wb"); if (o) { fwrite(b, 1, len, o); fclose(o); }
-    if (!quiet || rc) fprintf(f, "captura: %s %ux%u rc=%d\n", path, cw, ch, rc);
+    if (!quiet || rc) fprintf(f, "capture: %s %ux%u rc=%d\n", path, cw, ch, rc);
   }
   free(b);
   return 1;
@@ -671,7 +671,7 @@ static void capture(pid_t pid, FILE *f, struct mh_state *s) {
 static void record(pid_t pid, FILE *f, struct mh_state *s) {
   mkdir("/data/lpz/rec", 0777);
   notify("LPZ Framegen: recording 60 s");
-  fprintf(f, "gravacao: comeco\n");
+  fprintf(f, "recording: start\n");
   struct timespec t0, tn; clock_gettime(CLOCK_MONOTONIC, &t0);
   int ok = 0;
   for (int i = 0; i < 60; i++) {
@@ -679,7 +679,7 @@ static void record(pid_t pid, FILE *f, struct mh_state *s) {
     ok += cap_once(pid, f, s, pre, 1);
     for (;;) { clock_gettime(CLOCK_MONOTONIC, &tn); if ((tn.tv_sec - t0.tv_sec) * 1000 + (tn.tv_nsec - t0.tv_nsec) / 1000000 >= (i + 1) * 1000) break; usleep(20000); }
   }
-  fprintf(f, "gravacao: %d de 60 capturas\n", ok);
+  fprintf(f, "recording: %d of 60 captures\n", ok);
   notify("LPZ Framegen: recording finished");
 }
 /* GPU time of our list (GPU clock written at the start, before the assembly and at the end) */
@@ -696,27 +696,27 @@ static void gpu_time_report(FILE *f) {
   if (!g_ts_n) return;
   /* clock: assumes 100 MHz; checks it by the interval between frames (should come to ~33.3 ms) */
   double per = g_ts_per_n ? (double)g_ts_per_sum / g_ts_per_n / 100000.0 : 0;
-  fprintf(f, "GPU nossa lista: media %.2f ms, max %.2f ms, parte com vetores (+contador) %.2f ms (%lu quadros; intervalo entre quadros %.1f ms a 100 MHz)\n",
+  fprintf(f, "GPU our list: mean %.2f ms, max %.2f ms, part with vectors (+counter) %.2f ms (%lu frames; interval between frames %.1f ms at 100 MHz)\n",
           g_ts_sum / (double)g_ts_n / 100000.0, g_ts_max / 100000.0, g_ts_cmp_sum / (double)g_ts_n / 100000.0, g_ts_n, per);
   g_ts_n = g_ts_sum = g_ts_max = g_ts_cmp_sum = g_ts_per_sum = g_ts_per_n = 0;
 }
 /* mode change with the game running: the routine in the game tears down (frees the memory), then allocates the other mode's size */
 static int pipe_switch(pid_t pid, FILE *f, struct mh_state *s, uint32_t kind) {
 #define SETF(field, val) do { __typeof__(s->field) _v = (val); kernel_proc_copyin(pid, &_v, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, field), sizeof _v); } while (0)
-  fprintf(f, "troca de modo -> %s %d%%\n", kind ? "LSFG" : "MihawkGen", kind ? LP_PIPES[kind - 1]->flow_pct : 0);
+  fprintf(f, "mode switch -> %s %d%%\n", kind ? "LSFG" : "MihawkGen", kind ? LP_PIPES[kind - 1]->flow_pct : 0);
   SETF(req_stop, 1);
   int i;
   for (i = 0; i < 60; i++) { usleep(100000); kernel_proc_copyout(pid, MH_STATE_ADDR, s, sizeof *s); if (s->stage == 9 || s->stage < 0) break; }
-  if (s->stage != 9) { fprintf(f, "  desmontagem: stage=%d\n", s->stage); return 0; }
+  if (s->stage != 9) { fprintf(f, "  teardown: stage=%d\n", s->stage); return 0; }
   SETF(pipe_kind, kind); SETF(size, kind_size(kind));
   SETF(after_stop, 0); SETF(rate_mode, 0); SETF(hist, 0u);
   SETF(stage, 0); SETF(req_stop, 0);
   for (i = 0; i < 60; i++) { usleep(100000); kernel_proc_copyout(pid, MH_STATE_ADDR, s, sizeof *s); if (s->stage == 3 || s->stage < 0) break; }
-  fprintf(f, "  alocacao: stage=%d rc_alloc=%#x va=%#lx stg=%#lx\n", s->stage, s->rc_alloc, s->va, s->stg);
+  fprintf(f, "  allocation: stage=%d rc_alloc=%#x va=%#lx stg=%#lx\n", s->stage, s->rc_alloc, s->va, s->stg);
   if (s->stage != 3 || !s->stg) return 0;
   g_stg = s->stg;
   int ok = pipe_upload(pid, f, s);
-  fprintf(f, "  troca ok=%d\n", ok);
+  fprintf(f, "  switch ok=%d\n", ok);
   return ok;
 #undef SETF
 }
@@ -775,10 +775,10 @@ int main(void) {
     notify(g_set.modo == 7 ? "LPZ Framegen: the last mode crashed the game - switched back to Balanced (MihawkGen + Guard)"
                            : "LPZ Framegen: MihawkGen + Guard crashed the game - switched to MihawkGen (no Guard)");
   }
-  pid_t pid = find_game(); fprintf(f, "lpz framegen mihawk modo=%d pid=%d passes=%d kernels=%d total=%#llx\n", MODE, pid, MP_NPASSES, MP_NKERNELS, MP_OFF_TOTAL);
+  pid_t pid = find_game(); fprintf(f, "lpz framegen mihawk mode=%d pid=%d passes=%d kernels=%d total=%#llx\n", MODE, pid, MP_NPASSES, MP_NKERNELS, MP_OFF_TOTAL);
   if (pid < 0) { fclose(f); notify("LPZ Framegen: open GTA VI first"); return 1; }
   uint8_t cur[5]; kernel_proc_copyout(pid, HOOK, cur, 5);
-  if (memcmp(cur, ORIG, 5)) { fprintf(f, "gancho ocupado\n"); fclose(f); notify("LPZ Framegen: hook already in use"); return 1; }
+  if (memcmp(cur, ORIG, 5)) { fprintf(f, "hook in use\n"); fclose(f); notify("LPZ Framegen: hook already in use"); return 1; }
   struct mh_state s; memset(&s, 0, sizeof s);
   s.fn_dmsize  = sym(pid, "libkernel.sprx", "sceKernelGetDirectMemorySize");
   s.fn_alloc   = sym(pid, "libkernel.sprx", "sceKernelAllocateDirectMemory");
@@ -789,10 +789,10 @@ int main(void) {
   s.fn_setflip = kernel_proc_getlong(pid, BASE + 0xa3eb6c0);
   s.pipe_kind = want_kind(); s.size = kind_size(s.pipe_kind); s.mode = MODE;
   /* list by pointer: if the last session with it crashed (the marker still exists), switch it off */
-  if (g_ib && !access("/data/lpz/ib_em_teste", F_OK)) { g_ib = 0; settings_save(); fprintf(f, "lista por ponteiro: sessao anterior caiu, desligada\n"); }
+  if (g_ib && !access("/data/lpz/ib_em_teste", F_OK)) { g_ib = 0; settings_save(); fprintf(f, "list by pointer: the previous session crashed, switched off\n"); }
   if (g_ib) { FILE *m = fopen("/data/lpz/ib_em_teste", "w"); if (m) fclose(m); } else remove("/data/lpz/ib_em_teste");
   s.use_ib = g_ib; s.margin = 128; s.use_grow = 1;
-  fprintf(f, "lista por ponteiro (IB)=%d\n", g_ib);
+  fprintf(f, "list by pointer (IB)=%d\n", g_ib);
   s.fn_mmap = sym(pid, "libkernel.sprx", "mmap");
   s.fn_wait = sym(pid, "libSceAgcDriver.sprx", "sceAgcDriverWaitUntilSafeForRendering");
   s.fn_fliprate = MODE == 2 ? sym(pid, "libSceVideoOut.sprx", "sceVideoOutSetFlipRate") : 0;
@@ -803,7 +803,7 @@ int main(void) {
   for (int i = 0; i < 2; i++) g_game[i] = kernel_proc_getlong(pid, BASE + 0xE3BEE20 + i * 32);
   uint32_t gst[10]; kernel_proc_copyout(pid, BASE + 0xE7C6F80, gst, sizeof gst);
   g_gen = *(uint64_t *)&gst[2]; s.gen_idx = (int32_t)gst[1];
-  fprintf(f, "3o buffer: estado=%u indice=%u va=%#lx; buffers nossos=%u (4o: indice %u, va %#lx)\n", gst[0], gst[1], g_gen,
+  fprintf(f, "third buffer: state=%u index=%u va=%#lx; our buffers=%u (4th: index %u, va %#lx)\n", gst[0], gst[1], g_gen,
           gst[9], gst[9] == 2 ? gst[1] + 1 : 0, gst[9] == 2 ? g_gen + 0x2000000 : 0);
   if (gst[0] != 2 || !g_gen) { fclose(f); notify("LPZ Framegen: start the game with lpz_boot3 loaded"); return 1; }
   /* extra frame: only with the fourth buffer (boot3 of the Private build). Running account of the display in units of 1 refresh (16.67 ms) */
@@ -814,7 +814,7 @@ int main(void) {
     g_gen2 = g_gen + 0x2000000; s.gen_idx2 = (int32_t)gst[1] + 1; s.dbl_on = !access("/data/lpz/quadro_extra", F_OK);
     uint64_t a0 = rd_tsc(); usleep(200000); g_tsc_mhz = (rd_tsc() - a0) / 200000.0;
     s.dbl_ticks = (uint64_t)(16.6667 * 1000.0 * g_tsc_mhz);
-    fprintf(f, "quadro extra: ligado (relogio %.1f MHz, conta corrente da tela)\n", g_tsc_mhz);
+    fprintf(f, "extra frame: on (clock %.1f MHz, running account of the display)\n", g_tsc_mhz);
   }
   if (!s.fn_dmsize || !s.fn_alloc || !s.fn_map || !s.fn_munmap || !s.fn_release || !s.fn_submit || !s.fn_setflip || !s.fn_mmap || !s.fn_wait || !g_game[0] || !g_game[1]) {
     fclose(f); notify("LPZ Framegen: unresolved symbol"); return 1;
@@ -822,20 +822,20 @@ int main(void) {
   /* the memory we borrow must be free: zero, or our own routine left by an earlier start in this game session.
    * Another game patch living there would be overwritten and the game would crash */
   { static uint8_t was[MH_BLOB_MAX], st[0xF00]; int used = 0;
-    if (kernel_proc_copyout(pid, MH_BLOB_ADDR, was, sizeof was) || kernel_proc_copyout(pid, MH_STATE_ADDR, st, sizeof st)) { fprintf(f, "falha leitura\n"); fclose(f); return 1; }
+    if (kernel_proc_copyout(pid, MH_BLOB_ADDR, was, sizeof was) || kernel_proc_copyout(pid, MH_STATE_ADDR, st, sizeof st)) { fprintf(f, "failed: read\n"); fclose(f); return 1; }
     _Static_assert(sizeof BLOB <= MH_BLOB_MAX, "blob too large for the free code area");
     if (memcmp(was, BLOB, 20)) for (size_t j = 0; j < sizeof was; j++) used |= was[j];            /* not our routine's first bytes */
     if (*(uint64_t *)st != MH_MAGIC) for (size_t j = 0; j < sizeof st; j++) used |= st[j];       /* not our state */
     if (used) { fprintf(f, "code or state area in use by something else\n"); fclose(f); notify("LPZ Framegen: another game patch uses the same memory - remove it and restart the game"); return 1; } }
   /* builds everything before touching the game */
-  if (kernel_proc_copyin(pid, &s, MH_STATE_ADDR, sizeof s)) { fprintf(f, "falha estado\n"); fclose(f); return 1; }
+  if (kernel_proc_copyin(pid, &s, MH_STATE_ADDR, sizeof s)) { fprintf(f, "failed: state\n"); fclose(f); return 1; }
   int rc = write_code(pid, MH_BLOB_ADDR, BLOB, sizeof BLOB);
   uint8_t chk[16]; kernel_proc_copyout(pid, MH_BLOB_ADDR, chk, 16);
-  if (rc || memcmp(chk, BLOB, 16)) { fprintf(f, "falha blob\n"); fclose(f); notify("LPZ Framegen: injection failed"); return 1; }
+  if (rc || memcmp(chk, BLOB, 16)) { fprintf(f, "failed: blob\n"); fclose(f); notify("LPZ Framegen: injection failed"); return 1; }
   uint64_t magic = MH_MAGIC; kernel_proc_copyin(pid, &magic, MH_STATE_ADDR, 8);
   int32_t rel = (int32_t)(MH_BLOB_ADDR - (HOOK + 5));
   uint8_t mine[5] = {0xe8}; memcpy(mine + 1, &rel, 4);
-  rc = write_code(pid, HOOK, mine, 5); fprintf(f, "gancho rc=%d\n", rc);
+  rc = write_code(pid, HOOK, mine, 5); fprintf(f, "hook rc=%d\n", rc);
   /* controller hook: replaces the scePadReadState pointer in the game's GOT */
   uint64_t pad_orig = kernel_proc_getlong(pid, MH_PAD_GOT), pad_mine = MH_BLOB_ADDR + BLOB_PAD_OFF;
   int pad_rc = -1;
@@ -843,13 +843,13 @@ int main(void) {
     kernel_proc_copyin(pid, &pad_orig, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, fn_padread), 8);
     pad_rc = write_code(pid, MH_PAD_GOT, &pad_mine, 8);
   }
-  fprintf(f, "controle: scePadReadState=%#lx gancho rc=%d\n", pad_orig, pad_rc);
+  fprintf(f, "controller: scePadReadState=%#lx hook rc=%d\n", pad_orig, pad_rc);
 #define RD() kernel_proc_copyout(pid, MH_STATE_ADDR, &s, sizeof s)
 #define SETI(field, val) do { int32_t _v = (val); kernel_proc_copyin(pid, &_v, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, field), 4); } while (0)
   int i;
   int alive = 1;
   for (i = 0; i < 50; i++) { usleep(100000); alive = !RD(); if (!alive || s.stage == 3 || s.stage < 0) break; }
-  fprintf(f, "alocacao: stage=%d fmt=%d rc_alloc=%#x rc_map=%#x va=%#lx stg=%#lx\n", s.stage, s.fmt, s.rc_alloc, s.rc_map, s.va, s.stg);
+  fprintf(f, "allocation: stage=%d fmt=%d rc_alloc=%#x rc_map=%#x va=%#lx stg=%#lx\n", s.stage, s.fmt, s.rc_alloc, s.rc_map, s.va, s.stg);
   if (!alive) {   /* the game's memory can no longer be read: it crashed. Leave it alone (nothing to uninstall in a dead process) */
     fprintf(f, "game gone after %d ms (flip calls seen: %lu)\n", (i + 1) * 100, (unsigned long)s.calls);
     fclose(f); notify("LPZ Framegen: the game closed while frame generation was starting"); return 1;
@@ -861,27 +861,27 @@ int main(void) {
   if (s.stage == 3 && g_stg) {   /* test of the transfer area: 64 bytes there and back */
     uint8_t t1[64], t2[64]; for (int j = 0; j < 64; j++) t1[j] = (uint8_t)(j * 7 + 1);
     int r1 = kernel_proc_copyin(pid, t1, g_stg, 64), r2 = kernel_proc_copyout(pid, g_stg, t2, 64);
-    fprintf(f, "teste passagem: copyin=%d copyout=%d igual=%d\n", r1, r2, !memcmp(t1, t2, 64));
+    fprintf(f, "transfer test: copyin=%d copyout=%d equal=%d\n", r1, r2, !memcmp(t1, t2, 64));
     if (r1 || r2 || memcmp(t1, t2, 64)) g_stg = 0;
   }
-  if (g_guard_msg != -2) fprintf(f, "protecao: a montagem do tipo %d caiu na sessao anterior; voltando para o modo %d\n", g_guard_msg, g_set.modo);
+  if (g_guard_msg != -2) fprintf(f, "mode guard: setting up kind %d crashed in the previous session; falling back to mode %d\n", g_guard_msg, g_set.modo);
   guard_set(s.pipe_kind);
   int ok = s.stage == 3 && g_stg ? pipe_upload(pid, f, &s) : 0;
 #ifdef LPZ_FSR
   if (ok) fsr_up_install(pid, f);
 #endif
   /* a start refused with the game still running is not a crash: clear the marker, or the next start would switch this mode off */
-  if (!ok && !RD()) { remove(MODE_GUARD); g_guard_on = 0; fprintf(f, "protecao: start refused cleanly (not a crash), marker cleared\n"); }
+  if (!ok && !RD()) { remove(MODE_GUARD); g_guard_on = 0; fprintf(f, "mode guard: start refused cleanly (not a crash), marker cleared\n"); }
   if (ok && MODE == 1) {
     uint32_t mark = 0;
     uint32_t prog = 0, lastprog = 0;
     for (i = 0; i < 60; i++) {
       usleep(100000); RD(); if (s.stage < 0) break;
       kernel_proc_copyout(pid, g_va + MP_OFF_MARK, &prog, 4);
-      if (prog != lastprog) { fprintf(f, "  t=%d00ms etapa concluida=%#x (passe %d)\n", i + 1, prog, (int)prog - 0x1001); lastprog = prog; }
+      if (prog != lastprog) { fprintf(f, "  t=%d00ms step done=%#x (pass %d)\n", i + 1, prog, (int)prog - 0x1001); lastprog = prog; }
       kernel_proc_copyout(pid, g_va + MP_OFF_MARK + 64, &mark, 4); if (mark == MH_DONE_VALUE) break;
     }
-    fprintf(f, "foto: stage=%d rc_submit=%#x marcador=%#x apos %d00 ms\n", s.stage, s.rc_submit, mark, i + 1);
+    fprintf(f, "snapshot: stage=%d rc_submit=%#x marker=%#x after %d00 ms\n", s.stage, s.rc_submit, mark, i + 1);
     if (mark == MH_DONE_VALUE) {
       dump(pid, img_addr(MP_IMG_SNAP0), 960 * 540 * 4, "/data/lpz/mh/entrada0.rgba");
       dump(pid, img_addr(MP_IMG_SNAP1), 960 * 540 * 4, "/data/lpz/mh/entrada1.rgba");
@@ -901,7 +901,7 @@ int main(void) {
         }
         FILE *o = fopen("/data/lpz/mh/gerado.rgba", "wb"); if (o) { fwrite(half, 4, 1920 * 1080, o); fclose(o); }
       }
-      fprintf(f, "arquivos salvos (fluxo %dx%d)\n", MP_IMAGES[last_flow].w, MP_IMAGES[last_flow].h);
+      fprintf(f, "files saved (flow %dx%d)\n", MP_IMAGES[last_flow].w, MP_IMAGES[last_flow].h);
     }
   } else if (ok && MODE == 2) {
 #ifdef AUTO
@@ -947,11 +947,11 @@ int main(void) {
         RD(); t_switch = t; gen_switch = s.gen_frames;
       }
       if ((g_modo_saved != g_set.modo || g_fluxo_saved != g_set.fluxo) && want_kind() == s.pipe_kind && t - t_switch >= 10 && s.gen_frames > gen_switch + 200) {
-        g_modo_saved = g_set.modo; g_fluxo_saved = g_set.fluxo; settings_save(); fprintf(f, "modo %d confirmado e gravado\n", g_set.modo);
+        g_modo_saved = g_set.modo; g_fluxo_saved = g_set.fluxo; settings_save(); fprintf(f, "mode %d confirmed and saved\n", g_set.modo);
       }
-      if (g_guard_on && t - g_guard_t >= 15 && s.stage == 5 && s.gen_frames + s.solo_frames > g_guard_frames + 300) { remove(MODE_GUARD); g_guard_on = 0; fprintf(f, "protecao: modo %u ok\n", s.pipe_kind); }
+      if (g_guard_on && t - g_guard_t >= 15 && s.stage == 5 && s.gen_frames + s.solo_frames > g_guard_frames + 300) { remove(MODE_GUARD); g_guard_on = 0; fprintf(f, "mode guard: mode %u ok\n", s.pipe_kind); }
       if (!g_guard_on && g_guard_t < 0) { g_guard_t = t; g_guard_frames = s.gen_frames + s.solo_frames; g_guard_on = 1; }
-      if (t == 30 && g_ib && s.gen_frames + s.solo_frames > 300) { remove("/data/lpz/ib_em_teste"); fprintf(f, "lista por ponteiro: ok\n"); }
+      if (t == 30 && g_ib && s.gen_frames + s.solo_frames > 300) { remove("/data/lpz/ib_em_teste"); fprintf(f, "list by pointer: ok\n"); }
       if (!access("/data/lpz/capturar", F_OK)) { remove("/data/lpz/capturar"); capture(pid, f, &s); RD(); }
 #if defined(LPZ_FSR) && defined(FSR_HOOK_MEASURE)
       if (!access("/data/lpz/fsr_stream", F_OK)) { remove("/data/lpz/fsr_stream"); fsr_stream(pid, f, &s); RD(); }
@@ -977,16 +977,16 @@ int main(void) {
         uint64_t a0 = g_ext_addr[0], a1 = g_ext_addr[1], a2 = g_ext_addr[2];
         if (ext_scan(pid, f) && ext_ready() && g_ext_w[0] <= 2580 && g_ext_h[0] <= 1452) {
           int r = (g_ext_addr[0] != a0 || g_ext_addr[1] != a1 || g_ext_addr[2] != a2) ? lsfg_rebuild(pid, f, &s) : 1;
-          if (r) { g_vg_hold = 0; apply_live(pid); t_vg_on = t; fprintf(f, "t=%d vetores do jogo prontos: frame gen ligada\n", t);
+          if (r) { g_vg_hold = 0; apply_live(pid); t_vg_on = t; fprintf(f, "t=%d game vectors ready: frame gen on\n", t);
                    notify("LPZ Framegen: ready - frame generation ON"); }
         }
         RD();
       }
       if (!g_vg_hold && t_vg_on >= 0 && (t == t_vg_on + 30 || t == t_vg_on + 120) && s.stage == 5 && s.pipe_kind >= 1 && s.pipe_kind <= LP_NPIPES && LP_PIPES[s.pipe_kind - 1]->need_ext) {
         uint64_t a0 = g_ext_addr[0], a1 = g_ext_addr[1], a2 = g_ext_addr[2];
-        fprintf(f, "t=%d nova busca das texturas do jogo\n", t);
+        fprintf(f, "t=%d new search for the game's textures\n", t);
         if (ext_scan(pid, f) && (g_ext_addr[0] != a0 || g_ext_addr[1] != a1 || g_ext_addr[2] != a2) && g_ext_w[0] <= 2580 && g_ext_h[0] <= 1452) {
-          int r = lsfg_rebuild(pid, f, &s); fprintf(f, "  texturas mudaram: tabelas e listas refeitas ok=%d\n", r);
+          int r = lsfg_rebuild(pid, f, &s); fprintf(f, "  textures changed: tables and lists rebuilt ok=%d\n", r);
         }
         RD();
       }
@@ -999,10 +999,10 @@ int main(void) {
         uint32_t mx[6] = {0, 0, 0, 0, 0, 0}, e[6];
         if (ei >= 0) for (int q = 0; q < 12; q++) { if (!kernel_proc_copyout(pid, lp_img_addr(ei), e, 24)) for (int z = 0; z < 6; z++) if (e[z] > mx[z]) mx[z] = e[z]; usleep(3000); }
         uint32_t smp = (mx[0] / 4u) * (mx[1] / 4u);
-        if (smp && mx[4] > smp / 5u && !g_dp_good) { g_dp_good = g_ext_addr[1]; fprintf(f, "t=%d profundidade %#lx com conteudo: travada\n", t, g_dp_good); }
+        if (smp && mx[4] > smp / 5u && !g_dp_good) { g_dp_good = g_ext_addr[1]; fprintf(f, "t=%d depth %#lx has content: locked\n", t, g_dp_good); }
         /* fallback (only if the known one does not exist in this session): switch once to the one with content; once locked, never */
         empty = (!g_dp_good && smp && g_ext_addr[6] && mx[4] < smp / 100u && mx[5] > smp / 20u) ? empty + 1 : 0;
-        if (t - logt >= 10) { logt = t; fprintf(f, "t=%d profundidade: escolhida %#lx com conteudo %u, outra %#lx com %u (de %u amostras), mudou %u\n", t, g_ext_addr[1], mx[4], g_ext_addr[6], mx[5], smp, mx[2]); }
+        if (t - logt >= 10) { logt = t; fprintf(f, "t=%d depth: chosen %#lx with content %u, other %#lx with %u (of %u samples), changed %u\n", t, g_ext_addr[1], mx[4], g_ext_addr[6], mx[5], smp, mx[2]); }
         if (empty >= 2) {
           empty = 0;
           uint64_t ta = g_ext_addr[1]; uint32_t tw = g_ext_w[1], th = g_ext_h[1], tsw = g_ext_sw[1], td[8];
@@ -1010,17 +1010,17 @@ int main(void) {
           g_ext_addr[1] = g_ext_addr[6]; g_ext_w[1] = g_ext_w[6]; g_ext_h[1] = g_ext_h[6]; g_ext_sw[1] = g_ext_sw[6]; memcpy(g_ext_desc[1], g_ext_desc[6], sizeof td);
           g_ext_addr[6] = ta; g_ext_w[6] = tw; g_ext_h[6] = th; g_ext_sw[6] = tsw; memcpy(g_ext_desc[6], td, sizeof td);
           int r = lsfg_rebuild(pid, f, &s);
-          fprintf(f, "t=%d profundidade vazia (%u de %u): trocada para %#lx, refeito ok=%d\n", t, mx[4], smp, g_ext_addr[1], r);
+          fprintf(f, "t=%d depth empty (%u of %u): switched to %#lx, rebuilt ok=%d\n", t, mx[4], smp, g_ext_addr[1], r);
         }
       }
-      if (find_game() != pid) { fprintf(f, "jogo fechou apos %d s, gerados=%lu\n", t, s.gen_frames); fclose(f); return 0; }
+      if (find_game() != pid) { fprintf(f, "game closed after %d s, generated=%lu\n", t, s.gen_frames); fclose(f); return 0; }
       RD();
       if (t == 10 || t == 30 || t == 90 || (t > 90 && t % 120 == 0)) pace_report(f, &s);
       if (s.stage == 5) trip_sample(&s);
       if (t % 30 == 0) trip_report(f, t, &s);
       if (t % 30 == 5 && s.pipe_kind >= 1 && g_lp->scr_wave) {    /* the game's scratch register (saved by the list) */
         uint32_t tr = 0xdeadbeef; kernel_proc_copyout(pid, s.va + g_lp->off_mark + 0x100, &tr, 4);
-        fprintf(f, "t=%d TMPRING do jogo=%#x (o nosso=%#x)\n", t, tr, g_lp->scr_waves | ((g_lp->scr_wave >> 10) << 12));
+        fprintf(f, "t=%d the game's TMPRING=%#x (ours=%#x)\n", t, tr, g_lp->scr_waves | ((g_lp->scr_wave >> 10) << 12));
       }
       if (t % 60) { if (s.stage < 0) break; lc = s.calls; lg = s.gen_frames; continue; }
 #else
@@ -1028,23 +1028,23 @@ int main(void) {
       sleep(1); RD(); ov_update(pid, &s);
       if (t == 10 || t == 25) pace_report(f, &s);
 #endif
-      fprintf(f, "t=%2d stage=%d chamadas/s=%lu gerados/s=%lu palavras=%u skip(esp=%lu ruim=%lu idx=%lu espera=%lu rc=%#x)\n", t + 1, s.stage,
+      fprintf(f, "t=%2d stage=%d calls/s=%lu generated/s=%lu words=%u skip(space=%lu bad=%lu idx=%lu wait=%lu rc=%#x)\n", t + 1, s.stage,
               s.calls - lc, s.gen_frames - lg, s.last_words, s.skip_space, s.skip_bad, s.skip_idx, s.skip_wait, s.wait_rc);
       lc = s.calls; lg = s.gen_frames;
       if (s.stage < 0) break;
     }
   }
-  if (pad_rc == 0) { int r2 = write_code(pid, MH_PAD_GOT, &pad_orig, 8); fprintf(f, "controle devolvido rc=%d\n", r2); }
+  if (pad_rc == 0) { int r2 = write_code(pid, MH_PAD_GOT, &pad_orig, 8); fprintf(f, "controller restored rc=%d\n", r2); }
 #ifdef LPZ_FSR
   fsr_up_remove(pid, f);
 #endif
   SETI(req_stop, 1);
   for (i = 0; i < 50; i++) { usleep(100000); RD(); if (s.stage == 9 || s.stage == -1 || s.stage == -2 || s.stage == -4) break; }
-  fprintf(f, "taxa de troca: 60Hz rc=%#x  volta 30Hz rc=%#x\n", s.rc_rate, s.rc_rate_back);
-  fprintf(f, "parada: stage=%d munmap=%#x release=%#x gerados=%lu\n", s.stage, s.rc_munmap, s.rc_release, s.gen_frames);
+  fprintf(f, "flip rate: 60Hz rc=%#x  back to 30Hz rc=%#x\n", s.rc_rate, s.rc_rate_back);
+  fprintf(f, "stop: stage=%d munmap=%#x release=%#x generated=%lu\n", s.stage, s.rc_munmap, s.rc_release, s.gen_frames);
   int urc = write_code(pid, HOOK, ORIG, 5);
   kernel_proc_copyout(pid, HOOK, cur, 5);
-  fprintf(f, "desinstalado rc=%d original=%d\n", urc, !memcmp(cur, ORIG, 5));
+  fprintf(f, "uninstalled rc=%d original=%d\n", urc, !memcmp(cur, ORIG, 5));
   fclose(f);
   notify(MODE == 1 ? "LPZ Framegen: MihawkGen snapshot ready" : "LPZ Framegen: MihawkGen OFF");
   return 0;
