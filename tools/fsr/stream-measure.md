@@ -1124,3 +1124,164 @@ What a run of b1 (or b2) has to show, HDR, as c7c (step 6b's procedure):
 4. Captures at a fast turn with the picture coming in from the right: `check-hud.py --hdr` with "HUD left alone",
    `border of the current frame (FSR_BORDER=repair): repaired` (a stock capture: `dark border`), and the `edge line`
    share of the generated frame near the current frame's (c5/c7c stock: 40% and 83% against 9% and 13%).
+
+## The optical flow's cost (`FSR_OF=lite` and `FSR_OF=off`, p1 and p2)
+
+### Why
+
+The c7c profile (step 6, `FSR_PROF=1`, HDR) has the list at 7.0 to 8.1 ms, of which the optical flow takes 3.3 to 3.5 ms
+and its search on pyramid level 0 alone 2.0 to 2.1 ms (level 1: 0.53; the other 20 flow passes 0.8 together). On this
+game FSR's interpolation leans on the game's vectors: `fi_interpolate` mixes the flow's colour in only by
+`1 - gameSimilarity / flowSimilarity`, where the flow's two samples match better than the game vectors' two. So the
+flow is the first place to cut.
+
+### The option
+
+`FSR_SEQ=fg ... FSR_OF=lite|off tools/fsr/build-test.sh`: the pass list only. Every kernel is the full build's, byte for
+byte (code and register words compared kernel by kernel in `lsfg_pipe_ft.h`); no shader patch, no constant changes.
+
+- **`lite`** stops the pyramid descent after level 1. Level 1's scale pass (`of_scale_optical_flow_advanced_v5`) writes
+  FSR's shared optical flow vector, the image `fi_optical_flow_vector_field` reads, in place of level 0's search
+  image; level 0's search and filter do not run. What that image then holds, from the shader
+  (`ffx_opticalflow_scale_optical_flow_advanced_v5.h`): per 8x8 block of level 0, the best of the four nearest filtered
+  level-1 vectors by a 4x4 luma match on level 1, times 2. A level-l vector is in level-l pixels (the search adds its
+  offsets to the block position on level l's luma), so the doubled one is in level-0 pixels, display pixels, on level
+  0's 480x270 grid, as 16_16_SINT: units, grid and format are those of level 0's filter output, which is what the
+  host code (`ffx_opticalflow.cpp` :869-917: the filter of level 0 writes the shared vector, the scale pass of level l
+  writes level l - 1 of the pair) hands the interpolation. Every later pass and constant stays as it is. What is lost:
+  level 0's ±8-pixel refinement (lite's vectors are even, and have level 1's precision), its "not moving is as good"
+  zeroing, and its filter. Level 0 of the luma pyramids cannot go: `of_compute_luminance_pyramid` makes levels 1 to 6
+  from it, and making level 1 directly would need a kernel change. Two level-0 flow images (`F1[0]`, `F2[0]`) are
+  then unused and still allocated (`F2[0]` is unused in the full list too). FSR's own knob,
+  `advancedAlgorithmIterations` (:647), would drop the coarsest levels, not the finest.
+  Scored on the PC as well and not built: lite with level 0's filter kept (it filters the scale output into the
+  shared vector, the same bindings): no measurable difference to lite (below).
+- **`off`** runs no optical flow pass (prepare luma, luminance pyramid, the 7 searches, 7 filters, 6 scales) and no
+  `fi_optical_flow_vector_field`. The flow's field (two r32ui images) stays as the list's clear leaves it, 0. That is
+  what `fi_optical_flow_vector_field` leaves on a zero flow, by its source
+  (`ffx_frameinterpolation_optical_flow_vector_field.h`): with every vector 0 every weight's `len_factor` is 0, the
+  mean is 0 or NaN, and `fVelocity > 1.0` is false for both, so the high priority is 0 and nothing is stored. On the
+  PC (lavapipe, the six captures below) the chain with the pass dropped and the chain with the pass run on a zero flow
+  give the same picture bit for bit, before and after inpainting, and the field is 0 after the pass. The clears stay:
+  the pool's memory is not zero. `fi_interpolate` still reads the field: with no entry its flow sample is the zero
+  vector, so the flow's colour is the plain blend at the pixel, mixed in where that matches better than the game
+  vectors' samples. That is "the interpolation with a flow of zero", not "without the flow path". The optical flow's
+  constant slots stay, so cbFI and the counters keep their slots.
+- `fichain.py` and `fgcap.py` take `of=`, the manifest has `"of": "lite"` or `"off"` (no key for full, so the default
+  manifest is unchanged), `fsr_copy.h` defines `FSR_SEQ_OF_LITE` or `FSR_SEQ_OF_OFF`, and the injector's first line
+  then ends `..., FSR_DM=1, FSR_OF=lite)` (named only when not full, like `FSR_DM`). `FSR_OF=off` refuses
+  `FSR_CAP=ofield` (there is no such pass), and its default capture has no `ofield` stage. `FSR_SEQ=of FSR_OF=lite`
+  builds the optical flow's own capture for `check-of.py`.
+
+### What it does to the list (built 2026-12-01; the rest as c10: `FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy FSR_HUD=layer
+FSR_DM=1 FSR_INSET=2`)
+
+| | passes a list runs | list words (lint) | kernels | sequence | pool cut |
+|---|---|---|---|---|---|
+| c10, full | 53 | 2363 | 22, 73300 bytes | 222 MiB (173.1 images + 46.9 HUD capture) | 256 MiB |
+| p1, lite | 51 (no level-0 search, no level-0 filter) | 2283 | the same 22 | 222 MiB (the same images) | 256 MiB |
+| p2, off | 30 (none of the flow's 22, no `fi_optical_flow_vector_field`) | 1443 | 16 of them, 51540 bytes | 184 MiB (133.4 + 46.9) | **224 MiB** |
+
+The list lint passes for each (all six lists of a build). p2 cuts 32 MiB less from the game's pool than every
+`fg` build run so far: a second difference to c10, in the direction of LPZ's own 128 MiB.
+
+GPU time, estimated from c7c's per-pass profile: lite saves the level-0 search, 2.0 to 2.1 ms, and the level-0 filter
+(not profiled on its own; it is one of the "other 20" flow passes of 0.8 ms together and works on 480x270 blocks):
+about 2.1 ms, so 8.1 ms turning becomes about 6.0, 7.7 standing about 5.6. off saves the flow's 3.3 to 3.5 ms and
+`fi_optical_flow_vector_field` (under 0.25 ms): about 3.5 to 3.7 ms, so about 4.4 to 4.6 ms turning. Measured on the
+console by p1prof and p2prof (`FSR_PROF=1` on top), not yet.
+
+### What it costs in picture (PC, lavapipe, 2026-12-01)
+
+The console's kernels: the HUD variants of `fi_interpolate` and the colour pyramid with an empty layer, the mask's
+`_dm` variant, the inset constants; the search is check-of.py's model. Each mode's chain runs from the frames; lite's
+flow equals the full run's level-1 scale output in every block (all captures, both scenes).
+
+**Real frames**: the six HDR `in` captures of run 38 (frames as captured in 8 bits; in1, in2, in3, in6 fast turns, in4
+slow, in5 still). Pixels of the generated frame (3840x2160 = 8.29 M) that differ from the full run's by more than 4 and
+16 codes (largest channel), in all and outside the money display (the only HUD in these frames, baked in: the box
+x >= 3200, y < 400 is left out of the second figure; on the console the HUD layer leaves it alone). "Flow mattered":
+pixels where `fi_interpolate`'s picture before inpainting differs between full and off at all (where full's flow
+changed the pixel against a flow of zero; a lower bound for "the flow's colour had weight"); "entries": cells of the
+480x270 flow field with an entry in the full run.
+
+| capture | motion (median, 99th pct, px) | lite > 4 / > 16 (outside HUD) | off > 4 / > 16 (outside HUD) | flow mattered | entries |
+|---|---|---|---|---|---|
+| in1 | 240, 396 | 32299 / 10913 (11072 / 833) | 118470 / 37416 (80920 / 16610) | 545828 (6.6%) | 96% |
+| in2 | 242, 409 | 6125 / 2069 (4378 / 946) | 44374 / 8199 (37541 / 6863) | 305481 (3.7%) | 94% |
+| in3 | 238, 409 | 11666 / 2885 (9201 / 1200) | 57752 / 12368 (56461 / 11497) | 349307 (4.2%) | 94% |
+| in4 | 10, 16 | 3393 / 1625 (206 / 18) | 19279 / 6597 (9844 / 1583) | 147811 (1.8%) | 70% |
+| in5 | 0, 3 | 339 / 60 | 389 / 94 | 2717 (0.03%) | 1% |
+| in6 | 215, 352 | 17140 / 1446 (14060 / 815) | 122600 / 29152 (113841 / 27633) | 548466 (6.6%) | 96% |
+
+Lite with level 0's filter kept: outside the HUD 10108 / 767 (in1), 3727 / 708 (in2), 8865 / 1031 (in3), 14073 / 774
+(in6): 5 to 15% fewer than lite's. Lite's and full's flows differ in 90% of the blocks and by more than 2 pixels in 39 to 48%
+(fast turns), yet the picture barely moves: the flow wins only where the game vectors' samples disagree.
+
+Crops (1:1, 256x256, previous | current | full | lite | off) of the three 128x128 tiles with the most pixels off by more
+than 16 codes, per mode: with the HUD in, lite's and off's largest clusters are on the money display, carried along at
+half the motion in all three modes. Outside it, lite's largest (in2: the arm in front of the railing; in3: the fence)
+show the same disocclusion smear as full, shaped slightly differently, neither better; off's largest (in1, in6:
+foliage against the sky; in3: the shirt's silhouette) show foliage detail rearranged and the same silhouette line as
+full. No hole, block or doubled object in either that full does not have; nothing tells which is right without a true
+mid frame.
+
+**Ground truth** (`synth.py` of the fragment analysis, extended): a camera turn at 4K with its true mid frame, the
+background at depth 0 and wires and a railing in front (K 0.9), plus what the game's vectors do not describe, all
+carrying the vector of the surface underneath: a soft shadow moving over the background, a band of water whose texture
+scrolls over its surface, and semi-transparent smoke drifting across the screen ("vector-less": 3.2 to 3.4 M pixels).
+Pixels off the true mid frame by more than 8 and 24 codes, and the mean absolute error:
+
+| turn (px a frame) | | all: > 8 / > 24 / MAE | vector-less: > 8 / > 24 / MAE | rest: > 8 / > 24 / MAE |
+|---|---|---|---|---|
+| 400 | blend | 6569040 / 3998428 / 23.30 | 2560298 / 1316329 / 20.06 | 4008742 / 2682099 / 25.58 |
+| | full | 1266794 / 321787 / 3.213 | 931688 / 172796 / 5.528 | 335106 / 148991 / 1.588 |
+| | lite | 1267536 / 321405 / 3.214 | 932110 / 171900 / 5.527 | 335426 / 149505 / 1.589 |
+| | lite + filter | 1266705 / 321232 / 3.214 | 931318 / 171552 / 5.527 | 335387 / 149680 / 1.591 |
+| | off | 1311706 / 327966 / 3.284 | 980599 / 179790 / 5.715 | 331107 / 148176 / 1.578 |
+| 120 | blend | 5563036 / 1352490 / 14.17 | 2126037 / 607549 / 13.74 | 3436999 / 744941 / 14.45 |
+| | full | 585454 / 57901 / 1.400 | 552582 / 46555 / 3.155 | 32872 / 11346 / 0.299 |
+| | lite | 585910 / 58216 / 1.402 | 553054 / 46884 / 3.158 | 32856 / 11332 / 0.300 |
+| | lite + filter | 586264 / 58231 / 1.403 | 553389 / 46889 / 3.160 | 32875 / 11342 / 0.300 |
+| | off | 636351 / 75318 / 1.506 | 601860 / 62261 / 3.395 | 34491 / 13057 / 0.321 |
+
+**Verdict.** Lite is indistinguishable from full: against the true mid frame its counts are within 0.7% of full's either
+way and its mean error within 0.003 codes; on the real frames 0.004 to 0.4% of the pixels change by more than 4 codes,
+with no change in kind. Level 0 buys nothing measurable here. Off is slightly worse, mostly where the vectors are
+wrong: in the vector-less content 5 to 9% more pixels off by more than 8 codes and 4% (400 px a frame) to 34% (120)
+more off by more than 24, the mean error 3 to 8% higher; outside it equal at 400 and a little worse at 120 (15% more
+beyond 24 codes, mean error 0.32 against 0.30). On the real frames off changes up to 1.5% of the pixels by more than 4
+codes (0.5 to 1.5% in the fast turns), mostly in foliage, with no visible defect of its own. The flow mattered for at
+most 6.6% of the pixels of a fast turn.
+
+### The checks
+
+- `check-of.py` reads `of` from an `FSR_SEQ=of` manifest: with lite it judges levels 6 to 1 as before, then the capture
+  `scaled_0` (level 1's scale output, FSR's flow) against the scale model of the console's level-1 filter output, that
+  every vector is even, and the whole lite chain from the two level-0 pictures. Its self-test runs both chains (the
+  lite one finds the odd move within a pixel in every inner block, all vectors even). A capture written from the model
+  through the lite manifest passes; one block made odd fails three lines.
+- `check-fg.py` reads `of`: the ofield stage is judged as before from the captured flow (it does not care how the flow
+  was made); a result `flow` says, for lite, whether every captured vector is even (inconclusive below 200 moving
+  blocks), and for off whether the flow's field is 0 wherever captured. Which flow the console computed is check-of.py's
+  to judge. Self-test faults: `ofodd` (lite: one pixel more in x for 3% of the blocks) and `ofnonzero` (off: entries in
+  3% of the field's cells), each failing `flow` and only that. The self-tests pass for full, lite and off, in SDR, and in
+  HDR with `FG_DM=1 FG_GAME='{"rect_inset": 2}'` (`FG_OF=lite|off`).
+- Unchanged by the option's default: the three normal payloads, `FSR_SEQ=fg`, c7c, c8, c9, c10 and `FSR_SEQ=of` build
+  to the same bytes as before (payloads, manifests and `lsfg_pipe_ft.h` compared by sha256).
+
+### Not run on the console yet
+
+What a run has to show, HDR, as c10 (step 6b's procedure):
+1. p1 (lite): first line `fsr: hook variant FSR_HOOK=copy (c7: ..., HUD layer, FSR_EDGE=0, FSR_INSET=2, FSR_DM=1,
+   FSR_OF=lite)`, `LSFG lists: 2283`, the copy armed by itself, the game unharmed. Nothing new runs on the GPU: the same
+   kernels on the same images, two passes fewer, the scale pass of level 1 storing into an image level 0's filter
+   stored into before.
+2. p2 (off): `..., FSR_OF=off)`, `LSFG lists: 1443`, the pool cut 224 MiB, the same otherwise.
+3. p1prof and p2prof: `/data/lpz/fsr_prof`, then `check-prof.py fsr_prof.txt <its manifest>`, at the deck house turning
+   and standing: the list's time against c7c's 8.1 / 7.7 ms (expected about 6.0 / 5.6 and 4.5 / 4.2), and the game's
+   frame time and late share in the heavy scene, which is the point.
+4. The picture while turning: lite like c10; off like c10 except possibly smoke, shadows and water.
+5. Neither HUD build captures the flow. On the console the lite flow is proven by an `FSR_SEQ=of FSR_OF=lite` build
+   (`check-of.py`, a moving picture); the off field by a build with `FSR_CAP=interp` on top (`check-fg.py --hdr`, its
+   `flow` line).

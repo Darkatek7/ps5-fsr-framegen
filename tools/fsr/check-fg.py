@@ -6,6 +6,7 @@
   tools/fsr/check-fg.py --selftest [--hdr] [<folder of an FSR_SEQ=in capture> <its manifest> [<manifest of an FSR_SEQ=fg build>]]
       FG_TEST=<folder for its output>  FG_FAULTS=<comma list of FAULTS, or none>  FG_GAME=<JSON, e.g. {"rect_inset": 2}>
       FG_DM=1 (the chain and the judge with fi_disocclusion_mask_dm, as a manifest of FSR_DM=1 says)
+      FG_OF=lite|off (the chain and the judge as a manifest of FSR_OF=lite or off says)
 
 Needs the kernels the console ran (LSFG_FSR_DIR, as for tools/fsr/ref.py: the build of "fi of fia" the payload was
 made from, with "fidm" for a manifest with "dm": 1, an FSR_DM=1 build) and runs in the container of
@@ -55,6 +56,13 @@ The disocclusion mask has a second test, mask_variant (added with FSR_DM=1, 2026
 stock fi_disocclusion_mask and its half-vector variant (ffx-dm.patch) differ only in a strip near the edges at fast
 motion, far too few texels for the unorm rule, so the other variant runs on the same inputs and, where the two differ
 in at least 100 determined texels, the console must equal the manifest's kernel in 90% of them.
+FSR_OF (the manifest's "of", 2026-12-01, before any console run of it): with "lite" the optical flow FSR reads is level
+1's scale output, level 1's vectors doubled, so every component of the captured flow must be even ("flow"; a full flow
+has odd ones wherever level 0's search moved a block by an odd offset). The ofield stage is judged as before, from the
+captured flow: it does not care how the flow was made. Which flow the console computed is check-of.py's to judge, on an
+FSR_SEQ=of FSR_OF=lite capture. With "off" there is no flow and no ofield stage, and the optical flow's vector field,
+which fi_interpolate reads, must be 0 wherever captured: the clear's, which is what fi_optical_flow_vector_field leaves
+on a zero flow (no vector there is longer than a pixel, so it stores nothing). The self-test adds a fault for each.
 A stage is inconclusive when it is not exercised: too little motion, too few determined texels, no inpainting.
 Also checked: the constant slots are fichain's for the manifest's game, the counters run, the picture's alpha is 1,
 and the second run of fi_interpolate in the capture section gives the frame's picture where fi_inpainting writes
@@ -365,6 +373,29 @@ def judge(rec, cap, stage, counters, log):
     return verdict
 
 
+def flow_mode(cap, of, log):
+    """FSR_OF: what the capture says about how the flow was made. 'ok', 'FAIL', 'inconclusive', or None (nothing to judge:
+    a full build, or no flow image and no flow field in the capture). lite: every component of the captured flow even
+    (level 1's scale pass doubles); full: the share of odd ones only printed. off: the flow field 0 wherever captured."""
+    if of == 'off':
+        names = [n for n in ('optical_flow_motion_vector_field_x', 'optical_flow_motion_vector_field_y') if n in cap.items]
+        if not names: return None
+        bad = sum(int((cap.items[n].a[cap.items[n].known] != 0).sum()) for n in names)
+        n = sum(int(cap.items[n].known.sum()) for n in names)
+        log('flow (FSR_OF=off): the optical flow\'s vector field is 0 in %d of %d captured cells%s' % (n - bad, n, '' if not bad else '   <-- not the clear\'s'))
+        log('   -> %s' % ('ok' if not bad else 'FAIL'))
+        return 'ok' if not bad else 'FAIL'
+    if 'optical_flow' not in cap.items: return None
+    f = cap.items['optical_flow'].a.reshape(-1, 2).astype(np.int32)
+    moving = (f != 0).any(-1); odd = (f % 2 != 0).any(-1)
+    log('flow: %d of %d blocks move, %d of them with an odd component%s' % (moving.sum(), len(f), odd.sum(),
+                                                                           ' (FSR_OF=lite: must be 0)' if of == 'lite' else ''))
+    if of != 'lite': return None
+    v = 'FAIL' if odd.any() else 'ok' if moving.sum() >= LIMITS['min_moving'] else 'inconclusive'
+    log('   -> %s%s' % (v, '' if v != 'inconclusive' else ' (too few moving blocks to tell a lite flow from a full one)'))
+    return v
+
+
 def mask_variant(rec, cap, counters, m, mine, log, verdict):
     """Which of the mask's two kernels the console ran. Stock fi_disocclusion_mask and its half-vector variant
     (ffx-dm.patch, FSR_DM=1) differ only in a strip near the edges at fast motion, a share too small for the unorm rule
@@ -523,10 +554,13 @@ def check(folder, manifest, log=print, hdr=False):
     if M.get('seq') != 'fg': raise SystemExit('the manifest is of FSR_SEQ=%s, not fg' % M.get('seq'))
     game = {k: tuple(v) if isinstance(v, list) else v for k, v in M['game'].items()}
     dm = bool(M.get('dm', 0))                              # FSR_DM=1: the mask stage runs fi_disocclusion_mask_dm (ffx-dm.patch)
-    rec = fgcap.record(game, hdr=hdr, dm=dm)
+    of = M.get('of', 'full')                               # FSR_OF: lite (no level-0 search and filter) or off (no flow)
+    rec = fgcap.record(game, hdr=hdr, dm=dm, of=of)
     if dm: log('FSR_DM=1: the disocclusion mask is judged with its half-vector kernel (fi_disocclusion_mask_dm)')
     if M.get('border'): log('FSR_BORDER=%s: the frames as captured are the repaired ones, what every stage read (the repair runs '
                             'first in the list; tools/fsr/check-border.py)' % M['border']['mode'])
+    if of != 'full': log('FSR_OF=%s: %s' % (of, 'the flow is level 1\'s scale output: every vector even' if of == 'lite' else
+                                             'no optical flow; its vector field must be the clear\'s, 0'))
     if M.get('copy', {}).get('feed'): log('FSR_MV=copy: FSR\'s passes read the copy of the game\'s vectors; game_vectors is that copy as they read it')
     elif hdr: log('NOTE  HDR without FSR_MV=copy: FSR\'s passes read the game\'s vectors at the flip, which hold no vector field in HDR')
     if hdr: log('HDR: the frames, the interpolated picture and the output are 10-bit words; unorm compares 10-bit codes')
@@ -558,6 +592,8 @@ def check(folder, manifest, log=print, hdr=False):
         log(('   ok    ' if good else '   FAIL  ') + what); ok = ok and good
     for stage in M['stages']:
         results[stage] = judge(rec, cap, stage, counters, log)
+    v = flow_mode(cap, of, log)
+    if v: results['flow'] = v
     log('RESULT: ' + ', '.join('%s %s' % kv for kv in results.items()))
     fails = [s for s, v in results.items() if v == 'FAIL']
     overall = 'MISMATCH' if fails or not ok else 'inconclusive' if any(v != 'ok' for v in results.values()) else 'every stage is what the PC computes from the console\'s inputs'
@@ -631,16 +667,19 @@ FAULTS = {                                                  # name: (stage that 
     'stale': ('gfield', 'fi_game_motion_vector_field', 'stale'),
     'gpyr': ('gpyr', 'fi_compute_game_vector_field_inpainting_pyramid', 'level2'),
     'ofield': ('ofield', 'fi_optical_flow_vector_field', 'shift'),
+    'ofodd': ('flow', 'of_scale (level 1)', 'odd'),                   # FSR_OF=lite only: a flow that is not level 1's doubled
+    'ofnonzero': ('flow', 'fi_compute_game_vector_field_inpainting_pyramid', 'offield'),   # FSR_OF=off only: a field not cleared
     'disocc': ('disocc', 'fi_disocclusion_mask', 'codes'),
     'interp': ('interp', 'fi_interpolate', 'codes'),
     'cpyr': ('cpyr', 'fi_compute_inpainting_pyramid', 'level1'),
     'inpaint': ('inpaint', 'fi_inpainting', 'skip'),
 }
+FAULT_OF = dict(ofield=('full', 'lite'), ofodd=('lite',), ofnonzero=('off',))   # the faults a mode can have (others: all)
 
 
-def simulate(inputs, game, fault, rng, log, dm=False):
+def simulate(inputs, game, fault, rng, log, dm=False, of='full'):
     """The chain on the PC with the console's truncation and the fault. Returns the Chain. dm: the mask's half-vector
-    kernel (ffx-dm.patch)."""
+    kernel (ffx-dm.patch). of: FSR_OF (fichain's of=)."""
     prev, cur, mv, dp = inputs
     T = {'fi_reconstruct_and_dilate': ['dilated_motion_vectors'], 'fi_game_motion_vector_field': ['game_motion_vector_field_x', 'game_motion_vector_field_y'],
          'fi_optical_flow_vector_field': ['optical_flow_motion_vector_field_x', 'optical_flow_motion_vector_field_y'],
@@ -680,12 +719,19 @@ def simulate(inputs, game, fault, rng, log, dm=False):
                     else: a[p, :min(3, a.shape[2])] = np.clip(a[p, :min(3, a.shape[2])].astype(np.int32) + 3, 0, 255).astype(np.uint8)
                 elif how == 'skip':
                     c._set('output', c.after['fi_interpolate']['output'])
+                elif how == 'odd':                          # one display pixel more in x for 3% of the blocks
+                    a = c.res['optical_flow'].levels[0]; a[pick(a.shape[:2], 0.03), 0] += np.int16(1)
+                elif how == 'offield':                      # entries in 3% of the optical flow field's cells: a vector of 0.01 in x
+                    x = c.get('optical_flow_motion_vector_field_x'); y = c.get('optical_flow_motion_vector_field_y')
+                    p = pick(x.shape, 0.03)
+                    x[p] = (1 << 31) | (1023 << 21) | (31 << 16) | int(np.float16(0.01).view(np.uint16)); y[p] = (1 << 31) | (1023 << 21) | (31 << 16)
+                    c._set('optical_flow_motion_vector_field_x', x); c._set('optical_flow_motion_vector_field_y', y)
             hooks.setdefault(label, []).append(hurt)
             if how == 'stale':                              # another frame pair's fields: the background moved differently
                 sp, sc = np.roll(prev, 9, 1), np.roll(cur, -5, 0)
-                s = Sim(sp, sc, mv[::-1].copy(), dp, game=g, log=lambda *a: None, dm=dm); s.hooks = {}
+                s = Sim(sp, sc, mv[::-1].copy(), dp, game=g, log=lambda *a: None, dm=dm, of=of); s.hooks = {}
                 s.run(); stale = s
-    c = Sim(prev, cur, mv, dp, game=g, log=lambda *a: None, dm=dm)
+    c = Sim(prev, cur, mv, dp, game=g, log=lambda *a: None, dm=dm, of=of)
     c.hooks = hooks
     return c.run()
 
@@ -730,10 +776,10 @@ def synthetic(c, M, folder):
     open(os.path.join(folder, 'consts.bin'), 'wb').write(bytes(consts))
 
 
-def manifest(W, H, RW, RH, stages, window, game, dm=False):
+def manifest(W, H, RW, RH, stages, window, game, dm=False, of='full'):
     """A manifest as tools/fsr/sequence.py writes it for FSR_SEQ=fg (the console's image numbers aside)."""
     imgs, i = [], 0
-    for it in fgcap.plan(W, H, RW, RH, stages, window):
+    for it in fgcap.plan(W, H, RW, RH, stages, window, of):
         for part, x, y, w, h in it['parts']:
             i += 1
             imgs.append(dict(index=i, name=it['name'] if part == 'all' else '%s.%s' % (it['name'], part), w=w, h=h, stored_w=w, stored_h=h,
@@ -744,7 +790,7 @@ def manifest(W, H, RW, RH, stages, window, game, dm=False):
     return dict(seq='fg', width=W, height=H, images=imgs, render=[RW, RH], const_slot=8, counter_slot=14, stages=stages,
                 pyramid_slots=dict(game=12, color=13), dm=1 if dm else 0,
                 game={k: list(v) if isinstance(v, tuple) else v for k, v in dict(fichain.GAME, **game).items()},
-                constants={r[0]: list(r[1]) for r in rows})
+                constants={r[0]: list(r[1]) for r in rows}, **({} if of == 'full' else dict(of=of)))
 
 
 def to10(a, rng):
@@ -781,18 +827,21 @@ def selftest(args, hdr=False):
         M = json.load(open(args[2]))
         assert M['seq'] == 'fg' and (M['width'], M['height'], tuple(M['render'])) == (W, H, (RW, RH)), 'the fg manifest is of other sizes'
         game = {k: tuple(v) if isinstance(v, list) else v for k, v in M['game'].items()}
-        dm = bool(M.get('dm', 0))
+        dm = bool(M.get('dm', 0)); of = M.get('of', 'full')
     else:
         dm = os.environ.get('FG_DM', '') not in ('', '0')
-        M = manifest(W, H, RW, RH, [s[0] for s in fgcap.STAGES], window, game, dm)
+        of = os.environ.get('FG_OF') or 'full'
+        assert of in ('full', 'lite', 'off'), 'FG_OF: full, lite or off'
+        M = manifest(W, H, RW, RH, fgcap.stages_of(of), window, game, dm, of)
         json.dump(M, open(os.path.join(out, 'manifest.json'), 'w'), indent=1)
     rng = np.random.default_rng(11)
     bad = []
     faults = os.environ.get('FG_FAULTS')
     faults = list(FAULTS) if faults is None else [] if faults == 'none' else faults.split(',')
+    faults = [f for f in faults if of in FAULT_OF.get(f, (of,))]            # what this FSR_OF can have
     for fault in [None] + faults:
         t = time.time()
-        c = simulate((prev, cur, mv, dp), game, fault, rng, print, dm)
+        c = simulate((prev, cur, mv, dp), game, fault, rng, print, dm, of)
         folder = os.path.join(out, 'capture-%s' % (fault or 'clean'))
         synthetic(c, M, folder)
         lines = []
@@ -806,9 +855,9 @@ def selftest(args, hdr=False):
                                                                         ','.join(others) or '-', time.time() - t,
                                                                         '' if good else '  see ' + os.path.join(out, 'check-%s.txt' % (fault or 'clean'))))
         if fault is None:
-            print('\n'.join('    ' + l for l in lines if l.lstrip().startswith(('ok', 'FAIL', 'NOTE', '->', 'dilate', 'recon', 'gfield', 'gpyr', 'ofield', 'disocc', 'interp', 'cpyr', 'inpaint', 'check-fi', 'gfield_model', 'second', 'constants', 'counters')) or 'compared' in l))
+            print('\n'.join('    ' + l for l in lines if l.lstrip().startswith(('ok', 'FAIL', 'NOTE', '->', 'dilate', 'recon', 'gfield', 'gpyr', 'ofield', 'disocc', 'interp', 'cpyr', 'inpaint', 'check-fi', 'gfield_model', 'second', 'constants', 'counters', 'flow', 'FSR_OF')) or 'compared' in l))
         if not good: bad.append(fault or 'clean')
-    print('selftest%s%s %s' % (' (HDR)' if hdr else '', ' (FSR_DM=1)' if dm else '', 'ok: the clean capture passes every stage, each fault fails its stage and only that' if not bad else 'FAILED: ' + ', '.join(bad)))
+    print('selftest%s%s%s %s' % (' (HDR)' if hdr else '', ' (FSR_DM=1)' if dm else '', '' if of == 'full' else ' (FSR_OF=%s)' % of, 'ok: the clean capture passes every stage, each fault fails its stage and only that' if not bad else 'FAILED: ' + ', '.join(bad)))
     return 1 if bad else 0
 
 

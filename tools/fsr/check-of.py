@@ -3,7 +3,7 @@
 """Check FSR 3's optical flow as the console computed it against a model of the same passes on the PC.
 
   tools/fsr/check-of.py <folder with the /data/lpz/fsr/*.bin of one capture> [out/fsr/fsr_manifest.json]
-  tools/fsr/check-of.py --selftest          the model alone, on a picture moved by a known amount
+  tools/fsr/check-of.py --selftest          the model alone, on a picture moved by a known amount (FSR_OF full and lite)
 
 The capture (tools/fsr/sequence.py, FSR_SEQ=of) holds, for one frame: both luma pyramids (current and previous frame,
 levels 0 to 6), what the search and the filter wrote on each level, and the previous frame's luma computed once more
@@ -22,7 +22,12 @@ framegeneration/fsr3/include/gpu/opticalflow), not derived from the console's ou
 A texel outside an image reads 0 and a store outside is dropped: FSR's passes rely on both.
 
 Each stage is compared from the console's own inputs to that stage, so a difference names one pass. The scale pass's
-output is overwritten by the search of the level below, so it is checked through that search."""
+output is overwritten by the search of the level below, so it is checked through that search.
+
+FSR_OF=lite (the manifest's "of"): the descent stops after level 1. Level 0's search and filter do not run, and level
+1's scale pass writes FSR's flow (a capture image "scaled_0"), which is compared with the scale model of the console's
+level-1 filter output, and the whole lite chain with the two level-0 pictures alone. Its vectors are the level-1 ones
+doubled: even, in display pixels on level 0's grid."""
 import glob, json, os, sys
 import numpy as np
 
@@ -96,15 +101,17 @@ def scale(flow, cur, prv, nsize):
     return out
 
 
-def chain(cur0, prv0):
-    """The whole model from two luma pictures: (search, filter) per level; filter[0] is FSR's optical flow."""
+def chain(cur0, prv0, of='full'):
+    """The whole model from two luma pictures: (search, filter) per level; filter[0] is FSR's optical flow. of='lite'
+    (FSR_OF=lite): no search or filter on level 0, and filter[0] is level 1's scale output, which FSR then reads."""
     h, w = cur0.shape; ls, fs = sizes(w, h)
     cur = [pyramid(cur0, l) for l in range(LEVELS)]; prv = [pyramid(prv0, l) for l in range(LEVELS)]
     se, fi, hint = [None] * LEVELS, [None] * LEVELS, None
-    for l in range(LEVELS - 1, -1, -1):
+    for l in range(LEVELS - 1, -1 if of == 'full' else 0, -1):
         se[l] = search(cur[l], prv[l], hint, fs[l], l == 0)
         fi[l] = filt(se[l])
         if l: hint = scale(fi[l], cur[l], prv[l], fs[l - 1])
+    if of == 'lite': fi[0] = hint
     return se, fi
 
 
@@ -121,7 +128,14 @@ def selftest():
     flow = fi[0][8:-8, 8:-8].reshape(-1, 2)
     hit = float((flow == move).all(axis=1).mean())
     print('selftest: a picture moved by %s; %.2f%% of the inner blocks found exactly that' % (move, 100 * hit))
-    return 0 if hit > 0.98 else 1
+    # FSR_OF=lite: level 1's vectors doubled, so an odd move is found within one display pixel per axis, and the vectors
+    # are even everywhere
+    lflow = chain(cur, prv, 'lite')[1][0]
+    inner = lflow[8:-8, 8:-8].reshape(-1, 2)
+    lhit = float((np.abs(inner - move) <= 1).all(axis=1).mean())
+    even = bool((lflow % 2 == 0).all())
+    print('selftest, FSR_OF=lite: %.2f%% of the inner blocks within one pixel of it, every vector even: %s' % (100 * lhit, even))
+    return 0 if hit > 0.98 and lhit > 0.98 and even else 1
 
 
 def report(name, got, want, edge=2):
@@ -137,6 +151,8 @@ def report(name, got, want, edge=2):
 def main(folder, manifest):
     man = json.load(open(manifest))
     if man['seq'] != 'of': raise SystemExit('%s describes the "%s" sequence, not "of": rebuild with tools/fsr/build-test.sh' % (manifest, man['seq']))
+    of = man.get('of', 'full')                              # FSR_OF=lite: no level-0 search and filter, scaled_0 is the flow
+    if of not in ('full', 'lite'): raise SystemExit('FSR_OF=%s: no optical flow to check' % of)
     img = {}
     for e in man['images']:
         hits = glob.glob(os.path.join(folder, 'img%d_%dx%d_f%d.bin' % (e['index'], e['stored_w'], e['stored_h'], e['fmt'])))
@@ -146,8 +162,10 @@ def main(folder, manifest):
         img[e['name']] = a
     ls, fs = sizes(man['width'], man['height'])
     cur = [img['cur_%d' % l] for l in range(LEVELS)]; prv = [img['prev_%d' % l] for l in range(LEVELS)]
-    se = [img['search_%d' % l] for l in range(LEVELS)]; fi = [img['filter_%d' % l] for l in range(LEVELS)]
+    lv = range(LEVELS) if of == 'full' else range(1, LEVELS)
+    se = [img.get('search_%d' % l) for l in range(LEVELS)]; fi = [img.get('filter_%d' % l) for l in range(LEVELS)]
     ok = True
+    if of == 'lite': print('FSR_OF=lite: level 0 has no search and no filter; FSR\'s flow is level 1\'s scale output (scaled_0)')
 
     print('the two frames')
     changed = float((cur[0] != prv[0]).mean())
@@ -159,12 +177,18 @@ def main(folder, manifest):
         ok &= report('current, level %d' % l, cur[l], pyramid(cur[0], l), 1)
         ok &= report('previous, level %d' % l, prv[l], pyramid(prv[0], l), 1)
     print('search and filter: each against the model fed with what the console had before that pass')
-    for l in range(LEVELS - 1, -1, -1):
+    for l in reversed(lv):
         hint = None if l == LEVELS - 1 else scale(fi[l + 1], cur[l + 1], prv[l + 1], fs[l])
         ok &= report('search%s, level %d' % ('' if hint is None else ' (and scale)', l), se[l], search(cur[l], prv[l], hint, fs[l], l == 0))
         ok &= report('filter, level %d' % l, fi[l], filt(se[l]))
+    if of == 'lite':
+        fi[0] = img['scaled_0']
+        ok &= report('scale, level 1 -> 0', fi[0], scale(fi[1], cur[1], prv[1], fs[0]))
+        odd = int((fi[0] % 2 != 0).any(axis=-1).sum())
+        print('  the flow\'s vectors: %d blocks with an odd component (lite doubles level 1\'s: must be 0)%s' % (odd, '' if not odd else '   <-- DIFFERENT'))
+        ok &= odd == 0
     print('the whole chain from the two level 0 pictures alone')
-    ok &= report('optical flow', fi[0], chain(cur[0], prv[0])[1][0])
+    ok &= report('optical flow', fi[0], chain(cur[0], prv[0], of)[1][0])
 
     flow = fi[0]; moving = float((flow != 0).any(axis=-1).mean())
     mag = np.abs(flow).max(axis=-1)
