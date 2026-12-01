@@ -27,8 +27,13 @@ field of view), FSR's HDR colour settings, a cheaper list for heavy scenes (7.0 
 27 frames a second at the heaviest place found), a cure for the artefacts of very fast turns that runs on the
 console (the border fix `FSR_EDGE=1` kills the game there), and the upscaler.
 
-The owner writes German: answer in German. Code, comments, commit messages and docs are English. LPZ's own source
-comments are Portuguese; leave them as they are.
+The owner writes German: answer in German. Code, comments, commit messages and docs are English. That includes
+`lpz/`: its comments and its log, toast and generator strings were translated from upstream's Portuguese on
+2026-12-01 (comments first, with every payload byte for byte unchanged; then the strings, with the format
+specifiers and the code tokens proven unchanged by script). Still Portuguese, on purpose: identifiers, the config
+keys and values (`modo`, `fila_max`, `fsrteste`, ...), the file names on the console (`modo_em_teste`, `capturar`,
+`tropecos.txt`, ...) and the overlay's "JOGO" / "TELA" (the shader's font has no other letters, and its kernel
+would change). Keep new text English.
 
 ## Rules
 
@@ -41,9 +46,11 @@ comments are Portuguese; leave them as they are.
   every `Copyright` and `SPDX-License-Identifier` header of anything taken over and name the source in the commit.
   The top-level `LICENSE` is the GPL's text (the copy of `lpz/LICENSE`); new source files carry
   `SPDX-License-Identifier: GPL-3.0-or-later`.
-- **Keep `lpz/` mergeable.** Upstream is active. Update with
-  `git subtree pull --prefix=lpz https://github.com/Lilpez/LPZ-Framegen main`, and prefer new files over rewrites
-  of upstream ones.
+- **`lpz/` is upstream's code with its text in English.** Upstream is active; a
+  `git subtree pull --prefix=lpz https://github.com/Lilpez/LPZ-Framegen main` now conflicts wherever upstream
+  touches a translated comment or string (the owner's decision, 2026-12-01). Resolve by taking upstream's code and
+  translating its text again. Still prefer new files over rewrites of upstream ones, and keep FSR changes behind
+  `LPZ_FSR`.
 - **Never call `ps5_power_off` unless asked.** A full shutdown ends the jailbreak. `ps5_rest` keeps it.
 - The payloads patch a running game's memory. LPZ compares the original bytes before every write and refuses on a
   mismatch; keep that property. Probes must be read-only (see `tools/recon/hdrscan.c`).
@@ -65,7 +72,9 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
 - Shaders are not part of that build; their compiled `.bin` files are checked in. Rebuild them with
   `lpz/source/mihawk/compile.sh` and `lpz/source/vg/compile.sh`, which need Mesa RADV and `glslangValidator`.
   **The Mesa version decides the code**: Mesa 25.2.8 (Ubuntu 24.04) reproduces the checked-in kernels byte for
-  byte (12 rebuilt from their SPIR-V: MihawkGen's, Guard's, the menu's). Mesa 23.2.1 (`tools/radv22/Dockerfile`, Ubuntu 22.04) emits different code and a different cache
+  byte (12 rebuilt from their SPIR-V: MihawkGen's, Guard's, the menu's). That holds for the `.bin` kernels, the
+  `.spv` and the disassembly `.txt`; the checked-in `.cache` files carry a pipeline-cache UUID (bytes 16 to 31)
+  that this image does not write. Mesa 23.2.1 (`tools/radv22/Dockerfile`, Ubuntu 22.04) emits different code and a different cache
   layout, and `mklsfg.py` reads register words at fixed offsets in that cache. Check with a known kernel first.
 - FSR passes: `tools/fsr/docker-build.sh [fi] [of] [up]` builds them into `out/fsr/` and prints which ones
   LPZ's sequence builder would accept (`tools/fsr/build.py` has the steps). It fetches the SDK's FSR sources at
@@ -167,7 +176,7 @@ checkout `~/ps5-mcp`, which holds the console's address). Use its tools, not ad-
   three-byte tables crashed the game at its first call (`App Crash`, reason `0xa0020328`), several runs in a row;
   `tools/fsr/uphook.ld` now refuses a routine with `.rodata`. A host test with an execute-only mapping shows it.
 - **LPZ's mode guard.** When the game dies within 15 s of a mode's start, `/data/lpz/modo_em_teste` stays and the
-  next start falls back to mode 0 and says so in the log ("protecao: ... voltando para o modo 0"). Delete the file
+  next start falls back to mode 0 and says so in the log ("mode guard: ... falling back to mode 0"). Delete the file
   before a test run, or the build under test is not what runs.
 - `ps5_klog` returns only the last few hundred lines of a window: to have the lines before a crash, record
   10-second slices back to back from the launch on.

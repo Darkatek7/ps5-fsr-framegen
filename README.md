@@ -38,7 +38,7 @@ passes in that place.
 
 | Path | What |
 |---|---|
-| `lpz/` | LPZ-Framegen, imported with `git subtree` (GPL-3.0-or-later). Changes for FSR are behind `LPZ_FSR`. |
+| `lpz/` | LPZ-Framegen, imported with `git subtree` (GPL-3.0-or-later), its comments and log texts translated from Portuguese to English. Changes for FSR are behind `LPZ_FSR`. |
 | `tools/fsr/` | Building FSR's passes for the PS5's GPU, the pass sequence, the hook behind the game's upscaler, the PC reference and the check scripts. |
 | `tools/recon/` | Read-only probes. |
 | `tools/sdk/`, `tools/radv22/` | Container images for the builds. |
@@ -57,7 +57,7 @@ The second command builds the passes it needs by itself. The third exits non-zer
 do not fit LPZ's sequence builder as they are (the table says which and why).
 
 The test build is LPZ with one more mode (`modo=fsrteste`, `preset=3` in `/data/lpz/config.txt`). Without
-`-DLPZ_FSR` the payloads are byte for byte the normal LPZ build. See `lpz/README.md` for how LPZ is installed
+`-DLPZ_FSR` the payloads are byte for byte this repository's normal LPZ build. See `lpz/README.md` for how LPZ is installed
 and started.
 
 ## What is not in this repository
