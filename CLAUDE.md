@@ -125,8 +125,9 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   character; PC only so far), `FSR_BORDER=repair` (`border_repair.comp`: the game frames' dark
   outer two rows and columns replaced by the third at the start of every list; not with `FSR_EDGE` or
   `FSR_INSET`; `check-border.py`) and `FSR_OF=lite` or `off` (the optical flow without level 0's search and
-  filter, or none at all; pass list only). The build that runs, and the one released, is
-  `FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy FSR_HUD=layer FSR_DM=1 FSR_BORDER=repair FSR_OF=lite`. Every test build ends with `listlint.py`, which rebuilds
+  filter, or none at all; pass list only). v0.1.0 (f1) is
+  `FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy FSR_HUD=layer FSR_DM=1 FSR_BORDER=repair FSR_OF=lite`; v0.2.0 (h10) adds
+  `FSR_HUDPREV=1 FSR_HUDFALL=1 FSR_SIL=1`. Every test build ends with `listlint.py`, which rebuilds
   the per-frame lists with the injector's own builder on the PC and checks packet framing, every address and every
   pass's descriptors against its kernel (`--selftest`: 14 injected faults). The default uses the original
   pass-through hook. Creating
@@ -676,6 +677,16 @@ Still open before anything useful runs:
     used. On the console (h10m, HDR, four captures) the mask equals the patched kernel in 100% of the 665 to 1978
     texels a capture where the two kernels differ, and the pass takes 0.33 to 0.42 ms; the picture with it has not
     been judged.
+  - **The owner's session with h10** (2026-12-02, HDR, about 15 minutes with four recordings, on foot and driving;
+    armed at t=38, no failed check; `out/keep/rec/owner-a/`): "very good by now". **Behind the car while driving**
+    the generated frames hold a half-transparent copy of the car's rear (bumper, plate, exhaust) on the road below
+    it, displaced by about half the road's motion: the road that comes out from under the car takes the previous
+    frame's sample, which is the car. And the car's shadow is unsteady. Three causes fit the first and nothing
+    tells them apart yet: `FSR_SIL` (it changes the previous frame's test, and its PC score has no vehicle in it),
+    the fixed on-foot camera constants (the vehicle cameras have another near plane), or stock FSR's depth test (the
+    road under the bumper is nearly as far away as the bumper). Next: an `in` capture while driving (SDR, in3), the
+    PC chain on it with one thing changed at a time. The shadow may be inherent: the game's vectors describe the
+    road, not the shadow on it.
 - **GPU time in heavier scenes.** In the marker run's scene (night, a house with a deck, cutscene cameras) the
   game no longer held 33.3 ms with the `fg` list's 7 ms: 34 to 37 ms on average and 43 to 90% of its frames late,
   from before the first marker was armed. The c4 run at the same house by day: 33.3 ms and 0 to 3% late before

@@ -35,7 +35,7 @@ handling; LPZ runs its own interpolators, and this project puts the FidelityFX p
 | **HDR** | Works with HDR on, on 10-bit display buffers. In HDR the game's motion vectors are gone by the time a frame is shown, so a small block appended to the game's own command buffer copies them right after the game's upscaler ran. |
 | **A HUD that stays put** | The game's HUD layer is neither interpolated nor dragged along with the scene, in the current frame and in the one before. |
 | **No line at the edge** | The game's frames have dark outermost rows and columns, which FSR would pull into the picture at camera turns. A small pass repairs them first. |
-| **About 6 ms of GPU time** | 5.4 to 6.1 ms per game frame at 4K, 7 in dense foliage. |
+| **About 6 ms of GPU time** | 5.6 to 6.5 ms per game frame at 4K, more in dense foliage. |
 | **A menu** | LPZ's in-game menu with an "FSR 3" preset beside LPZ's own modes. Switching between them works while the game runs. |
 | **Checked, stage by stage** | The stages of the chain were captured on the console and compared with the same shaders run on a PC, or with a model of the pass: all of them in SDR; in HDR the optical flow, the vector copy, the game vector field, the disocclusion mask, the HUD rule and the border repair. |
 
@@ -82,9 +82,13 @@ the next start and says so; delete `/data/lpz/modo_em_teste` to try again.
 
 - **Heavy scenes.** The game does not always hold its 30 frames a second with 6 ms of GPU time taken away (up to
   36 ms a frame at the heaviest places tried), and frame generation cannot hide that.
+- **Driving.** Behind the player's car the generated frames drag a faint copy of the car's rear (bumper, plate)
+  over the road that comes out from under it, and the car's shadow is unsteady: the game gives a shadow no motion
+  of its own. Seen in the owner's recordings of v0.2.0; the cause of the first is being looked for.
 - **Fast camera turns.** Stock FSR 3 leaves artefacts there, and most are still in: a step where the previous
   frame's sample leaves the screen, short dashes and stepped edges beside near objects, blocky patches at the edge
-  the picture leaves through. Narrow gaps between HUD elements and a screen edge have nothing to interpolate from.
+  the picture leaves through. A narrow strip of scene between a HUD element and a screen edge shows the current
+  frame (it moves at 30 frames a second there); gaps between two HUD elements have nothing to interpolate from.
 - **Not there:** scene change detection, per-frame camera constants, FSR's HDR colour settings, the FSR upscaler.
 - **One console.** Everything here was measured on a single PS5 Slim.
 - FSR 4 is not possible this way: it ships only as signed Windows binaries.
@@ -111,7 +115,8 @@ Docker is all that is needed.
 
 ```sh
 tools/docker-build.sh                 # LPZ as upstream builds it -> out/lpz_framegen.elf
-FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy FSR_HUD=layer FSR_DM=1 FSR_BORDER=repair FSR_OF=lite FSR_HUDPREV=1 \
+FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy FSR_HUD=layer FSR_DM=1 FSR_BORDER=repair FSR_OF=lite \
+  FSR_HUDPREV=1 FSR_HUDFALL=1 FSR_SIL=1 \
   tools/fsr/build-test.sh             # the released build -> out/lpz_framegen_fsrtest.elf
 tools/fsr/docker-build.sh fi of up    # optional: every FSR pass alone -> out/fsr/, with a table of which ones fit
 ```
