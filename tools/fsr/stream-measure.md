@@ -1397,17 +1397,30 @@ without that icon):
 `hud_pair` runs in the capture frame only. `fi_interpolate`: up to eight more R8 fetches a pixel (the previous frame's game and flow taps) from a 2 MiB image,
 mostly cache hits; code 6048 -> 6544 bytes: 0.1 to 0.2 ms more on its 1.5 to 2.1. In all 0.15 to 0.35 ms a list.
 
-### Not run on the console yet
+### On the console (h4s, 2026-12-01, HDR, one run)
 
-What a run has to show, HDR, as f1:
-1. h2: first line `..., FSR_BORDER=repair, FSR_OF=lite, FSR_HUDPREV=1`, the copy armed by itself, the game unharmed;
-   the list about 0.2 to 0.3 ms longer than f1's 5.4 to 6.0 ms.
-2. A capture (h2, `FSR_CAP=hud`): `check-hud.py --hdr` as before (HUD left alone), and its kept-coverage line "equal
-   to hud_keep's rule" (hud_pair's rule on the game's descriptor, the same as hud_keep's), with a non-zero "as read"
-   where the HUD is (the kept image reached fi_interpolate's texture binding: hud_keep ran in the list before).
-3. h2s (`FSR_CAP=screen`) at a fast turn past the minimap: `check-screen.py --hdr`: (a) consistent; (b) a non-zero
-   "HUD only in the previous frame" near the minimap's blips; and in `output.png` no piece of an icon beside the
-   minimap where the previous frame had it (the f1 capture's anchor fragment), the regions still "the current frame".
+h4s is the release configuration plus `FSR_HUDPREV=1` and `FSR_CAP=screen`, built after the fix of "The folded padding"
+(the builds before it, h1s and h2s, hung the GPU: see there). The first line names the option, the copy armed itself at
+t=39, all 36 ten-second lines in play fresh, no failed check, the game unharmed. List 5.8 to 6.2 ms (f1: 5.4 to 6.0),
+game 33.3 to 33.6 ms a frame, 7.5 to 23% late. 17 whole-screen captures (turns to both sides with the HUD shown, a
+slow turn, walking, strafing, the HUD fading out, the weapon wheel coming, a turn without HUD), `check-screen.py --hdr`:
+
+- (a) the frame's own coverage against the captured layer: consistent in all 17, 0 HUD texels not kept.
+- (b) HUD only in the previous frame, 4 display pixels or more from the current layer: 1000 to 2856 display pixels in
+  the six turning and strafing captures with the HUD shown (the minimap's edge icons, which slide along its border), 196
+  and 1528 in two of the fade-out captures, none in the others. There the output equals the previous frame in 0.0% of the
+  pixels (the fragment would be the previous frame's icon) and is far from both frames in 1.0 to 2.0%, 9.9% and 12.3% in
+  two captures (interpolated scene; the 12.3% patch of the fade-out shows nothing by eye).
+- Every region the current layer covers is still the current frame in 100% of the pixels.
+- By eye, the minimap's corner cut out of the captures (previous, current, output and the differences): in f1's capture
+  of a turn (run 51) a piece of the anchor icon stands below the minimap where the previous frame had it; in h4s's
+  captures of the same turn to both sides there is none.
+- Not caught: a HUD element in the middle of fading (only the first frame of a fade-out), the weapon wheel going.
+
+Found in the same crops, in the build without the option as well, so not this option's: the strip of scene between
+the screen's left edge and the minimap (about 64 display pixels wide) is flat, without the ground's texture, in the
+generated frame of a turn, over the minimap's height. Probably one frame's sample off the screen and the other's on the
+HUD, both rejected and inpainted from nearly nothing; not traced yet.
 
 ## The folded padding (2026-12-01)
 

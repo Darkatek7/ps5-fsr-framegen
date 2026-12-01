@@ -107,17 +107,20 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   judge a capture, `--hdr` for one taken in HDR). On top of those: `FSR_HUD=layer` (the game's HUD layer is left
   alone; `check-hud.py`; with it `FSR_CAP=screen` captures the whole screen at every second pixel in place of the top
   right window: previous, current, output and the layer at 1920x1080 and the game's vectors, no depth;
-  `check-screen.py` lists the layer's regions, static content the layer misses and a per-tile trouble map; not run
-  on the console yet; and `FSR_HUDPREV=1`: `hud_keep.comp` keeps each frame's HUD coverage in a half-size R8 image and
+  `check-screen.py` lists the layer's regions, static content the layer misses and a per-tile trouble map; and
+  `FSR_HUDPREV=1`: `hud_keep.comp` keeps each frame's HUD coverage in a half-size R8 image and
   `ffx-hudprev.patch` leaves the previous frame's taps on its own HUD out too, so a HUD element that moved or faded is
   not reprojected as scene; a capture holds both coverages of the frame from `hud_pair.comp`, because the injector
-  dumps non-capture images about 400 ms after the capture frame; `check-hudprev.py --selftest` on the PC, not run on
-  the console yet), `FSR_AUTO=0` (arming by trigger file only; the default arms by itself),
+  dumps non-capture images about 400 ms after the capture frame; `check-hudprev.py --selftest` on the PC; ran on the
+  console, "The HUD of the previous frame" under "Still open"), `FSR_AUTO=0` (arming by trigger file only; the default arms by itself),
   `FSR_CLEAR=0` (no clear of the copy image and no fresh count), `FSR_PROF=1` (a GPU clock after every pass;
   `/data/lpz/fsr_prof` writes `fsr_prof.txt`, `check-prof.py` labels it) and `FSR_EDGE=1` (`ffx-edge.patch`:
-  **crashes the game on the console**, see "Still open"); `FSR_INSET=2` (FSR's rects inset by two texels,
+  **crashed the game on the console** in the builds before 2026-12-01's fix of the kernel cut, see "Still open"; not
+  run since); `FSR_INSET=2` (FSR's rects inset by two texels,
   constants only: removes the edge line, costs accuracy elsewhere), `FSR_DM=1` (`ffx-dm.patch`: the disocclusion
-  mask's off-screen test on the half vector), `FSR_BORDER=repair` (`border_repair.comp`: the game frames' dark
+  mask's off-screen test on the half vector), `FSR_SIL=1` on top of that (`ffx-sil.patch`: where no current-frame
+  pixel reached a texel, the mask's depth estimate comes from the field entry, against the contour line beside the
+  character; PC only so far), `FSR_BORDER=repair` (`border_repair.comp`: the game frames' dark
   outer two rows and columns replaced by the third at the start of every list; not with `FSR_EDGE` or
   `FSR_INSET`; `check-border.py`) and `FSR_OF=lite` or `off` (the optical flow without level 0's search and
   filter, or none at all; pass list only). The build that runs, and the one released, is
@@ -145,7 +148,9 @@ Read `lpz/README.md` ("Building from source") first. What takes several files to
 - **No Vulkan on the console.** Compute shaders (GLSL) are compiled on the PC to SPIR-V, then by RADV without a
   GPU to machine code for the PS5's GPU family (`RADV_FORCE_FAMILY=navi21`, wave32):
   `source/shaders/radvc.py` builds the pipeline through `libvulkan` and prints RADV's disassembly, and
-  `disasm2bin.py` cuts the code words out of it. The payload carries these `.bin` files and runs them through GPU
+  `disasm2bin.py` cuts the code words out of it (**the listing folds repeated instructions** into "then repeated N
+  times": cut with the argument `repeats`, as `tools/fsr/build.py` does, or the kernel is N words short and every
+  branch across the fold lands N instructions off; "The folded padding" under "Still open"). The payload carries these `.bin` files and runs them through GPU
   command lists it writes itself (`source/lsfg/mklsfg.py` generates the sequence). So every new pass, an FSR one
   included, has to go through `radvc.py` with its binding types, push-constant size and spec constants, and what
   the shader may use is what RADV emits for a bare compute pipeline.
@@ -180,8 +185,8 @@ checkout `~/ps5-mcp`, which holds the console's address). Use its tools, not ad-
   itself: the kernel log (`ps5_klog(seconds=0, since_s=60)`) and the files under `/data/lpz/` are the feedback.
   LPZ is sent with the game closed and waits for it to start (`lpz/README.md`).
 - Files go over FTP: `ps5_download`, `ps5_upload`, `ps5_ls`. `ps5_processes` and `ps5_kill_payload` deal with a
-  payload that hangs. `ps5_screenshot` returns a 1920x1080 JPEG; inside the game it failed in HDR in the first
-  runs and has worked in every run since 2026-12-01.
+  payload that hangs. `ps5_screenshot` returns a 1920x1080 JPEG; inside the game in HDR it comes back
+  black more often than not (12 of 16 in one run of 2026-12-01, none in others): judge the picture from captures.
 - There is no debugger. Prototype on the PC, then confirm on the console. `tools/recon/peek.c` dumps ranges of the
   game's memory (read-only) when a look is needed.
 - After a fresh jailbreak the virtual controller may be unassigned ("Who's using this controller?"): until that is
@@ -547,7 +552,9 @@ Still open before anything useful runs:
   three captures at 230 to 380 pixels a frame with the HUD left alone, the game closed and started again with the
   residents kept: mode and copy came up by themselves. List 7.5 to 7.8 ms; game 33.8 to 37.8 ms a frame, 23 to
   98% of its frames late.
-  - **`FSR_EDGE=1` kills the game on the console.** Three builds with the edge kernel (c6, c6prof, c7a) died
+  - **`FSR_EDGE=1` killed the game on the console, and the cause is found** ("The folded padding" below: its kernel
+    was five words short and a forward branch skipped the instruction that completes a descriptor table's address;
+    the fixed build has not been run). What was written then: Three builds with the edge kernel (c6, c6prof, c7a) died
     right after frame generation came on, two generated frames in: a GPU page fault read by the texture pipe at
     0x20000 or 0x24000 twice, a GPU hang once. c7a differs from c7b, which runs, in that kernel alone (same list,
     2277 words). On the PC nothing is wrong with it: same bindings, registers and resources as the kernel it
@@ -612,6 +619,27 @@ Still open before anything useful runs:
     image that is not a display frame, or the 10-bit format for it) and take it again before trusting either the
     stage or the check's filter model on 10-bit frames. The released list and the list that ran 30 minutes are
     the same passes apart from the capture section.
+  **After the release** (2026-12-01; `stream-measure.md` from "The HUD of the previous frame" on). The owner's first
+  session with f1: many artefacts while moving, and ghosting at the HUD elements away from the top right.
+  - **The folded padding.** RADV's listing prints an instruction that repeats as one line and "then repeated N
+    times"; ACO pads loop headers with `s_nop` that way. `disasm2bin.py` cut only the listed words and `mklsfg.py`
+    counted the same way, so such a kernel was N words short and every branch across the place lands N instructions
+    off. A looped kernel of ours hung the GPU by it (an endless loop), `FSR_EDGE=1`'s crash is this (above), and
+    **the released optical-flow search kernel is 10 words short** (two forward branches cross the folds; every capture
+    equalled the model, so those paths did not run in them). Fixed for everything `tools/fsr/build.py` builds
+    (`repeats`, and a kernel must be found byte for byte in RADV's pipeline cache); **the kernels checked in under
+    `lpz/` are cut the old way** (`final`, five `conv_*`: 2 to 10 words short, with branches across) and are
+    reproduced only that way: upstream's, they run, left as they are. Every FSR test build has another hash since.
+  - **The HUD of the previous frame** (`FSR_HUDPREV=1`, h4s, HDR, one run). `ffx-hud.patch` decided "HUD" by the
+    current frame's layer alone; the minimap's edge icons slide along its border in a turn, and where the previous
+    frame had one that the current layer does not cover it was reprojected as scene (a piece of an icon beside the
+    minimap in a whole-screen capture of f1). With the previous frame's coverage kept and its taps left out: 17
+    whole-screen captures, the kept coverage consistent with the layer in all, the output never the previous frame's
+    icon there (0.0% of 1000 to 2856 display pixels a capture), the covered regions still the current frame in
+    100%, no fragment in the crops; the list 5.8 to 6.2 ms. Not caught: an element in the middle of a fade.
+  - **Still there in those captures, with and without the option:** the strip of scene between the screen's left
+    edge and the minimap (64 display pixels) is flat in a turn's generated frame (one frame's sample off screen, the
+    other's on the HUD: inpainted from nearly nothing; a guess until traced).
 - **GPU time in heavier scenes.** In the marker run's scene (night, a house with a deck, cutscene cameras) the
   game no longer held 33.3 ms with the `fg` list's 7 ms: 34 to 37 ms on average and 43 to 90% of its frames late,
   from before the first marker was armed. The c4 run at the same house by day: 33.3 ms and 0 to 3% late before
