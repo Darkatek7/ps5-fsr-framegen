@@ -476,6 +476,9 @@ static void space_report(FILE *f, struct mh_state *s) {
 static uint64_t g_dp_good;   /* depth that has already shown content with the game running: LOCKED (never changes again) */
 #define DP_KNOWN 0x105e820000ULL   /* the game's depth while driving (same address in every session; the other one is the menu's) */
 struct ext_c { uint64_t base; uint32_t fmt, sw, w, h, n, d[8]; };
+#if defined(LPZ_FSR) && defined(AUTO)
+static void fsr_scan_idle(pid_t pid);                  /* the menu while the scan holds the main loop (6 to 7 s; upinject.h) */
+#endif
 static int ext_scan(pid_t pid, FILE *f) {
   int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_VMMAP, pid}; size_t sz = 0;
   if (sysctl(mib, 4, NULL, &sz, NULL, 0)) return 0;
@@ -499,6 +502,9 @@ static int ext_scan(pid_t pid, FILE *f) {
       uint32_t n = len - off < CH ? (uint32_t)(len - off) : CH;
       if (kernel_proc_copyout(pid, e->kve_start + off, buf, n)) break;
       total += n;
+#if defined(LPZ_FSR) && defined(AUTO)
+      fsr_scan_idle(pid);
+#endif
       const uint32_t *wv = (const uint32_t *)buf;
       for (uint32_t i = 0; i + 8 <= n / 4; i++) {
         uint32_t w1 = wv[i + 1], w2 = wv[i + 2], w3 = wv[i + 3];
@@ -609,7 +615,13 @@ static int lsfg_rebuild(pid_t pid, FILE *f, struct mh_state *s) {
 /* capture (diagnostics): in the next frame the capture section runs; then copies the 3 crops to files */
 static int g_cap_n;
 #ifdef LPZ_FSR
+#ifdef AUTO
+#define FSR_MENU_IDLE           /* the watches tick the menu (upinject.h); only the resident build has one */
+#endif
 #include "upinject.h"   /* tools/fsr: the hook on the game's upscaler call, which shows the textures it is given */
+#ifdef AUTO
+static void fsr_scan_idle(pid_t pid) { fsr_menu_idle(pid); }
+#endif
 /* FSR test: every linear image of the sequence, whole and raw, to /data/lpz/fsr/ (checked on the PC by
  * tools/fsr/check-luma.py). The file name carries the size and the format its descriptor had (56 becomes 50 in HDR). */
 static void fsr_dump(pid_t pid, FILE *f, struct mh_state *s, const struct lp_pipe *lp) {
@@ -724,6 +736,13 @@ static int pipe_switch(pid_t pid, FILE *f, struct mh_state *s, uint32_t kind) {
 int main(void) {
   mkdir("/data/lpz", 0777); mkdir("/data/lpz/mh", 0777);
   FILE *f = fopen("/data/lpz/mihawk.txt", "w"); if (!f) return 1;
+#ifdef LPZ_FSR   /* both handles append: the buffered one (upinject.h) takes the lines of a stage of the copy's ladder */
+  fclose(f); f = fopen("/data/lpz/mihawk.txt", "a"); if (!f) return 1;
+#if defined(FSR_HOOK_COPY) && defined(FSR_CP_SELFARM)
+  static char blog_buf[1 << 17];
+  g_fsr_blog = fopen("/data/lpz/mihawk.txt", "a"); if (g_fsr_blog) setvbuf(g_fsr_blog, blog_buf, _IOFBF, sizeof blog_buf);
+#endif
+#endif
   setvbuf(f, NULL, _IONBF, 0);
 #if defined(LPZ_FSR) && defined(FSR_HOOK_MEASURE)
   fprintf(f, "fsr: hook variant FSR_HOOK=measure (m2)\n");
@@ -932,6 +951,9 @@ int main(void) {
 #ifdef AUTO
     /* automatic mode: on until the game closes (the game closing frees everything by itself) */
     int t_switch = 0, t_vg_on = 0; uint64_t gen_switch = 0;
+#if defined(LPZ_FSR) && defined(FSR_MENU_IDLE)
+    g_fsr_menu_live = 1;                             /* from here on the watches tick the menu too (upinject.h) */
+#endif
     for (int t = 0; ; t++) {
       for (int q = 0; q < 100; q++) {                /* controller: 100 reads per second */
         usleep(10000);
@@ -959,9 +981,16 @@ int main(void) {
       RD(); ov_update(pid, &s);
       if (s.stage == 5 && want_kind() != s.pipe_kind && !g_menu_open) {   /* only after the menu is closed: no modes in the way */
         guard_set(want_kind());   /* mode change through the menu: tear down and build the other */
+#if defined(LPZ_FSR) && defined(FSR_HOOK_COPY) && defined(FSR_CP_FEED) && defined(FSR_CP_SELFARM)
+        if (s.pipe_kind == FSR_MK_PIPE) fsr_copy_leave(pid, f, t);   /* no block of the copy into memory about to be freed */
+#endif
         uint32_t old_kind = s.pipe_kind; int r = pipe_switch(pid, f, &s, want_kind());
         snprintf(g_msg, sizeof g_msg, r ? "  Ready: %s" : "  Switch failed: reverting", MODO_NAME[g_set.modo]);
-        if (!r) { static const int K2M[] = {0, 1, 1, 1, 2, 4, 3, 5, 6, 7}; g_set.modo = old_kind <= 9 ? K2M[old_kind] : 1; if (old_kind >= 1 && old_kind <= 3) g_set.fluxo = (int)old_kind - 1; pipe_switch(pid, f, &s, old_kind); }
+        if (!r) { static const int K2M[] = {0, 1, 1, 1, 2, 4, 3, 5, 6, 7}; g_set.modo = old_kind <= 9 ? K2M[old_kind] : 1; if (old_kind >= 1 && old_kind <= 3) g_set.fluxo = (int)old_kind - 1;
+#ifdef LPZ_FSR
+          if (old_kind == 10) { g_set.modo = 8; g_set.preset = preset_guess(); }   /* back to the FSR sequence it came from */
+#endif
+          pipe_switch(pid, f, &s, old_kind); }
         ui_push(pid);
         RD(); t_switch = t; gen_switch = s.gen_frames;
       }
@@ -991,6 +1020,7 @@ int main(void) {
       if (t == 20 || (t > 0 && t % 120 == 0)) space_report(f, &s);
 #ifdef LPZ_FSR
       if (t == 2 || t == 20 || t == 50 || (t > 0 && t % 120 == 0)) { fprintf(f, "t=%d\n", t); fsr_up_watch(pid, f, 700, 1); }
+      fsr_menu_pay(f);                               /* what a tick inside a scan put off (upinject.h) */
 #endif
       if (g_vg_hold && s.stage == 5 && t % 5 == 0 && s.pipe_kind >= 1 && s.pipe_kind <= LP_NPIPES && LP_PIPES[s.pipe_kind - 1]->need_ext) {
         uint64_t a0 = g_ext_addr[0], a1 = g_ext_addr[1], a2 = g_ext_addr[2];

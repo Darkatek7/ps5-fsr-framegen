@@ -45,20 +45,24 @@ struct settings {
 };
 static struct settings g_set = {1, 7, 2, 4, 3, 0, 0, 1, 0, 1, 0};   /* default: Balanced (MihawkGen + Guard, queue 3), no FPS on the display */   /* fila = fila_max: 2 less latency, 3 balanced, 0 no limit */
 static const int FLUXO_PCT[] = {50, 65, 75};
-#ifdef LPZ_FSR      /* FSR test build: mode 8 is the FSR test sequence, chosen only through the config ("modo=fsrteste") */
+#ifdef LPZ_FSR      /* FSR build: mode 8 is the FSR sequence ("modo=fsrteste" in the config); in the menu it is the preset
+                     * "FSR 3" and the last entry of the modes, so a player who tries another mode finds the way back */
 #define MODO_IS_FSR(m) ((m) == 8)
 #define MODO_FSR_CFG , "fsrteste"
-#define MODO_FSR_NAME , "FSR test"
+#define MODO_FSR_NAME , "FSR 3"
+#define MODO_FSR_CICLO , 8
+#define PRESET_FSR 4
 #else
 #define MODO_IS_FSR(m) 0
 #define MODO_FSR_CFG
 #define MODO_FSR_NAME
+#define MODO_FSR_CICLO
 #endif
 static const char *const MODO_CFG[] = {"mihawk", "lossless", "qualidade", "vetores", "captura", "hibrido", "guard", "mihawkguard" MODO_FSR_CFG};
 static const char *const MODO_NAME[] = {"MihawkGen (no Guard)", "Lossless", "Lossless Quality", "Game vectors", "Capture (test)", "Lossless + vectors", "Lossless + Guard", "MihawkGen + Guard" MODO_FSR_NAME};
 /* order in the menu (Quality and Capture only through the config) */
-static const int MODO_CICLO[] = {6, 7, 1, 0};
-#define NCICLO 4
+static const int MODO_CICLO[] = {6, 7, 1, 0 MODO_FSR_CICLO};
+#define NCICLO ((int)(sizeof MODO_CICLO / sizeof MODO_CICLO[0]))
 #define NMODO 4   /* the 5th (capture) only through the config */
 #define NFLUXO 3
 /* PRESETS: what most people need to choose. Changing something in the advanced ones turns it into "Custom". */
@@ -68,8 +72,11 @@ static const struct preset PRESETS[] = {
   {"Balanced",        "MihawkGen + Guard, very smooth.",        "Recommended for most players.",     7, 3, 0},
   {"Responsive",      "MihawkGen + Guard, lower input lag.",    "For players sensitive to input delay.",   7, 2, 0},
   {"Custom",          "Set in Advanced settings.",              "",                                         -1, -1, 0},
+#ifdef LPZ_FSR      /* behind "Custom", so the config's preset numbers stay LPZ's */
+  {"FSR 3",           "AMD FSR 3 frame interpolation,",         "on the game's motion vectors and depth.",  8, 3, 0},
+#endif
 };
-#define NPRESET 4
+#define NPRESET ((int)(sizeof PRESETS / sizeof PRESETS[0]))
 #define PRESET_CUSTOM 3
 #ifdef NO_LSFG
 static int g_has_lsfg = 0;   /* distribution version: only MihawkGen */
@@ -78,6 +85,9 @@ static int g_has_lsfg = 1;   /* Lossless available (shaders of the player's Loss
 #endif
 static void preset_apply(int i) { if (PRESETS[i].modo >= 0) { g_set.modo = PRESETS[i].modo; g_set.fila = PRESETS[i].fila; } g_set.preset = i; }
 static int preset_guess(void) {   /* old config, without preset: finds the one that matches */
+#ifdef LPZ_FSR
+  if (MODO_IS_FSR(g_set.modo) && g_set.fila == PRESETS[PRESET_FSR].fila) return PRESET_FSR;
+#endif
   for (int i = 0; i < PRESET_CUSTOM; i++) if (PRESETS[i].modo == g_set.modo && PRESETS[i].fila == g_set.fila) return i;
   return PRESET_CUSTOM;
 }
@@ -123,6 +133,9 @@ static void settings_load(void) {
   if (!g_has_lsfg && g_set.modo != 0 && g_set.modo != 7 && !MODO_IS_FSR(g_set.modo)) { g_set.modo = 7; if (PRESETS[g_set.preset].lsfg) g_set.preset = 1; }   /* without Lossless: MihawkGen + Guard */
   if (!g_has_lsfg && PRESETS[g_set.preset].lsfg) g_set.preset = 1;
   if (!have_preset) g_set.preset = preset_guess();
+#ifdef LPZ_FSR      /* "preset=3 modo=fsrteste", the config the first release shipped: the FSR preset by its name */
+  if (g_set.preset == PRESET_CUSTOM && preset_guess() == PRESET_FSR) g_set.preset = PRESET_FSR;
+#endif
   if (g_set.preset != PRESET_CUSTOM) preset_apply(g_set.preset);
   g_res_boot = g_set.res; g_gfx_boot = g_set.gfx; g_modo_saved = g_set.modo; g_fluxo_saved = g_set.fluxo;
   if (g_set.c_fg == g_set.c_menu) g_set.c_fg = (g_set.c_menu + 1) % NCOMBOS;
@@ -234,6 +247,15 @@ static uint32_t g_prev_b;
 static uint64_t g_hold_menu_ms, g_hold_fg_ms, g_repeat_ms;
 static int g_combo_fired;
 static void notify(const char *);
+#ifdef LPZ_FSR
+/* The FSR build ticks the menu also while a watch of the copy holds the injector's main loop (tools/fsr/upinject.h,
+ * fsr_menu_idle): without that the menu was deaf for 1.5 to 3 s at a time during the first minute. A poll of such a
+ * watch must not come a flip late, so what may take long (the settings file, a toast) is owed while g_menu_defer is
+ * set and paid at the watch's end (fsr_menu_pay). */
+static int g_menu_defer, g_menu_owed;                  /* owed: 1 settings_save, 2 the frame gen toast, 4 a log line */
+#define settings_save() (g_menu_defer ? (void)(g_menu_owed |= 1) : settings_save())
+#define notify(m) (g_menu_defer ? (void)(g_menu_owed |= 2) : notify(m))
+#endif
 static void menu_tick(pid_t pid, uint32_t b, uint64_t now_ms, FILE *log) {
   uint32_t cm = COMBOS[g_set.c_menu].mask, cf = COMBOS[g_set.c_fg].mask;
   uint32_t pressed = b & ~g_prev_b;
@@ -280,11 +302,14 @@ static void menu_tick(pid_t pid, uint32_t b, uint64_t now_ms, FILE *log) {
       case IT_CLOSE: if (pressed & BT_CROSS) { g_menu_open = 0; settings_save(); } break;
       } else switch (g_sel) {
       case AV_MODO: { int ci = 0; for (int q = 0; q < NCICLO; q++) if (MODO_CICLO[q] == g_set.modo) ci = q;
-        int tries = 0; do { ci = (ci + NCICLO + d) % NCICLO; } while (++tries < NCICLO && !g_has_lsfg && MODO_CICLO[ci] != 0 && MODO_CICLO[ci] != 7);
+        int tries = 0; do { ci = (ci + NCICLO + d) % NCICLO; } while (++tries < NCICLO && !g_has_lsfg && MODO_CICLO[ci] != 0 && MODO_CICLO[ci] != 7 && !MODO_IS_FSR(MODO_CICLO[ci]));
         g_set.modo = MODO_CICLO[ci]; g_set.preset = PRESET_CUSTOM; } snprintf(g_msg, sizeof g_msg, "  Mode changes when the menu closes"); break;
       case AV_FLUXO: g_set.fluxo = (g_set.fluxo + NFLUXO + d) % NFLUXO; g_set.preset = PRESET_CUSTOM; break;
       case AV_RES: g_set.res = (g_set.res + NRES + d) % NRES;
         if (g_set.res != g_res_boot) snprintf(g_msg, sizeof g_msg, "  Resolution applies after game restart");
+#ifdef LPZ_FSR      /* the copy of the game's vectors is built for the 60% textures and refuses any other size */
+        if (MODO_IS_FSR(g_set.modo) && RES_VAL[g_set.res] != 60) snprintf(g_msg, sizeof g_msg, "  FSR 3 needs 60%%: other modes only");
+#endif
         break;
       case AV_GFX: g_set.gfx = !g_set.gfx;
         if (g_set.gfx != g_gfx_boot) snprintf(g_msg, sizeof g_msg, "  Graphics apply after game restart");
@@ -307,3 +332,7 @@ static void menu_tick(pid_t pid, uint32_t b, uint64_t now_ms, FILE *log) {
   if (live) apply_live(pid);
   if (changed) ui_push(pid);
 }
+#ifdef LPZ_FSR
+#undef settings_save
+#undef notify
+#endif

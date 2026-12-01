@@ -198,6 +198,46 @@ static void fsr_up_remove(pid_t pid, FILE *f) {
   g_fsr_up = 0;
 }
 
+/* ---- the menu while a watch holds the injector's main loop (FSR_MENU_IDLE, set by main.c) ----
+ * The main loop reads the controller 100 times a second and then does its once-a-second work; a watch in that work
+ * (fsr_up_watch 0.7 s, a stage of the copy's ladder 1.5 to 3 s) left the menu deaf for that long: a press inside it was
+ * lost, and during the ladder that was a third of the first minute. The watches' poll loops call fsr_menu_idle, which
+ * ticks the menu every 10 ms as the main loop does. A poll of the copy's watch must not come a flip late (an append
+ * whose tag is overwritten unseen counts as not executed: the kill switch), so the tick writes no log line and
+ * menu_logic.h puts off the settings file and the toast (g_menu_defer); what is left are a few small writes into the
+ * game's state and the menu's text. fsr_menu_pay does what was put off, after the watch's last poll. */
+#ifdef FSR_MENU_IDLE
+static int g_fsr_menu_live;                            /* set when the main loop begins: before it there is no menu */
+static void fsr_menu_idle(pid_t pid) {
+  static uint64_t last;
+  if (!g_fsr_menu_live) return;
+  struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+  uint64_t now = (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;   /* the main loop's clock for menu_tick */
+  if (now - last < 10) return;
+  last = now;
+  uint32_t b = 0;
+  if (kernel_proc_copyout(pid, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, pad_buttons), &b, 4)) return;
+  int open = g_menu_open, fg = g_set.fg;
+  g_menu_defer = 1; menu_tick(pid, b, now, 0); g_menu_defer = 0;
+  if (open != g_menu_open || fg != g_set.fg) g_menu_owed |= 4;
+}
+static void fsr_menu_pay(FILE *f) {
+  if (!g_menu_owed) return;
+  int owed = g_menu_owed; g_menu_owed = 0;
+  if (owed & 1) settings_save();
+  if (owed & 2) notify(g_set.fg ? FG_NAME ": frame generation ON" : FG_NAME ": frame generation OFF");
+  fprintf(f, "menu: used while a watch held the loop: now %s, frame gen %d%s%s\n", g_menu_open ? "open" : "closed", g_set.fg,
+          owed & 1 ? ", settings saved" : "", owed & 2 ? ", toast sent" : "");
+}
+#else
+#define fsr_menu_idle(pid) ((void)0)
+#define fsr_menu_pay(f) ((void)0)
+#endif
+/* A second handle on the injector's log, fully buffered (main.c opens both for appending): a stage of the copy's
+ * ladder writes 40 to 120 lines, and every line on the unbuffered handle is a write to the disk while the main loop,
+ * and with it the menu, stands. The stage writes here; fsr_copy_tick flushes it before the other handle writes again
+ * (g_fsr_blog, with the automatic arming further down). */
+
 /* Watches the routine's block for `ms` milliseconds and notes every call it sees: which motion vector descriptors
  * the game uses (one, or several in turn), and with `verbose` the depth and colour descriptors and the numbers of
  * the input block. Then sets the references for the sequence. Returns the number of calls in that time. */
@@ -227,8 +267,10 @@ static int fsr_up_watch(pid_t pid, FILE *f, int ms, int verbose) {
     }
     clock_gettime(CLOCK_MONOTONIC, &tn);
     if ((tn.tv_sec - t0.tv_sec) * 1000 + (tn.tv_nsec - t0.tv_nsec) / 1000000 >= ms) break;
+    fsr_menu_idle(pid);
     usleep(1500);
   }
+  fsr_menu_pay(f);
   order[no] = 0;
   kernel_proc_copyout(pid, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, calls), &flips1, 8);
   if (!got) { fprintf(f, "  fsr: upscaler hook: no call in %d ms (%lu flips)\n", ms, (unsigned long)(flips1 - flips0)); return 0; }
@@ -1017,6 +1059,8 @@ struct fsr_cp_obs {
 };
 struct fsr_cp_fl { uint32_t list, n; uint64_t ts, flips; };
 static int g_cp_level, g_cp_head_zero;
+static int64_t fsr_now_ms(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000; }
+static int64_t g_cp_t[4];                              /* a request's clock: its start, tables done, blocks armed, watch done */
 static uint32_t g_cp_first[3][128];                /* the first append's S1, S2, S3 of a request, for the log */
 static int64_t fsr_cp_elapsed(const struct timespec *t0) {
   struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
@@ -1152,8 +1196,10 @@ static int fsr_cp_watch(pid_t pid, FILE *f, const struct fsr_cp *m0, int stage, 
       last_ts[i] = v.flip[i].clock;
       if (nfl < 512) fl[nfl++] = (struct fsr_cp_fl){i, fsr_cp_taglist(&v.flip[i]), v.flip[i].clock, flips};
     }
+    fsr_menu_idle(pid);                  /* the menu, every 10 ms; nothing in it that takes long (see there) */
     usleep(1000);
   } while (fsr_cp_elapsed(&t0) < ms);
+  fsr_menu_pay(f);
   for (uint32_t i = 1; i < nfl; i++) { struct fsr_cp_fl x = fl[i]; uint32_t j = i; while (j && fl[j - 1].ts > x.ts) { fl[j] = fl[j - 1]; j--; } fl[j] = x; }
   /* with continuous arming the window ends while the newest appends may not have run or been seen: not judged */
   uint32_t made = m.n - n0, tail = want == FSR_MK_RUN ? (made < FSR_CP_TAIL ? made : FSR_CP_TAIL) : 0, judged = made - tail;
@@ -1239,7 +1285,14 @@ static int fsr_cp_desc(pid_t pid, FILE *f, struct mh_state *s) {
   uint32_t w = ((d[2] & 0x3fff) << 2 | d[1] >> 30) + 1, h = ((d[2] >> 14) & 0x3fff) + 1, fmt = (d[1] >> 20) & 0x1ff;
   if (!d[3] || !fsr_dbase(d) || w != FSR_CP_W || h != FSR_CP_H || fmt != 29) {
     fprintf(f, "fsr: copy: refused: the motion vector texture is %ux%u format %u, the build copies %ux%u format 29 (res_pct=60)\n", w, h, fmt, FSR_CP_W, FSR_CP_H); return -1; }
-  if (!lsfg_rebuild(pid, f, s)) { fprintf(f, "fsr: copy: refused: LPZ's tables could not be rebuilt\n"); return -1; }
+  /* LPZ's tables hold the descriptors apply was handed as of their last build. Rebuilt only when those changed since
+   * this function's last rebuild (every stage of the ladder did it: 0.46 MB of tables and eight lists each time,
+   * with the main loop standing); the check below reads the copy pass' tables back either way. */
+  static uint32_t built_for[4][8]; static uint64_t built_va;
+  if (built_va != g_va || memcmp(built_for, g_fsr_hook, sizeof built_for)) {
+    if (!lsfg_rebuild(pid, f, s)) { fprintf(f, "fsr: copy: refused: LPZ's tables could not be rebuilt\n"); return -1; }
+    memcpy(built_for, g_fsr_hook, sizeof built_for); built_va = g_va;
+  }
   static uint32_t want[1024], have[1024];
   if (g_lp->table_sz <= 0 || (size_t)g_lp->table_sz > sizeof want) { fprintf(f, "fsr: copy: refused: tables of %d bytes\n", g_lp->table_sz); return -1; }
   for (int slot = 0; slot < (int)FSR_CP_NSLOT; slot++) {
@@ -1287,8 +1340,10 @@ static int fsr_copy(pid_t pid, FILE *f, struct mh_state *s, const struct fsr_cp_
   static uint32_t ours[FSR_CP_NSLOT][128];
   for (int slot = 0; slot < (int)FSR_CP_NSLOT; slot++) fsr_cp_ours(ours[slot], slot);
   uint32_t cap0 = s->cap_done;
+  g_cp_t[0] = g_cp_t[1] = g_cp_t[2] = g_cp_t[3] = fsr_now_ms();
   if (!watch) {
     int d = fsr_cp_desc(pid, f, s);
+    g_cp_t[1] = g_cp_t[2] = g_cp_t[3] = fsr_now_ms();
     if (d <= 0) return d ? -2 : 0;
     static uint8_t zero[FSR_CP_HEAD], blk[FSR_CP_NSLOT * FSR_CP_BLK_SZ], back[FSR_CP_NSLOT * FSR_CP_BLK_SZ];
     static uint32_t tbl[FSR_CP_NSLOT][FSR_CP_PAIRS_SZ / 4], tback[FSR_CP_NSLOT][FSR_CP_PAIRS_SZ / 4];
@@ -1311,7 +1366,9 @@ static int fsr_copy(pid_t pid, FILE *f, struct mh_state *s, const struct fsr_cp_
             q->name, "src"[q->stage], nw[0], patch[0][0], patch[0][1], patch[0][2], q->want == FSR_MK_RUN ? "continuous" : q->want == 1 ? "one append" : "ten appends",
             (unsigned long)fsr_cp_flips(pid), m.n, ctl, lp_img_addr(FSR_CP_IMG0), lp_img_addr(FSR_CP_IMG1));
   } else fprintf(f, "fsr: copy: watching, armed continuous at CPU flip %lu; appends so far %u\n", (unsigned long)fsr_cp_flips(pid), m.n);
+  g_cp_t[2] = fsr_now_ms();
   int ok = fsr_cp_watch(pid, f, &m, q->stage, q->want, watch ? 0 : q->want, q->ms, (const uint32_t (*)[128])ours);
+  g_cp_t[3] = fsr_now_ms();
   if (ok == -2) { fsr_cp_put(pid, FSR_CP_FIELD(cap), 0, 4); return -2; }
   if (q->want != FSR_MK_RUN) { struct fsr_cp e; if (fsr_cp_ctl_read(pid, &e) && e.armed) { fsr_cp_put(pid, FSR_CP_FIELD(armed), 0, 4); fprintf(f, "fsr: copy: disarmed with %u appends unused\n", e.armed); } }
   fsr_cp_put(pid, FSR_CP_FIELD(cap), 0, 4);
@@ -1365,6 +1422,7 @@ static void fsr_copy_auto(pid_t pid, FILE *f, struct mh_state *s) {
 
 #ifdef FSR_CP_SELFARM
 static int g_ca_manual;                  /* /data/lpz/fsr_copy_noauto at the start: the trigger files only, as c4 and c5 */
+static FILE *g_fsr_blog;                 /* the buffered handle on the log (see fsr_menu_idle's section) */
 #endif
 /* the trigger files, checked once a second by the injector's main loop */
 static int fsr_copy_poll(pid_t pid, FILE *f, struct mh_state *s) {
@@ -1425,7 +1483,7 @@ static struct {
   uint64_t calls; int64_t ms; uint32_t desc[8], n_armed, refused_desc;
 } g_ca = {.st = -1};
 static const char *const FSR_CA_STAGES[] = {"s1", "s10", "r1", "r10", "c1", "c10", "run"};
-static int64_t fsr_ca_now_ms(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000; }
+static int64_t fsr_ca_now_ms(void) { return fsr_now_ms(); }
 static const char *fsr_ca_name(int st) { return st == FSR_CA_OFF ? "off" : st == FSR_CA_WAIT ? "waiting" : st == FSR_CA_LADDER ? "ladder" : st == FSR_CA_ARMED ? "armed" : "armed and healthy"; }
 static void fsr_ca_guard(FILE *f, int on) {
   if (on) { FILE *g = fopen(FSR_CA_GUARD, "w"); if (g) { fprintf(g, "copy ladder started\n"); fclose(g); } fprintf(f, "fsr: copy: auto: %s created\n", FSR_CA_GUARD); }
@@ -1451,6 +1509,25 @@ static void fsr_ca_start(FILE *f, int t, const char *why) {
   g_ca.st = FSR_CA_WAIT; g_ca.stage = 0; g_ca.steady = 0; g_ca.refusals = 0; g_ca.started = 0; g_ca.t_next = t;
   fprintf(f, "fsr: copy: auto: %s; waiting for LPZ's mode guard and %d s of steady calls of the upscaler (%u a second, one descriptor of %ux%u)\n",
           why, FSR_CA_STEADY, FSR_CA_RATE, FSR_CP_W, FSR_CP_H);
+}
+/* The mode is about to be changed through the menu (main.c, before pipe_switch frees the sequence's memory): the
+ * routine must append no more blocks, because a block names the control area and the copy image in that memory. Disarm,
+ * give the blocks already appended time to run (a worker's chunk is executed before the next flip's list; 300 ms is
+ * nine flips), and begin again from waiting, so the copy arms itself anew if the mode comes back (the stages that
+ * passed stay passed; the blocks and the head are written again into the new memory). A change inside the ladder is
+ * not a crash: the guard file goes. The kill switch is left as it is. */
+static void fsr_copy_leave(pid_t pid, FILE *f, int t) {
+  if (g_ca_manual || g_ca.st < 0 || !g_fsr_up) return;   /* without the hook there is no block of ours to write to */
+  struct fsr_cp m; int was = g_ca.st;
+  fsr_cp_put(pid, FSR_CP_FIELD(armed), 0, 4);
+  usleep(300000);
+  int rd = fsr_cp_ctl_read(pid, &m);
+  fprintf(f, "fsr: copy: auto: the mode changes (%s): disarmed (armed now %u, appends %u)%s\n", fsr_ca_name(was), rd ? m.armed : ~0u, rd ? m.n : 0,
+          rd && m.kill ? "; the kill switch is set" : "");
+  g_cp_head_zero = 0;
+  if (was == FSR_CA_OFF) return;                       /* off stays off (the guard file found at the start, the kill switch) */
+  fsr_ca_guard(f, 0);
+  fsr_ca_start(f, t, "the mode changed");
 }
 /* once a second, from the injector's main loop; t: its seconds; guard_ok: LPZ's mode guard has passed */
 static void fsr_copy_tick(pid_t pid, FILE *f, struct mh_state *s, int t, int guard_ok) {
@@ -1511,7 +1588,13 @@ static void fsr_copy_tick(pid_t pid, FILE *f, struct mh_state *s, int t, int gua
   if (!g_ca.started) { fsr_ca_guard(f, 1); g_ca.started = 1; }
   g_ca.st = FSR_CA_LADDER;
   fprintf(f, "fsr: copy: auto: %s (t=%d)\n", q.name, t);
-  int rc = fsr_copy(pid, f, s, &q);
+  FILE *lf = g_fsr_blog ? g_fsr_blog : f;                /* the stage's own lines: buffered, written out below */
+  int rc = fsr_copy(pid, lf, s, &q);
+  int64_t t_done = fsr_now_ms();
+  if (lf != f) fflush(lf);
+  fprintf(f, "fsr: copy: auto: %s held the loop for %ld ms: tables %ld, blocks %ld, watch %ld (the menu ticks in it), its report %ld, writing the lines %ld\n", q.name,
+          (long)(fsr_now_ms() - g_cp_t[0]), (long)(g_cp_t[1] - g_cp_t[0]), (long)(g_cp_t[2] - g_cp_t[1]), (long)(g_cp_t[3] - g_cp_t[2]),
+          (long)(t_done - g_cp_t[3]), (long)(fsr_now_ms() - t_done));
   g_ca.steady = 0;                       /* the next stage waits for steady calls again */
   if (rc == 1) {
     fprintf(f, "fsr: copy: auto: %s passed\n", q.name);
