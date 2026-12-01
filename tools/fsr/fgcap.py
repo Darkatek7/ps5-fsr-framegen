@@ -43,6 +43,12 @@ STAGES = [
     ('inpaint', 'fi_inpainting', ['pyramid_color', 'current', 'interpolated', 'inpainting_mask'], ['output']),
 ]
 STAGE = {s[0]: dict(label=s[1], inputs=s[2], outputs=s[3]) for s in STAGES}
+
+
+def stages_of(of='full'):
+    """The stages a build with FSR_OF=of runs: with 'off' fi_optical_flow_vector_field does not run (its field stays as
+    the clears leave it, which is what it leaves on a zero flow), so there is no 'ofield' stage."""
+    return [s[0] for s in STAGES if not (of == 'off' and s[0] == 'ofield')]
 # item: (fichain's resource, its space, format, how it is captured). win: a window of the space (FSR_WIN), whole with
 # FSR_WIN=full; full: always whole (small, or read by a kernel that cannot take a window); game/color: the pyramid atlas
 # in two parts, level 0 (a window, as the other images) and the column of levels 1.. beside it (whole)
@@ -114,9 +120,10 @@ def windows(W, H, RW, RH, window):
     return (rx, ry, rw, rh), (dx, dy, dw, dh)
 
 
-def plan(W, H, RW, RH, stages, window):
+def plan(W, H, RW, RH, stages, window, of='full'):
     """The items a capture of these stages holds: every item a stage reads or writes, once. Per item a list of parts
-    (part name, x, y, w, h) in its space (display, render, flow: cd(W, 8) x cd(H, 8), or the atlas)."""
+    (part name, x, y, w, h) in its space (display, render, flow: cd(W, 8) x cd(H, 8), or the atlas). of: FSR_OF (stages_of)."""
+    assert set(stages) <= set(stages_of(of)), 'FSR_OF=%s runs no stage %s' % (of, ', '.join(sorted(set(stages) - set(stages_of(of)))))
     names = []
     for s in stages:
         for n in STAGE[s]['inputs'] + STAGE[s]['outputs']:
@@ -139,22 +146,23 @@ def plan(W, H, RW, RH, stages, window):
             l0 = (x, y, min(cd(win[0] + win[2], 2), full[0] // 2) - x, min(cd(win[1] + win[3], 2), full[1] // 2) - y)
             col = (rects[1][0], 0, min(aw - rects[1][0], cd(full[0], 4)), ah)
             parts = [('level0',) + l0, ('column',) + col]
-        writer = [s for s, d in STAGE.items() if n in d['outputs']]
+        writer = [s for s, d in STAGE.items() if n in d['outputs'] and s in stages_of(of)]
+        if not writer and n.startswith('optical_flow_motion_vector_field'): writer = ['clear']   # FSR_OF=off: only the clear
         out.append(dict(name=n, resource=res, space=space, fmt=fmt, how=how, parts=parts,
                         producer=writer[0] if writer else SOURCE[n],
                         consumers=[s for s in stages if n in STAGE[s]['inputs']]))
     return out
 
 
-def record(game, log=None, hdr=False, hud=False, edge=False, dm=False):
+def record(game, log=None, hdr=False, hud=False, edge=False, dm=False, of='full'):
     """fichain's interpolation for this game (fichain.GAME with these values), recorded and not run: a Chain whose
     .passes are dict(name, label, groups, binds, src) for a dispatch and dict(name='clear', resource, value) for a
     clear, in the host's order (also in .recorded), and whose .res, .cb_fi, .cb_pyr_rows are fichain's. hdr: the frames and the
     output are the display's 10-bit words (fichain.Chain). hud: with the HUD layer (fichain's hud=; the passes are then
     fi_interpolate_hud and fi_compute_inpainting_pyramid_hud, with 'r_hud_layer' bound to 'hud_layer'). edge: fi_interpolate as its
     edge variant (fichain's edge=, tools/fsr/ffx-edge.patch). dm: fi_disocclusion_mask as its half-vector variant (fichain's
-    dm=, tools/fsr/ffx-dm.patch). The optical flow is not recorded
-    (the console's is tools/fsr/sequence.py's, proven by tools/fsr/check-of.py). fichain.Chain.dispatch(c, ...) runs one
+    dm=, tools/fsr/ffx-dm.patch). of: fichain's of= (FSR_OF): with 'off' there is no fi_optical_flow_vector_field and no
+    optical flow image. The optical flow is not recorded (the console's is tools/fsr/sequence.py's, proven by tools/fsr/check-of.py). fichain.Chain.dispatch(c, ...) runs one
     of the passes afterwards."""
     import numpy as np
     import fichain
@@ -171,7 +179,7 @@ def record(game, log=None, hdr=False, hud=False, edge=False, dm=False):
     frame = (lambda: np.zeros((dh, dw), np.uint32)) if hdr else (lambda: np.zeros((dh, dw, 4), np.uint8))   # hdr: 10-bit words
     c = Recorder(frame(), frame(), np.zeros((rh, rw, 2), np.float16),
                  np.zeros((rh, rw), np.float32), game=game, given={'optical_flow': np.zeros((cd(dh, 8), cd(dw, 8), 2), np.int16)},
-                 log=log or (lambda *a: None), snapshots=False, hud=np.zeros((dh, dw, 4), np.uint8) if hud else None, edge=edge, dm=dm)
+                 log=log or (lambda *a: None), snapshots=False, hud=np.zeros((dh, dw, 4), np.uint8) if hud else None, edge=edge, dm=dm, of=of)
     c.run()                                               # the optical flow is given: only its image is made
     c.recorded = list(c.passes)                           # .passes grows when a pass is run afterwards
     return c

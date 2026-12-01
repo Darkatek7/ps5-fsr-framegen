@@ -22,6 +22,10 @@ test uses the half vector, as fi_interpolate samples. Its pass label stays 'fi_d
 border=True: before everything, tools/fsr/border_repair.comp (build.py's group hc) replaces the two frames' outermost two
 rows and columns by the third, in place (FSR_BORDER=repair of sequence.py, which runs it at the start of the console's
 list): every later pass reads the repaired frames. Labels 'border_repair (prev)' and 'border_repair (cur)'.
+of= how much of the optical flow runs (FSR_OF, tools/fsr/stream-measure.md, "The optical flow's cost"): 'full' (FSR's),
+'lite' (the descent stops after level 1: its scale pass writes 'optical_flow', the 480x270 field in display pixels, and
+level 0's search and filter do not run) or 'off' (no optical flow pass and no fi_optical_flow_vector_field: its field
+stays as the clears leave it, which is what that pass leaves on a zero flow; no 'optical_flow' resource then).
 
 given= {pass label: {resource name: array}} stands in for what that pass would write: the pass is not run and the
 resources take the given contents (a list of arrays for an image with mips); every resource the pass writes must be
@@ -209,7 +213,7 @@ def uniform_members(name, index=0):
 
 class Chain:
     def __init__(self, prev, cur, vectors, depth, game=None, given=None, log=print, snapshots=True, search='model', hud=None, edge=False, dm=False,
-                 border=False):
+                 border=False, of='full'):
         self.g = dict(GAME, **(game or {}))
         self.given, self.log, self.snapshots, self.search = dict(given or {}), log, snapshots, search
         for k, v in self.given.items():
@@ -233,6 +237,8 @@ class Chain:
         self.edge = edge                                                 # fi_interpolate's edge variant (ffx-edge.patch)
         self.dm = dm                                                     # fi_disocclusion_mask's half-vector variant (ffx-dm.patch)
         self.border = border                                             # the frames' border repaired first (border_repair.comp)
+        assert of in ('full', 'lite', 'off'), of
+        self.of = of                                                     # FSR_OF: how much of the optical flow runs
         if self.hud:
             assert hud.shape == (dh, dw, 4) and hud.dtype == np.uint8, (hud.shape, hud.dtype)
             I('hud_layer', 'rgba8', hud)
@@ -354,7 +360,10 @@ class Chain:
         # of (the scale pass writes level l - 1 of level l's pair B, which is level l - 1's pair A)
         A = lambda l, at=None: 'flow_%d_%d' % (1 if l % 2 == 0 else 2, l if at is None else at)
         B = lambda l, at=None: 'flow_%d_%d' % (2 if l % 2 == 0 else 1, l if at is None else at)
-        for l in range(OF_LEVELS - 1, -1, -1):
+        for l in range(OF_LEVELS - 1, -1 if self.of == 'full' else 0, -1):
+            # FSR_OF=lite: level 0's search and filter are left out; level 1's scale pass (the filtered level-1 vectors,
+            # each the best of four neighbours by a 4x4 luma match, times 2: display pixels on level 0's grid) writes the
+            # shared optical flow vector instead of level 0's search image
             cb = cb_of(l)[0]
             lw, lh = LS[l]; fw, fh = FS[l]
             search = {'r_optical_flow_input': 'luma_cur_%d' % l, 'r_optical_flow_previous_input': 'luma_prev_%d' % l,
@@ -368,7 +377,8 @@ class Chain:
             if l:
                 self.dispatch('of_scale_optical_flow_advanced_v5', (cd(FS[l - 1][0], 4), cd(FS[l - 1][1], 4)),
                               {'r_optical_flow_input': 'luma_cur_%d' % l, 'r_optical_flow_previous_input': 'luma_prev_%d' % l,
-                               'r_optical_flow': B(l), 'rw_optical_flow_next_level': B(l, l - 1), 'rw_optical_flow_scd_output': 'scd', 'cb0': cb},
+                               'r_optical_flow': B(l), 'rw_optical_flow_next_level': 'optical_flow' if self.of == 'lite' and l == 1 else B(l, l - 1),
+                               'rw_optical_flow_scd_output': 'scd', 'cb0': cb},
                               'of_scale (level %d)' % l, OF_CPP + ':899-917')
 
     def search_model(self, l, groups, binds, fsize):
@@ -440,7 +450,7 @@ class Chain:
         self.pyramid('fi_compute_game_vector_field_inpainting_pyramid', 'game',
                      {'r_game_motion_vector_field_x': 'game_motion_vector_field_x', 'r_game_motion_vector_field_y': 'game_motion_vector_field_y'},
                      FI_CPP + ':1193-1215, :1253')
-        self.dispatch('fi_optical_flow_vector_field', (ogx, ogy),
+        if self.of != 'off': self.dispatch('fi_optical_flow_vector_field', (ogx, ogy),
                       {'r_optical_flow': 'optical_flow', 'r_optical_flow_confidence': 'confidence', 'r_dilated_depth': 'dilated_depth',
                        'r_previous_interpolation_source': 'prev_color', 'r_current_interpolation_source': 'cur_color',
                        'rw_optical_flow_motion_vector_field_x': 'optical_flow_motion_vector_field_x',
@@ -482,8 +492,9 @@ class Chain:
         if self.border:
             self.log('border repair:')
             self.repair_border()
-        self.log('optical flow (%s):' % ref.FSR_DIR)
-        self.optical_flow()
+        if self.of != 'off':
+            self.log('optical flow (%s%s):' % (ref.FSR_DIR, '' if self.of == 'full' else ', FSR_OF=' + self.of))
+            self.optical_flow()
         self.log('frame interpolation:')
         self.interpolation()
         return self

@@ -34,6 +34,12 @@
 #                 display buffers themselves, so every FSR pass (stock, unpatched) sees frames without the border and the
 #                 real frames on screen lose it too (stream-measure.md, "The frame's border repaired"). Two passes, every
 #                 other pass and constant as without it. Not with FSR_EDGE=1 or FSR_INSET=2 (alternatives to it).
+#                 FSR_OF=lite stops the optical flow's descent after level 1: level 0's search and filter (2 of the flow's
+#                 3.3 to 3.5 ms) do not run, and level 1's scale pass writes FSR's shared optical flow vector, the 480x270
+#                 field in display pixels that the interpolation reads. FSR_OF=off runs no optical flow pass and no
+#                 fi_optical_flow_vector_field: its field stays as the list's clear leaves it, which is what that pass
+#                 leaves on a zero flow. Pass list only, every kernel as it is (stream-measure.md, "The optical flow's
+#                 cost"). FSR_OF=lite also works with FSR_SEQ=of (its capture for check-of.py). FSR_OF=full is the default.
 #                 With FSR_MV=copy the list clears the copy image after its last reader, so a flip without a fresh copy
 #                 gives FSR zero vectors, never an old field (step 6); FSR_CLEAR=0 leaves that clear and the records
 #                 the injector counts fresh copies by out (c5's list); FSR_AUTO=0 makes the injector arm the copy by
@@ -77,6 +83,10 @@ assert BORDER in ('', 'repair'), 'FSR_BORDER: repair or nothing'
 assert not BORDER or SEQ == 'fg', 'FSR_BORDER=repair needs FSR_SEQ=fg'
 assert not (BORDER and EDGE), 'FSR_BORDER=repair and FSR_EDGE=1: alternatives, not built together'
 assert not (BORDER and INSET), 'FSR_BORDER=repair and FSR_INSET=2: alternatives, not built together'
+OF = os.environ.get('FSR_OF') or 'full'                   # FSR_OF=lite: no level-0 search and filter; off: no optical flow at all
+assert OF in ('full', 'lite', 'off'), 'FSR_OF: full, lite, off or nothing'
+assert OF == 'full' or SEQ in ('of', 'fg'), 'FSR_OF=%s needs FSR_SEQ=fg (or, for lite, of)' % OF
+assert OF != 'off' or SEQ == 'fg', 'FSR_OF=off needs FSR_SEQ=fg'
 passes.clear(); del images[3:]; CAP = []
 # formats LPZ has no use for; the numbers are the hardware's (GFX10_FORMAT_* in Mesa's gfx10-rsrc.json)
 FMT_R8UI = 5; BPP[FMT_R8UI] = 1                            # 8_UINT: FSR's luma
@@ -190,27 +200,33 @@ else:
     for l in range(1, LEVELS): FS.append(((FS[-1][0] + 1) // 2, (FS[-1][1] + 1) // 2))
     images[NULL].update(w=4, h=1)                          # the scene change result: texel (1, 0) is read, and is zero
     SCD = NULL
-    PYR = [[IMG(w, h, FMT_R8UI) for w, h in LS] for _ in range(3)]          # one pyramid per history variant
-    F1 = [IMG(w, h, FMT_RG16I) for w, h in FS]; F2 = [IMG(w, h, FMT_RG16I) for w, h in FS]
-    OUT = IMG(FS[0][0], FS[0][1], FMT_RG16I)                                 # FSR's shared "optical flow vector"
+    if OF != 'off':                                        # FSR_OF=off: none of the optical flow's images (its constants stay)
+        PYR = [[IMG(w, h, FMT_R8UI) for w, h in LS] for _ in range(3)]      # one pyramid per history variant
+        F1 = [IMG(w, h, FMT_RG16I) for w, h in FS]; F2 = [IMG(w, h, FMT_RG16I) for w, h in FS]
+        OUT = IMG(FS[0][0], FS[0][1], FMT_RG16I)                             # FSR's shared "optical flow vector"
     # constants: slots 0..6 are cbOF for each level, slot 7 is cbOF_SPD (mips, numWorkGroups, workGroupOffset,
     # numWorkGroupOpticalFlowInputPyramid), as ffxSpdSetup gives them for the whole picture
     SPD_X, SPD_Y = cd(W, 64), cd(H, 64)
     CONSTS_RAW = b''.join(CB_OF(l) for l in range(LEVELS)) + struct.pack('<8I', 4, SPD_X * SPD_Y, 0, 0, SPD_X * SPD_Y, 0, 0, 0).ljust(48, b'\0')
     A = lambda l: F1 if l % 2 == 0 else F2                 # ffx_opticalflow.cpp's resource pair, for an even frame
     B = lambda l: F2 if l % 2 == 0 else F1
-    for h in range(3):                                     # "current" is this variant's pyramid, "previous" the one before
+    # FSR_OF=lite: the descent stops after level 1. Its scale pass (the filtered level-1 vectors, each the best of four
+    # neighbours by a 4x4 luma match, times 2: level 0's units, display pixels, on level 0's 480x270 grid, 16_16_SINT as
+    # the filter's output) writes OUT, which the interpolation reads, in place of level 0's search image; level 0's search
+    # and filter do not run. Level 0 of the luma pyramids stays: the luminance pyramid is made from it. F1[0] and F2[0]
+    # are then unused (F2[0] is unused in the full list too: level 0's filter writes OUT).
+    for h in range(3 if OF != 'off' else 0):               # "current" is this variant's pyramid, "previous" the one before
         cur, prv, m = PYR[h], PYR[(h + 2) % 3], 5 + h
         FP('of_prepare_luma', cd(cd(W, 2), 16), cd(cd(H, 2), 16), [T(GAME_CUR), S(cur[0]), U(0)], m)
         FP('of_compute_luminance_pyramid', SPD_X, SPD_Y, [S(x) for x in cur] + [U(0), U(7)], m)
-        for l in range(LEVELS - 1, -1, -1):
+        for l in range(LEVELS - 1, -1 if OF == 'full' else 0, -1):
             lw, lh = LS[l]; fw, fh = FS[l]
             FP('of_compute_optical_flow_advanced_v5', cd(cd(lw, 4) * 16, 64), cd(lh, 16),
                [T(cur[l]), T(prv[l]), S(A(l)[l]), S(SCD), U(l)], m)
             FP('of_filter_optical_flow_v5', cd(fw, 16), cd(fh, 4), [T(A(l)[l]), S(B(l)[l] if l else OUT), U(l)], m)
             if l:
                 FP('of_scale_optical_flow_advanced_v5', cd(FS[l - 1][0], 4), cd(FS[l - 1][1], 4),
-                   [T(cur[l]), T(prv[l]), T(B(l)[l]), S(B(l)[l - 1]), S(SCD), U(l)], m)
+                   [T(cur[l]), T(prv[l]), T(B(l)[l]), S(OUT if OF == 'lite' and l == 1 else B(l)[l - 1]), S(SCD), U(l)], m)
     # capture: copies of this frame's state into linear images. A linear image needs a row of a multiple of 256 bytes,
     # so most are wider than what they hold; the manifest has the true sizes.
     LIN = lambda w, h, fmt: IMG(cd(w * BPP[fmt], 256) * 256 // BPP[fmt], h, fmt, lin=True)
@@ -218,17 +234,21 @@ else:
         PREV_LUMA = named(IMG(W, 2176, FMT_R8UI, lin=True), 'prev_luma_again', W, H)   # 2176: prepare luma's 68 groups of 32 rows
         C_CUR = [named(LIN(w, h, FMT_R8UI), 'cur_%d' % l, w, h) for l, (w, h) in enumerate(LS)]
         C_PRV = [named(LIN(w, h, FMT_R8UI), 'prev_%d' % l, w, h) for l, (w, h) in enumerate(LS)]
-        C_A = [named(LIN(w, h, FMT_RG16I), 'search_%d' % l, w, h) for l, (w, h) in enumerate(FS)]
-        C_B = [named(LIN(w, h, FMT_RG16I), 'filter_%d' % l, w, h) for l, (w, h) in enumerate(FS)]
+        LV = range(LEVELS) if OF == 'full' else range(1, LEVELS)          # FSR_OF=lite: no search or filter on level 0
+        C_A = {l: named(LIN(*FS[l], FMT_RG16I), 'search_%d' % l, *FS[l]) for l in LV}
+        C_B = {l: named(LIN(*FS[l], FMT_RG16I), 'filter_%d' % l, *FS[l]) for l in LV}
+        if OF == 'lite': C_S0 = named(LIN(*FS[0], FMT_RG16I), 'scaled_0', *FS[0])   # level 1's scale pass: the flow FSR reads
         for h in range(3):
             for l, (w, h_) in enumerate(LS):
                 COPY(PYR[h][l], C_CUR[l], w, h_, 5 + h); COPY(PYR[(h + 2) % 3][l], C_PRV[l], w, h_, 5 + h)
-        for l, (w, h_) in enumerate(FS):
-            COPY(A(l)[l], C_A[l], w, h_); COPY(B(l)[l] if l else OUT, C_B[l], w, h_)
+        for l in LV:
+            COPY(A(l)[l], C_A[l], *FS[l]); COPY(B(l)[l] if l else OUT, C_B[l], *FS[l])
+        if OF == 'lite': COPY(OUT, C_S0, *FS[0])
         # the previous frame's luma once more, from the game's previous buffer: it must equal the "previous" pyramid's level 0
         FP('of_prepare_luma', cd(cd(W, 2), 16), cd(cd(H, 2), 16), [T(GAME_PREV), S(PREV_LUMA), U(0)], 2, 1)
         CAP = [PREV_LUMA]
         CAPW, CAPH = W, 2176
+        if OF != 'full': INFO['of'] = OF                  # FSR_OF=lite: check-of.py judges scaled_0 as the flow
     elif SEQ in ('fi', 'raw'):
         # FI. FSR 3's frame interpolation is built on the game's motion vectors and depth; the optical flow only corrects
         # it. This sequence runs the three of its passes that need nothing from the game, as ffxFrameInterpolationDispatch
@@ -336,7 +356,7 @@ else:
         FMT_RG16F = 29; BPP[FMT_RG16F] = 4                 # 16_16_FLOAT: the dilated motion vectors
         FMT = dict(rgba8=FMT_RGBA8, r8=FMT_R8, rg8=FMT_RG8, rg16f=FMT_RG16F, rgba16f=FMT_RGBA16F, r32f=FMT_R32F, r32ui=FMT_R32UI,
                    rg16i=FMT_RG16I, raw_mv=FMT_RGBA8, raw_depth=FMT_RGBA8)
-        rec = fgcap.record(G, hud=bool(HUD), edge=EDGE, dm=DM)
+        rec = fgcap.record(G, hud=bool(HUD), edge=EDGE, dm=DM, of=OF)
         # constants: cbOF per level and cbOF_SPD (the optical flow above reads slots 0..7), cbFI, the two
         # cbInpaintingPyramid, the counters. Every block packed by fichain; with fichain's defaults its cbOF are this
         # file's CB_OF, which the console has run.
@@ -376,7 +396,8 @@ else:
         if FEED: CP_IMG, CP_CTL, CP_ALIAS = copy_images()   # before FSR's passes: they read the alias
         # FSR's resources (FI .cpp:405-433), as fichain makes them
         RES = dict(prev_color=GAME_PREV, cur_color=GAME_CUR, game_vectors=CP_ALIAS if FEED else -20, game_depth=-21, output=GAME_GEN,
-                   optical_flow=OUT, scd=SCD, confidence=NULL, distortion_field=NULL)
+                   scd=SCD, confidence=NULL, distortion_field=NULL)
+        if OF != 'off': RES['optical_flow'] = OUT          # FSR_OF=off: nothing reads it (no fi_optical_flow_vector_field)
         if HUD:
             # the game's HUD layer, LPZ's first "scene without HUD" candidate (the injector's ext_scan: a 4K RGBA8 texture
             # that is not a display buffer), through the game's descriptor. When the scan found none, the injector binds
@@ -388,7 +409,8 @@ else:
             if n in RES or n in ('dummy', 'counters', 'inpainting_pyramid') or n.startswith(('luma_', 'flow_')): continue
             assert r.fmt in RFMT and r.mips == 1, (n, r.fmt, r.mips)
             RES[n] = IMG(r.w, r.h, RFMT[r.fmt])
-        assert (rec.res['output'].w, rec.res['output'].h) == (W, H) and rec.res['optical_flow'].w == FS[0][0]
+        assert (rec.res['output'].w, rec.res['output'].h) == (W, H) and (OF == 'off') == ('optical_flow' not in rec.res)
+        assert OF == 'off' or rec.res['optical_flow'].w == FS[0][0]
         (AW, AH), ARECTS = fgcap.atlas_layout(W, H)
         pyr = rec.res['inpainting_pyramid']
         assert pyr.mips == fichain.PYR_MIPS and [(l.shape[1], l.shape[0]) for l in pyr.levels] == [r[2:] for r in ARECTS], 'atlas layout'
@@ -462,6 +484,8 @@ else:
                 if DM: f.write('/* FSR_DM=1: fi_disocclusion_mask tests the half vector (ffx-dm.patch) */\n#define FSR_SEQ_DM 1\n')
                 if EDGE: f.write('/* FSR_EDGE=1: fi_interpolate leaves the frames\' outermost %d rows and columns out */\n#define FSR_SEQ_EDGE %d\n' % (2, 2))
                 if BORDER: f.write('/* FSR_BORDER=repair: the game frames\' outermost 2 rows and columns replaced by the third */\n#define FSR_SEQ_BORDER 1\n')
+                if OF == 'lite': f.write('/* FSR_OF=lite: the optical flow without level 0\'s search and filter */\n#define FSR_SEQ_OF_LITE 1\n')
+                if OF == 'off': f.write('/* FSR_OF=off: no optical flow and no fi_optical_flow_vector_field */\n#define FSR_SEQ_OF_OFF 1\n')
             COPYINFO = dict(images=CP_IMG, control=CP_CTL, passes=CP_PASS, size=[RW, RH])
             if FEED: COPYINFO.update(feed=True, alias=CP_ALIAS, fed='game_vectors', flip='flip_vectors')
         # The capture: FSR_CAP's stages, every item they read or write (tools/fsr/fgcap.py plan), copied into linear
@@ -470,11 +494,12 @@ else:
         stages = os.environ.get('FSR_CAP') or ('hud' if HUD else 'dilate,gfield' if HOOK == 'copy' else 'all')   # copy: the vectors and frames, little else
         HUDCAP = stages == 'hud'
         assert not HUDCAP or HUD, 'FSR_CAP=hud needs FSR_HUD=layer'
-        stages = [] if HUDCAP else [s for s, *_ in fgcap.STAGES] if stages == 'all' else stages.split(',')
+        stages = [] if HUDCAP else fgcap.stages_of(OF) if stages == 'all' else stages.split(',')
         assert set(stages) <= set(fgcap.STAGE), 'FSR_CAP: unknown stage %s' % ', '.join(set(stages) - set(fgcap.STAGE))
+        assert set(stages) <= set(fgcap.stages_of(OF)), 'FSR_CAP: FSR_OF=%s runs no fi_optical_flow_vector_field (stage ofield)' % OF
         win = os.environ.get('FSR_WIN') or '640x400'
         window = None if win == 'full' else tuple(int(x) for x in win.split('x'))
-        items = fgcap.plan(W, H, RW, RH, stages, window)
+        items = fgcap.plan(W, H, RW, RH, stages, window, OF)
         before = sum(im['size'] for im in images)
         CAP, CAPS = [], {}
         for it in items:
@@ -552,8 +577,9 @@ else:
                                mode=2, push=[512, n // 512]))
         chain_bytes, cap_bytes = before, sum(im['size'] for im in images) - before
         nfi = sum(1 for q in CHAIN if q['kernel'].startswith('fsr_'))
-        print('fg: a frame runs the optical flow\'s %d passes, the interpolation\'s %d and %d clears; images %.1f MiB, captures of %s: '
-              '%.1f MiB in %d copies and passes' % (sum(1 for q in passes if q['mode'] == 5), nfi, sum(1 for q in CHAIN if q['kernel'] == 'vg_clear'),
+        print('fg: a frame runs the optical flow\'s %d passes%s, the interpolation\'s %d and %d clears; images %.1f MiB, captures of %s: '
+              '%.1f MiB in %d copies and passes' % (sum(1 for q in passes if q['mode'] == 5), '' if OF == 'full' else ' (FSR_OF=%s)' % OF, nfi,
+                                                   sum(1 for q in CHAIN if q['kernel'] == 'vg_clear'),
                                                    chain_bytes / 2 ** 20, 'hud (window %dx%d at %d,%d)' % (HW, HH, HX, HY) if HUDCAP else ','.join(stages),
                                                    cap_bytes / 2 ** 20, sum(1 for q in passes if q.get('cap'))))
         # The test build cuts 32 MiB more than the sequence from the game's pool (build-test.sh); 256 MiB is proven.
@@ -570,6 +596,7 @@ else:
         INFO['dm'] = 1 if DM else 0                       # FSR_DM: fi_disocclusion_mask_atlas_dm (check-fg.py runs the _dm kernel)
         INFO['inset'] = G['rect_inset']                   # FSR_INSET (also in game and constants)
         if BORDER: INFO['border'] = dict(mode=BORDER, passes=BORDER_PASSES, rows=2)   # FSR_BORDER=repair (absent without it)
+        if OF != 'full': INFO['of'] = OF                  # FSR_OF: only when not full, so the default manifest stays as it was
         if HUD: INFO['hud'] = dict(layer=-22, threshold=0.02, kernels=sorted({fgcap.console_kernel(e['name']) for e in rec.passes if '_hud' in e['name']}),
                                    window=[HX, HY, HW, HH] if HUDCAP else None)
     assert images[-1]['sw'] == 0                          # last in memory: an image only bounded copies write
