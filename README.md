@@ -49,9 +49,12 @@ Docker is all that is needed.
 
 ```sh
 tools/docker-build.sh                 # LPZ as upstream builds it -> out/lpz_framegen.elf
-tools/fsr/docker-build.sh fi of       # FSR's passes -> out/fsr/
 FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy FSR_HUD=layer tools/fsr/build-test.sh   # -> out/lpz_framegen_fsrtest.elf
+tools/fsr/docker-build.sh fi of up    # optional: every FSR pass alone -> out/fsr/, with a table of which ones fit
 ```
+
+The second command builds the passes it needs by itself. The third exits non-zero because three of the 28 passes
+do not fit LPZ's sequence builder as they are (the table says which and why).
 
 The test build is LPZ with one more mode (`modo=fsrteste`, `preset=3` in `/data/lpz/config.txt`). Without
 `-DLPZ_FSR` the payloads are byte for byte the normal LPZ build. See `lpz/README.md` for how LPZ is installed
