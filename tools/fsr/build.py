@@ -4,7 +4,7 @@
 them LPZ's sequence builder would accept.
 
   tools/fsr/docker-build.sh            every pass
-  tools/fsr/docker-build.sh fi of      only these groups (fi, of, up; fia, fih, fihm, fie, fiae, fihme, fihe, fidm, fiadm, fihp, fihmp, hc only when named)
+  tools/fsr/docker-build.sh fi of      only these groups (fi, of, up; fia, fih, fihm, fie, fiae, fihme, fihe, fidm, fiadm, fisil, fiasil, fihp, fihmp, hc only when named)
   FSR_SDK_DIR, FSR_OUT_DIR    other directories than out/ffx-sdk, out/fsr (relative: to the repo); docker-build.sh
                               does not pass them on, so give them to its docker run with -e
 
@@ -25,7 +25,9 @@ for the console, as the original). tools/fsr/check-hud.py compares the two. "fie
 fi_interpolate with the frame's edge left out (ffx-edge.patch on top of the HUD patch): <pass>_edge and <pass>_hud_edge
 for the PC, <pass>_atlas_edge and <pass>_atlas_hud_edge for the console (FSR_EDGE=1). Each patch is inert without its
 define, so asking for these changes no other pass. "fidm" and "fiadm" are fi_disocclusion_mask with its off-screen test
-on the half vector (ffx-dm.patch): <pass>_dm for the PC, <pass>_atlas_dm for the console (FSR_DM=1). "fihp" and "fihmp"
+on the half vector (ffx-dm.patch): <pass>_dm for the PC, <pass>_atlas_dm for the console (FSR_DM=1). "fisil" and
+"fiasil" add ffx-sil.patch to that (a depth estimate where the current frame left none): <pass>_dm_sil and
+<pass>_atlas_dm_sil (FSR_SIL=1). "fihp" and "fihmp"
 are fi_interpolate with the previous frame's HUD coverage as well (ffx-hudprev.patch on top of the HUD patch):
 <pass>_atlas_hudprev for the console (FSR_HUDPREV=1), <pass>_hudprev for the PC. "hc" is this directory's own GLSL kernels (*.comp), each <name>.* in
 the output, with its push constants.
@@ -99,6 +101,12 @@ GROUPS['fidm'] = dict(GROUPS['fi'], name='fi', suffix='_dm', patch='ffx-dm.patch
                       only=['disocclusion_mask_pass'])
 GROUPS['fiadm'] = dict(GROUPS['fia'], suffix='_atlas_dm', patch=('ffx-atlas.patch', 'ffx-dm.patch'), defs=GROUPS['fia']['defs'] + DM,
                        only=['disocclusion_mask_pass'])
+# fi_disocclusion_mask with a depth estimate from the field entry where the current frame left none (ffx-sil.patch, on
+# top of ffx-dm.patch): <pass>_dm_sil for the PC (mip chain) and _atlas_dm_sil for the console; FSR_SIL=1 of sequence.py
+SIL = ['-DFFX_FRAMEINTERPOLATION_SILHOUETTE=1']
+GROUPS['fisil'] = dict(GROUPS['fidm'], suffix='_dm_sil', patch=('ffx-dm.patch', 'ffx-sil.patch'), defs=GROUPS['fidm']['defs'] + SIL)
+GROUPS['fiasil'] = dict(GROUPS['fiadm'], suffix='_atlas_dm_sil', patch=('ffx-atlas.patch', 'ffx-dm.patch', 'ffx-sil.patch'),
+                        defs=GROUPS['fiadm']['defs'] + SIL)
 GROUPS['hc'] = dict(glsl=True, optional=True)             # tools/fsr/*.comp
 RADV_ENV = dict(RADV_PERFTEST='cswave32', RADV_FORCE_FAMILY='navi21')
 

@@ -1444,3 +1444,96 @@ them) and are reproduced byte for byte only that way; they are upstream's, they 
 Changed by the fix: `of_compute_optical_flow_advanced_v5` (8136 to 8176 bytes), the three edge variants of
 `fi_interpolate`, `fi_debug_view_atlas`, `hud_pair`. Every FSR test build from here on has another hash than before;
 the normal payloads are unchanged.
+## The contour line beside a near object (`FSR_SIL=1`, sil1)
+
+### What the owner saw, and where it comes from
+
+While walking and strafing (10 to 150 display pixels a frame, the character large in the middle, the background sliding
+behind it) the generated frames show thin contour lines running parallel to the character's outline, a few to some tens
+of pixels away from it (console capture run51-strafe, HDR: the face's profile repeated about 35 px in front of the face,
+over a fence, with the background at 70 px a frame). PC analysis on the SDR `in` captures of run52 (strafe-l, strafe-r,
+strafe-r2, walk, walk2, walkturn, run, turnslow) and on a synthetic third-person scene with a true mid frame (a static
+textured character with soft edges, a thin strap and arm gaps, a fence and foliage sliding behind it at 20.7, 61.3 and
+119.6 px, diagonally, and scaling away from a point; fractional vectors, the character moving 2.7 px), 2026-12-01.
+
+- **Where:** at the outer end of the band, |v|/2 wide, on the side where the background moves under the object (the
+  side the previous frame alone shows). One or two render texels wide (2 to 4 display pixels), following the object's
+  outline at half the motion's distance from it.
+- **What writes it:** `fi_interpolate` rejects both frames there (`fDisocclusionFactor` 0, 0): it blends 50/50 (the
+  current frame's sample lies on the object's edge) and sets the inpainting weight to 1; `fi_inpainting` smears it but
+  leaves a fainter line. Both frames rejected although the previous one is visible.
+- **Why:** `fi_disocclusion_mask` compares each frame's depth taps with `reconstructed_depth_interpolated_frame`, the
+  current frame's depth scattered half-way along its vectors (`fi_reconstruct_previous_depth`). In that band no
+  current-frame pixel lands, so the estimate keeps its clear value 0, which `ConvertFromDeviceDepthToViewSpace` makes
+  4.2e5 m. The previous frame's depth (`reconstructed_depth_previous_frame`, also made from the current frame) is a hole
+  there too, so inside the band the test sees no nearer tap and accepts the previous frame. At the band's outer end the
+  previous sample's bilinear taps reach a real background texel, which is "nearer than 4.2e5 m": `ComputeDepthClip`
+  counts it as an occluder and rejects the previous frame as well. Traced texel by texel on the synthetic arm
+  (`reconstructed_depth_interpolated_frame` 0 and the mask (0, 0) at exactly the texel whose taps straddle hole and
+  background) and on the real strafe-l shirt (the same pattern).
+- Not this: a line beside the head in strafe-l that is a car door's seam about to be covered (real content, in the right
+  place). Mechanism A of "the displaced fragments" (`FSR_DM`) is another strip (near the screen edge).
+
+### The change
+
+`tools/fsr/ffx-sil.patch` (on top of `ffx-dm.patch`; its own hunk, in `computeDisocclusionMask` before the two
+`ComputeDepthClip` calls; no other function or file): where the estimate is still the clear value and the field entry is
+a real one (not inpainted), the estimate becomes the depth the entry's high priority encodes. The game field pass sets
+that priority from the writer's view depth (`getPriorityFactorFromViewSpaceDepth`, P = 1023 / (1 + z^0.33), rounded
+down; a secondary vector's is stored reversed and unpacked back), and in such a band the entry is the background's own
+secondary vector. The nearer end of the bucket (P + 1) is taken, so the background's own taps never count as nearer than
+it; the object's taps (1.7 m against 4 m and more here) still do. Behind `FFX_FRAMEINTERPOLATION_SILHOUETTE`, inert
+without it. Kernels `fi_disocclusion_mask_dm_sil` (PC) and `fi_disocclusion_mask_atlas_dm_sil` (console; 4848 bytes
+against 4696, 10 bindings, 32 lanes, accepted), build.py groups `fisil` and `fiasil`; `FSR_SIL=1` (needs `FSR_DM=1`) in
+`sequence.py` and `build-test.sh`, `"sil": 1` in the manifest, `FSR_SEQ_SIL` in `fsr_copy.h`, the injector's first line
+names `FSR_SIL=1`; fichain's `sil=True`, fgcap's and check-fg's kernel names follow. Cost: the added code runs only for
+texels with no estimate (one pow and a few operations) in a pass of 0.23 to 0.42 ms; estimated well under 0.01 ms, not
+measured.
+
+### Numbers (PC, lavapipe; the released chain: DM, border repair, flow lite)
+
+Synthetic, pixels off the true mid frame by more than 24 codes, released chain -> with `FSR_SIL`:
+
+| motion | outer end of the band | whole picture |
+|---|---|---|
+| 20.7 px | 2412 -> 696 | 30270 -> 27434 |
+| 61.3 px | 1688 -> 746 | 30409 -> 28079 |
+| 119.6 px | 847 -> 387 | 47947 -> 47475 |
+| diagonal (43, 32) | 952 -> 549 | 21472 -> 21012 |
+| walking (scale 3%) | 266 -> 42 | 16470 -> 15512 |
+| near picket fence, 20.7 px | 12431 -> 4096 | 61897 -> 53043 |
+| near picket fence, 36.3 / 61.3 px | unchanged | unchanged |
+
+No region of any run is worse by more than 6 pixels. On the fast-turn scene of "the edge line" (synth2, three layers,
+flow zero, DM against DM + SIL) the whole picture's count falls 2 to 9% (H+400, V+150, V-150, 180/80), the strip inside the
+incoming edge 5 to 83%; the one rise is the edge line's own band at H+400, 1227 -> 1261.
+
+Real captures, display pixels where `fi_interpolate` rejects both frames within 96 px of the character, released ->
+`FSR_SIL`: strafe-l 8884 -> 2021, strafe-r 5442 -> 686, strafe-r2 3769 -> 934, walk 18221 -> 7644, walk2 2990 -> 1797,
+walkturn 12989 -> 4645, run 2761 -> 1229, turnslow 412 -> 412. Pixels changed by more than 4 codes near / elsewhere:
+4277 / 6748 (strafe-l), 7922 / 5216 (walk), 17264 / 23592 (walkturn, a near picket fence in front). In the crops the
+line beside the shirt (strafe-l) and the dark fragments under the forearm (walk) are gone, and so is the vertical step at
+x = W - |v|/2 in one crop of strafe-l's right edge; the walkturn fence gaps change without a clear better or worse.
+
+### The switches on this content (each one change against the released chain)
+
+- Near (0.15) and field of view (0.46, 0.86): no pixel changes on the synthetic scenes (a few on the diagonal), 0 to
+  2753 pixels by more than 4 codes on the real ones. Not a lever.
+- `FSR_DM` off: nothing on the synthetic scenes, up to 4519 pixels on the real ones, in the strip near the screen edge
+  it was made for.
+- Flow full against lite: within 2% on the synthetic scenes, at most 3165 pixels on the real ones (walk). Lite stays.
+  Flow off: on the synthetic scenes it changes the fence gaps (foliage seen through them) both ways (whole picture
+  -57%, +65%, -29%, +16%, -9% across the five motions), so the scene cannot decide it; on the real ones it changes 1000
+  to 20000 pixels. Not decided here.
+
+### Not checked
+
+- On the console: nothing of this. What sil1 should show, HDR as f1: first line ending `FSR_DM=1, FSR_SIL=1,
+  FSR_BORDER=repair, FSR_OF=lite)`, the same list length as f1 (2367 words), the copy armed by itself, the game
+  unharmed; with `FSR_CAP=screen` while strafing past a fence, no outline repeated half the motion beside the character.
+- The atlas kernel was built and accepted, not run on lavapipe (the mask's atlas variant differs from the mip-chain one
+  only in how it reads the field's inpainting pyramid). `check-fg.py --selftest` was not run with a sil manifest.
+- What is left beside a silhouette, stock FSR in both versions: the antialiased edge itself takes its background from
+  the wrong frame (the largest share of the remaining error), thin gaps that neither frame shows are inpainted, and a
+  rest of both-rejected texels on the uncovered side (about 3000 pixels at 61 px a frame on the synthetic scene) whose
+  cause was not traced.

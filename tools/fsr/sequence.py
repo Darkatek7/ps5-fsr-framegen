@@ -37,6 +37,10 @@
 #                 FSR_DM=1 runs fi_disocclusion_mask as its half-vector variant (tools/fsr/ffx-dm.patch): its off-screen
 #                 test looks where fi_interpolate samples, uv +- v, not uv +- 2 v (stream-measure.md, "The disocclusion
 #                 mask's off-screen test"). One kernel, nothing else changes. Not with FSR_EDGE=1.
+#                 FSR_SIL=1 (with FSR_DM=1) runs it as fi_disocclusion_mask_atlas_dm_sil (tools/fsr/ffx-sil.patch): where
+#                 no current-frame pixel reached a texel (the band beside a near object that the background moves under)
+#                 its depth estimate is the field entry's, decoded from the entry's priority, instead of "infinitely far"
+#                 (stream-measure.md, "The contour line beside a near object"). One kernel, nothing else changes.
 #                 FSR_BORDER=repair runs tools/fsr/border_repair.comp on the current and the previous game frame at the
 #                 start of every list: their darker outermost two rows and columns are overwritten with the third, in the
 #                 display buffers themselves, so every FSR pass (stock, unpatched) sees frames without the border and the
@@ -89,6 +93,9 @@ assert os.environ.get('FSR_DM', '') in ('', '0', '1'), 'FSR_DM: 1, 0 or nothing'
 assert not DM or SEQ == 'fg', 'FSR_DM=1 needs FSR_SEQ=fg'
 assert not (DM and EDGE), 'FSR_DM=1 and FSR_EDGE=1: not built together'
 assert not (HUDPREV and EDGE), 'FSR_HUDPREV=1 and FSR_EDGE=1: not built together (no such kernel)'
+SIL = os.environ.get('FSR_SIL', '') not in ('', '0')      # FSR_SIL=1: the mask's depth estimate from the field entry where none
+assert os.environ.get('FSR_SIL', '') in ('', '0', '1'), 'FSR_SIL: 1, 0 or nothing'
+assert not SIL or DM, 'FSR_SIL=1 needs FSR_DM=1 (its kernel is built on the half-vector one)'
 PROF = os.environ.get('FSR_PROF', '') not in ('', '0')    # FSR_PROF=1: a GPU clock after every pass (the injector, -DFSR_PROF)
 BORDER = os.environ.get('FSR_BORDER', '')                  # FSR_BORDER=repair: the frames' outer two rows and columns replaced
 assert BORDER in ('', 'repair'), 'FSR_BORDER: repair or nothing'
@@ -368,7 +375,7 @@ else:
         FMT_RG16F = 29; BPP[FMT_RG16F] = 4                 # 16_16_FLOAT: the dilated motion vectors
         FMT = dict(rgba8=FMT_RGBA8, r8=FMT_R8, rg8=FMT_RG8, rg16f=FMT_RG16F, rgba16f=FMT_RGBA16F, r32f=FMT_R32F, r32ui=FMT_R32UI,
                    rg16i=FMT_RG16I, raw_mv=FMT_RGBA8, raw_depth=FMT_RGBA8)
-        rec = fgcap.record(G, hud=bool(HUD), edge=EDGE, dm=DM, of=OF, **({'hudprev': True} if HUDPREV else {}))
+        rec = fgcap.record(G, hud=bool(HUD), edge=EDGE, dm=DM, of=OF, sil=SIL, **({'hudprev': True} if HUDPREV else {}))
         # constants: cbOF per level and cbOF_SPD (the optical flow above reads slots 0..7), cbFI, the two
         # cbInpaintingPyramid, the counters. Every block packed by fichain; with fichain's defaults its cbOF are this
         # file's CB_OF, which the console has run.
@@ -502,6 +509,7 @@ else:
                 if SELFARM: f.write('/* the injector arms the copy by itself (fsr_copy_tick in upinject.h) */\n#define FSR_CP_SELFARM 1\n')
                 if INSET: f.write('/* FSR_INSET=%d: FSR\'s colour and interpolation rects inset by %d texels */\n#define FSR_SEQ_INSET %d\n' % (INSET, INSET, INSET))
                 if DM: f.write('/* FSR_DM=1: fi_disocclusion_mask tests the half vector (ffx-dm.patch) */\n#define FSR_SEQ_DM 1\n')
+                if SIL: f.write('/* FSR_SIL=1: fi_disocclusion_mask takes a depth estimate from the field entry where none (ffx-sil.patch) */\n#define FSR_SEQ_SIL 1\n')
                 if EDGE: f.write('/* FSR_EDGE=1: fi_interpolate leaves the frames\' outermost %d rows and columns out */\n#define FSR_SEQ_EDGE %d\n' % (2, 2))
                 if BORDER: f.write('/* FSR_BORDER=repair: the game frames\' outermost 2 rows and columns replaced by the third */\n#define FSR_SEQ_BORDER 1\n')
                 if OF == 'lite': f.write('/* FSR_OF=lite: the optical flow without level 0\'s search and filter */\n#define FSR_SEQ_OF_LITE 1\n')
@@ -659,6 +667,7 @@ else:
         if CLEAR: INFO['copy']['clear_pass'] = len(passes) - 1
         if COPYINFO: INFO['copy'].update(clear=CLEAR, auto=SELFARM)
         INFO['edge'] = 2 if EDGE else 0
+        if SIL: INFO['sil'] = 1                          # FSR_SIL: fi_disocclusion_mask_atlas_dm_sil (absent without it)
         INFO['dm'] = 1 if DM else 0                       # FSR_DM: fi_disocclusion_mask_atlas_dm (check-fg.py runs the _dm kernel)
         INFO['inset'] = G['rect_inset']                   # FSR_INSET (also in game and constants)
         if BORDER: INFO['border'] = dict(mode=BORDER, passes=BORDER_PASSES, rows=2)   # FSR_BORDER=repair (absent without it)

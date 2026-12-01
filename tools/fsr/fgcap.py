@@ -79,6 +79,7 @@ ATLAS_KERNELS = ('fi_compute_game_vector_field_inpainting_pyramid', 'fi_compute_
                  'fi_interpolate', 'fi_inpainting')       # the console runs <name>_atlas (tools/fsr/ffx-atlas.patch)
 HUD_KERNELS = ('fi_interpolate', 'fi_compute_inpainting_pyramid')   # <name>_hud on the PC, <name>_atlas_hud on the console (ffx-hud.patch)
 DM_KERNELS = ('fi_disocclusion_mask',)               # <name>_dm on the PC, <name>_atlas_dm on the console (ffx-dm.patch)
+                                                     # and <name>_dm_sil, <name>_atlas_dm_sil with ffx-sil.patch on top
 HUDPREV_KERNELS = ('fi_interpolate',)                 # <name>_hudprev on the PC, <name>_atlas_hudprev on the console (ffx-hudprev.patch)
 EDGE_KERNELS = ('fi_interpolate',)                    # <name>[_hud]_edge on the PC, <name>_atlas[_hud]_edge on the console (ffx-edge.patch)
 
@@ -87,6 +88,7 @@ def console_kernel(name):
     """The kernel the console runs for fichain's: the *_atlas variant where the pyramid is bound, *_atlas_hud for a
     HUD variant (fichain's <name>_hud), and *_edge behind either for the edge variant (fichain's <name>[_hud]_edge,
     tools/fsr/ffx-edge.patch), and *_dm behind the atlas for the half-vector mask (fichain's <name>_dm, ffx-dm.patch)."""
+    if name.endswith('_dm_sil') and name[:-len('_dm_sil')] in DM_KERNELS: return console_kernel(name[:-len('_sil')]) + '_sil'
     if name.endswith('_hudprev') and name[:-len('_hudprev')] in HUDPREV_KERNELS: return console_kernel(name[:-len('_hudprev')]) + '_hudprev'
     if name.endswith('_dm') and name[:-len('_dm')] in DM_KERNELS: return console_kernel(name[:-len('_dm')]) + '_dm'
     if name.endswith('_edge'):
@@ -156,14 +158,14 @@ def plan(W, H, RW, RH, stages, window, of='full'):
     return out
 
 
-def record(game, log=None, hdr=False, hud=False, edge=False, dm=False, of='full', hudprev=False):
+def record(game, log=None, hdr=False, hud=False, edge=False, dm=False, of='full', hudprev=False, sil=False):
     """fichain's interpolation for this game (fichain.GAME with these values), recorded and not run: a Chain whose
     .passes are dict(name, label, groups, binds, src) for a dispatch and dict(name='clear', resource, value) for a
     clear, in the host's order (also in .recorded), and whose .res, .cb_fi, .cb_pyr_rows are fichain's. hdr: the frames and the
     output are the display's 10-bit words (fichain.Chain). hud: with the HUD layer (fichain's hud=; the passes are then
     fi_interpolate_hud and fi_compute_inpainting_pyramid_hud, with 'r_hud_layer' bound to 'hud_layer'). edge: fi_interpolate as its
     edge variant (fichain's edge=, tools/fsr/ffx-edge.patch). dm: fi_disocclusion_mask as its half-vector variant (fichain's
-    dm=, tools/fsr/ffx-dm.patch). of: fichain's of= (FSR_OF): with 'off' there is no fi_optical_flow_vector_field and no
+    dm=, tools/fsr/ffx-dm.patch); sil: and its depth estimate from the field entry (fichain's sil=, ffx-sil.patch). of: fichain's of= (FSR_OF): with 'off' there is no fi_optical_flow_vector_field and no
     optical flow image. hudprev: fi_interpolate as fi_interpolate_hudprev with 'r_hud_previous' bound to 'hud_prev' (fichain's
     hud_prev=, tools/fsr/ffx-hudprev.patch; needs hud). The optical flow is not recorded (the console's is tools/fsr/sequence.py's, proven by tools/fsr/check-of.py). fichain.Chain.dispatch(c, ...) runs one
     of the passes afterwards."""
@@ -182,7 +184,7 @@ def record(game, log=None, hdr=False, hud=False, edge=False, dm=False, of='full'
     frame = (lambda: np.zeros((dh, dw), np.uint32)) if hdr else (lambda: np.zeros((dh, dw, 4), np.uint8))   # hdr: 10-bit words
     c = Recorder(frame(), frame(), np.zeros((rh, rw, 2), np.float16),
                  np.zeros((rh, rw), np.float32), game=game, given={'optical_flow': np.zeros((cd(dh, 8), cd(dw, 8), 2), np.int16)},
-                 log=log or (lambda *a: None), snapshots=False, hud=np.zeros((dh, dw, 4), np.uint8) if hud else None, edge=edge, dm=dm, of=of,
+                 log=log or (lambda *a: None), snapshots=False, hud=np.zeros((dh, dw, 4), np.uint8) if hud else None, edge=edge, dm=dm, of=of, sil=sil,
                  **({'hud_prev': np.zeros((dh // 2, dw // 2), np.uint8)} if hudprev else {}))
     c.run()                                               # the optical flow is given: only its image is made
     c.recorded = list(c.passes)                           # .passes grows when a pass is run afterwards

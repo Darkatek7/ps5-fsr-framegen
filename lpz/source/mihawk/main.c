@@ -760,6 +760,9 @@ int main(void) {
 #ifdef FSR_SEQ_DM                                      /* named only when set, as FSR_INSET */
           ", FSR_DM=1"
 #endif
+#ifdef FSR_SEQ_SIL                                     /* named only when set, as FSR_INSET */
+          ", FSR_SIL=1"
+#endif
 #ifdef FSR_SEQ_BORDER                                  /* named only when set, as FSR_INSET */
           ", FSR_BORDER=repair"
 #endif

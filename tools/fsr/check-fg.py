@@ -404,6 +404,7 @@ def mask_variant(rec, cap, counters, m, mine, log, verdict):
     (said, not a failure: a capture without fast motion cannot tell). Without the other kernel in the build: skipped."""
     e = [p for p in rec.recorded if p['label'] == fgcap.STAGE['disocc']['label']][0]
     other = e['name'][:-len('_dm')] if e['name'].endswith('_dm') else e['name'] + '_dm'
+    if e['name'].endswith('_dm_sil'): other = e['name'][:-len('_sil')]      # FSR_SIL=1: against the plain half-vector kernel
     if not os.path.exists(os.path.join(ref.FSR_DIR, other + '.json')):
         log('   kernel variant: %s is not in %s, not compared' % (other, ref.FSR_DIR)); return verdict
     theirs = run_stage(rec, 'disocc', cap, counters, 0, other)[0]['disocclusion_mask']
@@ -555,7 +556,9 @@ def check(folder, manifest, log=print, hdr=False):
     game = {k: tuple(v) if isinstance(v, list) else v for k, v in M['game'].items()}
     dm = bool(M.get('dm', 0))                              # FSR_DM=1: the mask stage runs fi_disocclusion_mask_dm (ffx-dm.patch)
     of = M.get('of', 'full')                               # FSR_OF: lite (no level-0 search and filter) or off (no flow)
-    rec = fgcap.record(game, hdr=hdr, dm=dm, of=of)
+    sil = bool(M.get('sil', 0))                            # FSR_SIL=1: fi_disocclusion_mask_dm_sil (ffx-sil.patch)
+    rec = fgcap.record(game, hdr=hdr, dm=dm, of=of, sil=sil)
+    if sil: log('FSR_SIL=1: the disocclusion mask is judged with fi_disocclusion_mask_dm_sil (the depth estimate from the field entry)')
     if dm: log('FSR_DM=1: the disocclusion mask is judged with its half-vector kernel (fi_disocclusion_mask_dm)')
     if M.get('border'): log('FSR_BORDER=%s: the frames as captured are the repaired ones, what every stage read (the repair runs '
                             'first in the list; tools/fsr/check-border.py)' % M['border']['mode'])

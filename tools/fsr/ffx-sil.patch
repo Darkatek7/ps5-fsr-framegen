@@ -1,0 +1,57 @@
+Changes to AMD FidelityFX SDK v2.4.0's FSR shader sources (MIT, see the SDK's docs/license.md), on top of
+ffx-glslang.patch (and ffx-dm.patch, whose hunk in the same file it does not touch). tools/fsr/build.py applies this to
+the SDK only when the group "fisil" or "fiasil" is asked for (FSR_SIL=1).
+
+fi_disocclusion_mask's depth estimate where the current frame has none. The mask compares each frame's depth taps with
+reconstructed_depth_interpolated_frame, the current frame's depth scattered half-way along its vectors. Behind a near
+object that the background moves under (a third-person character while the camera follows it), no current-frame
+pixel lands in the band of half the motion beside the object, so the estimate keeps its clear value, which reads as
+infinitely far. Inside the band the previous frame's taps are holes too (its depth is reconstructed from the current
+frame as well) and the previous frame is accepted; at the band's outer end its bilinear taps reach a real background
+texel, which is "nearer than infinity": both frames are rejected there. fi_interpolate then blends 50/50, the current
+frame's sample lying on the object's edge, and inpainting smears it: a thin contour line copying the object's outline,
+half the motion away from it (the doubled outline seen while strafing and walking). The field entry at such a texel
+is the background's own (a secondary vector), and its high priority encodes the writer's view depth
+(getPriorityFactorFromViewSpaceDepth): use the nearer end of that priority bucket as the estimate. The background's
+taps are then not nearer than it, the object's taps still are.
+Everything is behind FFX_FRAMEINTERPOLATION_SILHOUETTE; without it the shaders preprocess to the same text. Only
+fi_disocclusion_mask changes.
+
+diff --git a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_disocclusion_mask.h b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_disocclusion_mask.h
+--- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_disocclusion_mask.h
++++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_disocclusion_mask.h
+@@ -125,6 +125,34 @@
+     VectorFieldEntry gameMv;
+     LoadInpaintedGameFieldMv(fDepthUv, gameMv);
+ 
++#if defined(FFX_FRAMEINTERPOLATION_SILHOUETTE)
++    // No current-frame pixel reached this texel (the depth estimate is still the clear value, "infinitely far"): it
++    // is covered in the current frame, e.g. the band behind a near object that the background moves under. Compared
++    // with "infinitely far", every real depth of the previous frame counts as an occluder, so where the previous
++    // sample's taps reach past the band's end onto the background both frames are rejected: a one-texel sliver of
++    // 50/50 blend (with the occluder's edge from the current frame) and inpainting, a contour line half the motion
++    // away from the object. The field entry here was written by a real surface (a secondary vector: the background
++    // whose motion carries it under the object), and its high priority encodes that surface's view depth
++    // (getPriorityFactorFromViewSpaceDepth, P = HIGH_MAX / (1 + z^0.33), stored rounded down): take the nearer end
++    // of that bucket as the depth estimate, so the background's own taps never count as nearer than it.
++#if FFX_FRAMEINTERPOLATION_OPTION_INVERTED_DEPTH
++    const FfxBoolean bNoDepthEstimate = fDilatedDepth <= 0.0f;
++#else
++    const FfxBoolean bNoDepthEstimate = fDilatedDepth >= 1.0f;
++#endif
++    if (bNoDepthEstimate && gameMv.bValid && !gameMv.bInPainted)
++    {
++        const FfxFloat32 fPriority = gameMv.uHighPriorityFactor * FfxFloat32(PRIORITY_HIGH_MAX) + 1.0f;
++        const FfxFloat32 fRoot     = ffxMax(FfxFloat32(PRIORITY_HIGH_MAX) / fPriority - 1.0f, 0.0f);
++        const FfxFloat32 fViewZ    = ffxPow(fRoot, 1.0f / 0.33f);
++        if (fViewZ > 0.0f)
++        {
++            const FfxFloat32x4 fDeviceToView = DeviceToViewSpaceTransformFactors();
++            fDilatedDepth = fDeviceToView[1] / fViewZ + fDeviceToView[0];
++        }
++    }
++#endif
++
+     const FfxFloat32 fDepthClipInterpolatedToPrevious   = 1.0f - ComputeDepthClip(0, fDepthUv + gameMv.fMotionVector, fDilatedDepth);
+     const FfxFloat32 fDepthClipInterpolatedToCurrent    = 1.0f - ComputeDepthClip(1, fDepthUv - gameMv.fMotionVector, fDilatedDepth);
+     FfxFloat32x2 fDisocclusionMask = FfxFloat32x2(fDepthClipInterpolatedToPrevious, fDepthClipInterpolatedToCurrent);
