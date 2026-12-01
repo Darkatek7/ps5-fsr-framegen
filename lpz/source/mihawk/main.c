@@ -768,6 +768,9 @@ int main(void) {
 #elif defined(FSR_SEQ_OF_OFF)
           ", FSR_OF=off"
 #endif
+#ifdef FSR_SEQ_HUDPREV                                 /* named only when set, as FSR_DM */
+          ", FSR_HUDPREV=1"
+#endif
           ,
 #ifdef FSR_PROF
           ", FSR_PROF=1");

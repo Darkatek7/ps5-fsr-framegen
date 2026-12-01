@@ -1,0 +1,74 @@
+Changes to AMD FidelityFX SDK v2.4.0's FSR shader sources (MIT, see the SDK's docs/license.md), on top of
+ffx-glslang.patch, ffx-atlas.patch and ffx-hud.patch. tools/fsr/build.py applies this to the SDK only when the group
+"fihp" or "fihmp" is asked for. It applies with and without ffx-edge.patch, before or after it.
+
+The previous frame's HUD, for FSR_HUD=layer's game (PPSA38500), whose HUD moves between frames: the minimap's blips and
+edge icons slide along its border while the camera turns, the minimap turns, elements fade in and out. ffx-hud.patch
+tests every tap of both frames against the current frame's layer; where the previous frame had a HUD texel that the
+current layer does not cover, that texel was taken for scene and reprojected with the scene's motion (a piece of an
+icon beside the minimap in the generated frame). Everything is behind FFX_FRAMEINTERPOLATION_HUD_PREVIOUS (with
+FFX_FRAMEINTERPOLATION_HUD_LAYER), which gives fi_interpolate one more texture, r_hud_previous: the previous frame's HUD
+coverage at half the display's size, kept by tools/fsr/hud_keep.comp after the frame before. Without it the shaders
+preprocess to the same text as with ffx-hud.patch alone.
+- SampleTextureBilinear: a tap of the PREVIOUS frame is also left out (fHudWeightSum, as ffx-hud.patch does) where that
+  frame's kept coverage says HUD. Taps of the current frame are tested against the current layer only, as before: the
+  current frame is scene where only the previous one had HUD. The previous frame's taps stay tested against the current
+  layer too, so with an empty kept image (first frame, or the keep pass not running) this is ffx-hud.patch exactly.
+- Unchanged: an output pixel on the current layer is the current frame's pixel; one where only the previous frame had
+  HUD is interpolated (from the current frame alone where the previous frame's taps are all gone), because the current
+  frame's pixel there is scene of the wrong moment. The colour pyramid is ffx-hud.patch's.
+
+--- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h
++++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h
+@@ -342,6 +342,22 @@
+     }
+ #endif // #if defined(FFX_FRAMEINTERPOLATION_BIND_SRV_HUD_LAYER)
+ 
++#if defined(FFX_FRAMEINTERPOLATION_BIND_SRV_HUD_PREVIOUS)
++#if !defined(FFX_FRAMEINTERPOLATION_BIND_SRV_HUD_LAYER)
++#error the HUD coverage of the previous frame is used together with the HUD layer
++#endif
++    // The previous frame's HUD coverage, kept by a pass that runs after the interpolation of the frame before
++    // (tools/fsr/hud_keep.comp): an R8 image of half the display's size, texel q above one half when the HUD layer of
++    // that frame passed the test above at any of the display pixels 2q + (0..1, 0..1).
++    Texture2D<FfxFloat32> r_hud_previous FFX_DECLARE_SRV(FFX_FRAMEINTERPOLATION_BIND_SRV_HUD_PREVIOUS);
++
++    FfxBoolean IsPreviousHudPixel(FFX_PARAMETER_IN FfxInt32x2 iPxPos)
++    {
++        const FfxInt32x2 iPos = clamp(iPxPos, FfxInt32x2(0, 0), FfxInt32x2(DisplaySize()) - FfxInt32x2(1, 1)) >> 1;
++        return r_hud_previous[iPos] > 0.5f;
++    }
++#endif // #if defined(FFX_FRAMEINTERPOLATION_BIND_SRV_HUD_PREVIOUS)
++
+ #ifdef FFX_FRAMEINTERPOLATION_BIND_SRV_DILATED_MOTION_VECTORS
+     Texture2D<FfxFloat32x2> r_dilated_motion_vectors FFX_DECLARE_SRV(FFX_FRAMEINTERPOLATION_BIND_SRV_DILATED_MOTION_VECTORS);
+ 
+--- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h
++++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h
+@@ -67,6 +67,14 @@
+         }
+         else
+ #endif
++#if defined(FFX_FRAMEINTERPOLATION_BIND_SRV_HUD_PREVIOUS)
++        // a tap of the previous frame on that frame's own HUD, where the current frame's layer has none: left out too
++        if (!isCurrent && IsInRect(iSamplePos, ColorRectBase(), ColorRectSize()) && IsPreviousHudPixel(iSamplePos))
++        {
++            result.fHudWeightSum += bilinearInfo.fWeights[iSampleIndex];
++        }
++        else
++#endif
+         if (IsInRect(iSamplePos, ColorRectBase(), ColorRectSize()))
+         {
+             FfxFloat32 fWeight = bilinearInfo.fWeights[iSampleIndex];
+--- a/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_pass.hlsl
++++ b/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_pass.hlsl
+@@ -32,6 +32,9 @@
+ #if defined(FFX_FRAMEINTERPOLATION_HUD_LAYER)
+ #define FFX_FRAMEINTERPOLATION_BIND_SRV_HUD_LAYER                               9
+ #endif
++#if defined(FFX_FRAMEINTERPOLATION_HUD_LAYER) && defined(FFX_FRAMEINTERPOLATION_HUD_PREVIOUS)
++#define FFX_FRAMEINTERPOLATION_BIND_SRV_HUD_PREVIOUS                            10
++#endif
+ 
+ #define FFX_FRAMEINTERPOLATION_BIND_UAV_OUTPUT                                  0
+ #define FFX_FRAMEINTERPOLATION_BIND_UAV_INPAINTING_MASK                         1

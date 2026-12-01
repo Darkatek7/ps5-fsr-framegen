@@ -4,7 +4,7 @@
 them LPZ's sequence builder would accept.
 
   tools/fsr/docker-build.sh            every pass
-  tools/fsr/docker-build.sh fi of      only these groups (fi, of, up; fia, fih, fihm, fie, fiae, fihme, fihe, fidm, fiadm, hc only when named)
+  tools/fsr/docker-build.sh fi of      only these groups (fi, of, up; fia, fih, fihm, fie, fiae, fihme, fihe, fidm, fiadm, fihp, fihmp, hc only when named)
   FSR_SDK_DIR, FSR_OUT_DIR    other directories than out/ffx-sdk, out/fsr (relative: to the repo); docker-build.sh
                               does not pass them on, so give them to its docker run with -e
 
@@ -25,7 +25,9 @@ for the console, as the original). tools/fsr/check-hud.py compares the two. "fie
 fi_interpolate with the frame's edge left out (ffx-edge.patch on top of the HUD patch): <pass>_edge and <pass>_hud_edge
 for the PC, <pass>_atlas_edge and <pass>_atlas_hud_edge for the console (FSR_EDGE=1). Each patch is inert without its
 define, so asking for these changes no other pass. "fidm" and "fiadm" are fi_disocclusion_mask with its off-screen test
-on the half vector (ffx-dm.patch): <pass>_dm for the PC, <pass>_atlas_dm for the console (FSR_DM=1). "hc" is this directory's own GLSL kernels (*.comp), each <name>.* in
+on the half vector (ffx-dm.patch): <pass>_dm for the PC, <pass>_atlas_dm for the console (FSR_DM=1). "fihp" and "fihmp"
+are fi_interpolate with the previous frame's HUD coverage as well (ffx-hudprev.patch on top of the HUD patch):
+<pass>_atlas_hudprev for the console (FSR_HUDPREV=1), <pass>_hudprev for the PC. "hc" is this directory's own GLSL kernels (*.comp), each <name>.* in
 the output, with its push constants.
 
 Output: out/fsr/<pass>.{spv,json,txt,bin,cache} and a table. The exit status is 0 only if every pass is accepted.
@@ -76,6 +78,12 @@ HUD = ['-DFFX_FRAMEINTERPOLATION_HUD_LAYER=1']
 GROUPS['fih'] = dict(GROUPS['fia'], suffix='_atlas_hud', patch=('ffx-atlas.patch', 'ffx-hud.patch'),
                      defs=GROUPS['fia']['defs'] + HUD, only=['pass', 'compute_inpainting_pyramid_pass'])
 GROUPS['fihm'] = dict(GROUPS['fih'], suffix='_hud', defs=GROUPS['fi']['defs'] + HUD)
+# fi_interpolate with the previous frame's HUD coverage too (ffx-hudprev.patch on top of the HUD patch): for the console on
+# the atlas (fihp, <pass>_atlas_hudprev) and for lavapipe on the mip chain (fihmp, <pass>_hudprev); FSR_HUDPREV=1
+HUDPREV = HUD + ['-DFFX_FRAMEINTERPOLATION_HUD_PREVIOUS=1']
+HUDPREV_PATCH = ('ffx-atlas.patch', 'ffx-hud.patch', 'ffx-hudprev.patch')
+GROUPS['fihp'] = dict(GROUPS['fih'], suffix='_atlas_hudprev', patch=HUDPREV_PATCH, defs=GROUPS['fia']['defs'] + HUDPREV, only=['pass'])
+GROUPS['fihmp'] = dict(GROUPS['fih'], suffix='_hudprev', patch=HUDPREV_PATCH, defs=GROUPS['fi']['defs'] + HUDPREV, only=['pass'])
 # the interpolation with the frame's edge left out (ffx-edge.patch, on top of the others): <pass>_edge (PC, mip chain),
 # _atlas_edge (console), _hud_edge (PC, HUD layer), _atlas_hud_edge (console, HUD layer); FSR_EDGE=1 of sequence.py
 EDGE = ['-DFFX_FRAMEINTERPOLATION_EDGE_TEXELS=2']

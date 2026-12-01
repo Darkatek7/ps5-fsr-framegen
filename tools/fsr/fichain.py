@@ -15,6 +15,9 @@ game= overrides); the defaults are what is known of PPSA38500 (tools/fsr/check-m
 
 hud= the game's HUD layer, (H, W, 4) uint8 at display size (RGBA8 in HDR too): fi_interpolate and the colour pyramid
 then run as their *_hud variants (tools/fsr/ffx-hud.patch, built by build.py's group fihm), which leave the HUD alone.
+hud_prev= (with hud=) the previous frame's HUD coverage, (H/2, W/2) uint8, HUD where above 127 (tools/fsr/hud_keep.comp's
+image; keep_hud() below computes it from a layer): fi_interpolate then runs as fi_interpolate_hudprev (ffx-hudprev.patch,
+build.py's group fihmp), which also leaves out the previous frame's taps on that frame's own HUD.
 edge=True: fi_interpolate runs as its *_edge variant (tools/fsr/ffx-edge.patch, build.py's groups fie and fihme), which
 leaves the frames' outermost two rows and columns out of its samples.
 dm=True: fi_disocclusion_mask runs as its *_dm variant (tools/fsr/ffx-dm.patch, build.py's group fidm), whose off-screen
@@ -70,7 +73,7 @@ RESOURCES = '''prev_color cur_color game_vectors game_depth distortion_field scd
 flow_1_<l> flow_2_<l> optical_flow dilated_depth dilated_motion_vectors reconstructed_depth_previous_frame
 reconstructed_depth_interpolated_frame game_motion_vector_field_x game_motion_vector_field_y
 optical_flow_motion_vector_field_x optical_flow_motion_vector_field_y disocclusion_mask inpainting_pyramid
-inpainting_mask output counters hud_layer'''.split()
+inpainting_mask output counters hud_layer hud_prev'''.split()
 
 
 def cd(a, b): return (a + b - 1) // b
@@ -213,7 +216,7 @@ def uniform_members(name, index=0):
 
 class Chain:
     def __init__(self, prev, cur, vectors, depth, game=None, given=None, log=print, snapshots=True, search='model', hud=None, edge=False, dm=False,
-                 border=False, of='full'):
+                 border=False, of='full', hud_prev=None):
         self.g = dict(GAME, **(game or {}))
         self.given, self.log, self.snapshots, self.search = dict(given or {}), log, snapshots, search
         for k, v in self.given.items():
@@ -242,6 +245,11 @@ class Chain:
         if self.hud:
             assert hud.shape == (dh, dw, 4) and hud.dtype == np.uint8, (hud.shape, hud.dtype)
             I('hud_layer', 'rgba8', hud)
+        self.hud_prev = hud_prev is not None                             # fi_interpolate_hudprev (ffx-hudprev.patch)
+        if self.hud_prev:
+            assert self.hud and not edge, 'hud_prev needs hud and has no edge variant'
+            assert hud_prev.shape == (dh // 2, dw // 2) and hud_prev.dtype == np.uint8, (hud_prev.shape, hud_prev.dtype)
+            I('hud_prev', 'r8', hud_prev)
         # cbFI and the two cbInpaintingPyramid blocks
         self.cb_fi_rows = fi_constants(self.g)
         fi_cb = uniform_members('fi_interpolate')
@@ -463,14 +471,15 @@ class Chain:
                        'rw_disocclusion_mask': 'disocclusion_mask', 'cb0': cb},
                       'fi_disocclusion_mask', src=FI_CPP + ':1257' + (' (half-vector variant)' if self.dm else ''))
         hud, hb = ('_hud', {'r_hud_layer': 'hud_layer'}) if self.hud else ('', {})
-        self.dispatch('fi_interpolate' + hud + ('_edge' if self.edge else ''), (dgx, dgy),
+        hp, hpb = ('prev', {'r_hud_previous': 'hud_prev'}) if self.hud_prev else ('', {})
+        self.dispatch('fi_interpolate' + hud + hp + ('_edge' if self.edge else ''), (dgx, dgy),
                       dict({'r_game_motion_vector_field_x': 'game_motion_vector_field_x', 'r_game_motion_vector_field_y': 'game_motion_vector_field_y',
                             'r_optical_flow_motion_vector_field_x': 'optical_flow_motion_vector_field_x',
                             'r_optical_flow_motion_vector_field_y': 'optical_flow_motion_vector_field_y',
                             'r_previous_interpolation_source': 'prev_color', 'r_current_interpolation_source': 'cur_color',
                             'r_disocclusion_mask': 'disocclusion_mask', 'r_inpainting_pyramid': 'inpainting_pyramid',
-                            'rw_output': 'output', 'rw_inpainting_mask': 'inpainting_mask', 'cb0': cb, 'r_counters': 'counters'}, **hb),
-                      'fi_interpolate', src=FI_CPP + ':1260' + (' (HUD variant)' if hud else '') + (' (edge variant)' if self.edge else ''))
+                            'rw_output': 'output', 'rw_inpainting_mask': 'inpainting_mask', 'cb0': cb, 'r_counters': 'counters'}, **hb, **hpb),
+                      'fi_interpolate', src=FI_CPP + ':1260' + (' (HUD variant)' if hud else '') + (' (previous HUD)' if hp else '') + (' (edge variant)' if self.edge else ''))
         self.pyramid('fi_compute_inpainting_pyramid' + hud, 'color', dict({'r_output': 'output', 'r_inpainting_mask': 'inpainting_mask'}, **hb),
                      FI_CPP + ':1263-1284' + (' (HUD variant)' if hud else ''), 'fi_compute_inpainting_pyramid')
         self.dispatch('fi_inpainting', (dgx, dgy),
@@ -498,6 +507,17 @@ class Chain:
         self.log('frame interpolation:')
         self.interpolation()
         return self
+
+
+def keep_hud(layer, before=None, threshold=0.02):
+    """tools/fsr/hud_keep.comp in numpy: the HUD coverage of a layer ((H, W, 4) uint8) at half size, texel q HUD when any
+    of the layer's texels 2q + (0..1, 0..1) has a channel above the threshold (as the kernel tests it: in float, of the
+    unorm value), stored as round(255 * (2 * now + before) / 3) with before the old image's texel above 127."""
+    h, w = layer.shape[0] // 2, layer.shape[1] // 2
+    hud = (layer.astype(F32) / F32(255)).max(-1) > F32(threshold)
+    now = hud[:2 * h, :2 * w].reshape(h, 2, w, 2).any((1, 3))
+    old = np.zeros((h, w), bool) if before is None else before > 127
+    return np.round((2 * now.astype(F32) + old) / F32(3) * F32(255)).astype(np.uint8)
 
 
 # helpers for looking at the results

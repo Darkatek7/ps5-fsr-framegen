@@ -23,6 +23,11 @@
 #                 FSR_CAP=screen (with FSR_HUD=layer): the whole screen at every second pixel instead of that window: the
 #                 previous, current and generated frame and the HUD layer, 1920x1080 each, and the game's vectors as FSR
 #                 read them (no depth: no room); tools/fsr/check-screen.py judges it.
+#                 FSR_HUDPREV=1 (with FSR_HUD=layer) keeps each frame's HUD coverage for the next (tools/fsr/hud_keep.comp, an
+#                 R8 image of half the display's size, after the list's FSR passes and capture section) and runs
+#                 fi_interpolate as its variant that also leaves out the previous frame's taps on that frame's own HUD
+#                 (tools/fsr/ffx-hudprev.patch): a HUD element that moved, faded out or vanished is not reprojected as
+#                 scene (stream-measure.md, "The HUD of the previous frame"). One kernel swapped, one image, one pass.
 #                 FSR_EDGE=1 runs fi_interpolate as its edge variant (tools/fsr/ffx-edge.patch): the frames' outermost two
 #                 rows and columns, darker in this game's frames, are left out of its samples (stream-measure.md, step 6).
 #                 FSR_INSET=2 insets FSR's letterbox rects (colorRect, interpolationRect) by two texels on every side, with
@@ -71,6 +76,9 @@ assert os.environ.get('FSR_AUTO', '') in ('', '0', '1'), 'FSR_AUTO: 0, 1 or noth
 HUD = os.environ.get('FSR_HUD', '')                        # FSR_HUD=layer: leave the HUD alone, by the game's HUD layer
 assert HUD in ('', 'layer'), 'FSR_HUD: layer or nothing'
 assert not HUD or SEQ == 'fg', 'FSR_HUD=layer needs FSR_SEQ=fg'
+HUDPREV = os.environ.get('FSR_HUDPREV', '') not in ('', '0')    # FSR_HUDPREV=1: the previous frame's HUD kept (ffx-hudprev.patch)
+assert os.environ.get('FSR_HUDPREV', '') in ('', '0', '1'), 'FSR_HUDPREV: 1, 0 or nothing'
+assert not HUDPREV or (SEQ == 'fg' and HUD), 'FSR_HUDPREV=1 needs FSR_SEQ=fg FSR_HUD=layer'
 EDGE = os.environ.get('FSR_EDGE', '') not in ('', '0')    # FSR_EDGE=1: fi_interpolate leaves the frames' edge out (ffx-edge.patch)
 assert not EDGE or SEQ == 'fg', 'FSR_EDGE=1 needs FSR_SEQ=fg'
 INSET = int(os.environ.get('FSR_INSET') or 0)             # FSR_INSET=2: FSR's colour and interpolation rects inset by 2 texels
@@ -80,6 +88,7 @@ DM = os.environ.get('FSR_DM', '') not in ('', '0')        # FSR_DM=1: the disocc
 assert os.environ.get('FSR_DM', '') in ('', '0', '1'), 'FSR_DM: 1, 0 or nothing'
 assert not DM or SEQ == 'fg', 'FSR_DM=1 needs FSR_SEQ=fg'
 assert not (DM and EDGE), 'FSR_DM=1 and FSR_EDGE=1: not built together'
+assert not (HUDPREV and EDGE), 'FSR_HUDPREV=1 and FSR_EDGE=1: not built together (no such kernel)'
 PROF = os.environ.get('FSR_PROF', '') not in ('', '0')    # FSR_PROF=1: a GPU clock after every pass (the injector, -DFSR_PROF)
 BORDER = os.environ.get('FSR_BORDER', '')                  # FSR_BORDER=repair: the frames' outer two rows and columns replaced
 assert BORDER in ('', 'repair'), 'FSR_BORDER: repair or nothing'
@@ -359,7 +368,7 @@ else:
         FMT_RG16F = 29; BPP[FMT_RG16F] = 4                 # 16_16_FLOAT: the dilated motion vectors
         FMT = dict(rgba8=FMT_RGBA8, r8=FMT_R8, rg8=FMT_RG8, rg16f=FMT_RG16F, rgba16f=FMT_RGBA16F, r32f=FMT_R32F, r32ui=FMT_R32UI,
                    rg16i=FMT_RG16I, raw_mv=FMT_RGBA8, raw_depth=FMT_RGBA8)
-        rec = fgcap.record(G, hud=bool(HUD), edge=EDGE, dm=DM, of=OF)
+        rec = fgcap.record(G, hud=bool(HUD), edge=EDGE, dm=DM, of=OF, **({'hudprev': True} if HUDPREV else {}))
         # constants: cbOF per level and cbOF_SPD (the optical flow above reads slots 0..7), cbFI, the two
         # cbInpaintingPyramid, the counters. Every block packed by fichain; with fichain's defaults its cbOF are this
         # file's CB_OF, which the console has run.
@@ -407,6 +416,15 @@ else:
             # the zero image there with every channel select 0 (lp_image_desc with -DFSR_HUD_LAYER, which build-test.sh
             # passes for FSR_HUD=layer): "no HUD" everywhere.
             RES['hud_layer'] = -22
+        if HUDPREV:
+            # FSR_HUDPREV=1: the HUD coverage of the frame before, at half the display's size (texel q: the layer's 2 x 2
+            # block at 2q), kept by hud_keep after this list's FSR passes for the next list's fi_interpolate. Linear, so the
+            # injector's capture dumps it (after the list: then it holds this frame's coverage and, in its low third,
+            # the one fi_interpolate read; hud_keep.comp). A linear image's rows are 256-byte multiples: 2048 texels
+            # stored, 1920 described to nobody but the manifest. Zero at upload: no previous HUD in the first frame.
+            HW2, HH2 = W // 2, H // 2
+            RES['hud_prev'] = HUD_KEPT = named(IMG(2048, HH2, FMT_R8, lin=True), 'hud_previous', HW2, HH2, x=0, y=0, step=2,
+                                               space='display', kind='r8', resource=-22)
         RFMT = dict(r32f=FMT_R32F, rg16f=FMT_RG16F, r32ui=FMT_R32UI, rg8=FMT_RG8, r8=FMT_R8)
         for n, r in rec.res.items():
             if n in RES or n in ('dummy', 'counters', 'inpainting_pyramid') or n.startswith(('luma_', 'flow_')): continue
@@ -489,6 +507,7 @@ else:
                 if BORDER: f.write('/* FSR_BORDER=repair: the game frames\' outermost 2 rows and columns replaced by the third */\n#define FSR_SEQ_BORDER 1\n')
                 if OF == 'lite': f.write('/* FSR_OF=lite: the optical flow without level 0\'s search and filter */\n#define FSR_SEQ_OF_LITE 1\n')
                 if OF == 'off': f.write('/* FSR_OF=off: no optical flow and no fi_optical_flow_vector_field */\n#define FSR_SEQ_OF_OFF 1\n')
+                if HUDPREV: f.write('/* FSR_HUDPREV=1: the previous frame\'s HUD coverage kept (hud_keep.comp, ffx-hudprev.patch) */\n#define FSR_SEQ_HUDPREV 1\n')
             COPYINFO = dict(images=CP_IMG, control=CP_CTL, passes=CP_PASS, size=[RW, RH])
             if FEED: COPYINFO.update(feed=True, alias=CP_ALIAS, fed='game_vectors', flip='flip_vectors')
         # The capture: FSR_CAP's stages, every item they read or write (tools/fsr/fgcap.py plan), copied into linear
@@ -596,6 +615,15 @@ else:
         if COPYINFO: CAP += COPYINFO['images']               # bit containers too (LPZ's cap_img: they stay 8-bit in HDR)
         if FEED and not HUDCAP and not SCREENCAP: CAP.append(FLIPV)
         assert len(CAP) <= 8, CAP
+        if HUDPREV:
+            # FSR_HUDPREV=1: this frame's HUD coverage for the next list, after every reader of the kept image (fi_interpolate,
+            # and the capture section's copies) and before the copy image's clear, which stays the list's last pass.
+            hk = json.load(open(os.path.join(FSR_DIR, 'hud_keep.json')))
+            assert not hk['rejected'] and hk['push_bytes'] == 24, (hk['rejected'], hk['push_bytes'])   # six push dwords, as hud_window
+            EXTRA['fsr_hud_keep'] = (6, [b['vk'] for b in hk['bindings']])
+            HUDKEEP_PASS = len(passes)
+            passes.append(dict(k=K('fsr_hud_keep'), gx=cd(HW2, 8), gy=cd(HH2, 8), binds=[T(-22), S(HUD_KEPT)], mode=2,
+                               push=[0, 0, 2, 2, HW2, HH2]))
         if CLEAR:
             # FSR_MV=copy (step 6): the copy image is cleared after its last reader (fi_reconstruct_and_dilate, and in the
             # capture frame the capture section's read of the alias), in every list: a flip that finds no fresh copy then
@@ -631,6 +659,8 @@ else:
         if OF != 'full': INFO['of'] = OF                  # FSR_OF: only when not full, so the default manifest stays as it was
         if HUD: INFO['hud'] = dict(layer=-22, threshold=0.02, kernels=sorted({fgcap.console_kernel(e['name']) for e in rec.passes if '_hud' in e['name']}),
                                    window=[HX, HY, HW, HH] if HUDCAP else None)
+        if HUDPREV: INFO['hud']['previous'] = dict(image='hud_previous', block=2, size=[HW2, HH2], keep_pass=HUDKEEP_PASS,
+                                                   values='(2 * this frame + the frame before) / 3, read > 1/2')   # absent without it
         if SCREENCAP: INFO['hud']['screen'] = dict(step=STEP, size=[SW, SH])   # only then: other manifests stay as they were
         if SCREENCAP: INFO['capture'] = 'screen'
     assert images[-1]['sw'] == 0                          # last in memory: an image only bounded copies write
