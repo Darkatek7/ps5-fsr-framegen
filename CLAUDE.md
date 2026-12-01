@@ -1,0 +1,627 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Project
+
+Goal: **AMD FSR on a jailbroken PS5**: FSR frame generation and FSR upscaling, injected into a running game. The
+prior art injects its own frame generation (a neural interpolator, a hand-written motion-vector interpolator, or
+Lossless Scaling); this project wants the FidelityFX algorithms in that place.
+
+Starting point: `lpz/` is [LPZ-Framegen](https://github.com/Lilpez/LPZ-Framegen), imported with `git subtree`
+(upstream `927aa04`, full history). It is frame generation for one game, PPSA38500 01.002.001, on a base PS5, and
+it builds and is the working base. Nothing outside `lpz/` and `tools/` is project code.
+
+Status of FSR: its passes build to PS5 GPU code on the PC (`tools/fsr/`, see "FSR" below). **FSR 3's optical
+flow runs on the console**: luma, pyramid, search, filter and scaling on every game frame inside LPZ's sequence,
+with a flow field equal, block for block, to a model of FSR's shaders on the PC. **Its complete frame interpolation runs too, in SDR** (`FSR_SEQ=fg`): all ten passes on the game's motion vectors
+and depth, with the inpainting pyramid as one atlas image, writing the generated frame on every game frame at
+7.1 ms of GPU time. One capture: every stage agrees with the same kernels on the PC or, where the PC's texture filter is the coarser
+one, with a model of the pass ("What ran of the complete interpolation" below). **It runs in HDR as well**
+(`FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy`): there the game's vectors are gone at the flip, so a block appended to the
+game's command buffer copies them right after the upscaler call and FSR reads the copy ("Still open", HDR). The
+copy arms itself through a ladder of checks, the copy image is cleared after use (no stale vectors in menus), and
+the game's HUD layer is left alone (`FSR_HUD=layer`). **That build ("c7c") ran 25 minutes in HDR**, through a pause
+menu and a restart of the game, with no failed check. Not there: scene change detection, per-frame constants (near,
+field of view), FSR's HDR colour settings, a cheaper list for heavy scenes (7.0 to 8.1 ms; the game falls to about
+27 frames a second at the heaviest place found), a cure for the artefacts of very fast turns that runs on the
+console (the border fix `FSR_EDGE=1` kills the game there), and the upscaler.
+
+The owner writes German: answer in German. Code, comments, commit messages and docs are English. LPZ's own source
+comments are Portuguese; leave them as they are.
+
+## Rules
+
+- **The repo is public.** Never commit:
+  game binaries, dumps or disassembly, frame captures, firmware files (PUPs), anything from Sony's SDK,
+  `Lossless.dll` or anything derived from it, Remote Play pairing keys, host names, user names or absolute home
+  paths. Use `~` and environment variables for local paths.
+- **The repo is GPL-3.0-or-later in effect**, because `lpz/` is, and so are the other references (ps5vk,
+  ps5-mvfg, MihawkGen's `framegen/`, ps5-framegen's `src/`). FSR's shaders and C++ are MIT and compatible. Keep
+  every `Copyright` and `SPDX-License-Identifier` header of anything taken over and name the source in the commit.
+  The top-level `LICENSE` is the GPL's text (the copy of `lpz/LICENSE`); new source files carry
+  `SPDX-License-Identifier: GPL-3.0-or-later`.
+- **Keep `lpz/` mergeable.** Upstream is active. Update with
+  `git subtree pull --prefix=lpz https://github.com/Lilpez/LPZ-Framegen main`, and prefer new files over rewrites
+  of upstream ones.
+- **Never call `ps5_power_off` unless asked.** A full shutdown ends the jailbreak. `ps5_rest` keeps it.
+- The payloads patch a running game's memory. LPZ compares the original bytes before every write and refuses on a
+  mismatch; keep that property. Probes must be read-only (see `tools/recon/hdrscan.c`).
+
+## Build
+
+```sh
+tools/docker-build.sh          # -> out/lpz_framegen.elf (plus out/lpz_boot3.elf, out/lpz_mihawk.elf)
+EXTRA_CFLAGS=-DFOO tools/docker-build.sh     # extra defines for all three payloads
+LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
+```
+
+- It runs `tools/build-lpz.sh` in the `ps5fg-sdk` image (`tools/sdk/Dockerfile`: Ubuntu 24.04, clang-18,
+  ps5-payload-sdk v0.43), which it builds the first time. An image built from that file on 2026-12-01 holds the
+  same compiler and SDK files as the image the work was done with.
+- The build rewrites three tracked files in `lpz/source/mihawk/`: `blob.bin`, `blob_bin.h`, `blob_off.h`. They
+  show as modified after every build. Commit them only together with a change to `blob.c`.
+- `out/` is ignored. `lpz/install/payload/lpz_framegen.elf` is upstream's release build, not ours.
+- Shaders are not part of that build; their compiled `.bin` files are checked in. Rebuild them with
+  `lpz/source/mihawk/compile.sh` and `lpz/source/vg/compile.sh`, which need Mesa RADV and `glslangValidator`.
+  **The Mesa version decides the code**: Mesa 25.2.8 (Ubuntu 24.04) reproduces the checked-in kernels byte for
+  byte (12 rebuilt from their SPIR-V: MihawkGen's, Guard's, the menu's). Mesa 23.2.1 (`tools/radv22/Dockerfile`, Ubuntu 22.04) emits different code and a different cache
+  layout, and `mklsfg.py` reads register words at fixed offsets in that cache. Check with a known kernel first.
+- FSR passes: `tools/fsr/docker-build.sh [fi] [of] [up]` builds them into `out/fsr/` and prints which ones
+  LPZ's sequence builder would accept (`tools/fsr/build.py` has the steps). It fetches the SDK's FSR sources at
+  a fixed commit into `out/ffx-sdk/`, applies `tools/fsr/ffx-glslang.patch`, and first proves its RADV against
+  `lpz/source/mihawk/rcas.bin`. It writes nothing under `lpz/`.
+- FSR on the console: `tools/fsr/build-test.sh` builds `out/lpz_framegen_fsrtest.elf`, LPZ with one more mode
+  (`modo=fsrteste` with `preset=3` in the config) behind `-DLPZ_FSR`. Without that define the payloads are byte for
+  byte the normal build; keep it so. The sequence is `tools/fsr/sequence.py`, which `mklsfg.py` runs when
+  `LSFG_FSRT` names it: `FSR_SEQ=of` (default) is the optical flow, `FSR_SEQ=fi` the flow plus the interpolation
+  passes (the only one that changes the picture), `FSR_SEQ=luma` the flow's first pass alone; `mv` and `in` run no
+  FSR pass and capture the game's motion vectors and depth (`mv`: read several ways, with a window of both frames;
+  `in`: with both frames whole, the inputs for FSR's passes on the PC), and `FSR_PAD_MIB` adds unused memory to
+  `in` to try a larger pool cut. `FSR_SEQ=fg` is FSR's complete interpolation (optical flow, all ten
+  interpolation passes with the pyramid atlas, four clears; 222 MiB, a 256 MiB cut; SDR only, `lista_ib` off):
+  it runs on the console (below). Its pass list is generated from `fichain.py`'s
+  (`fgcap.py`), `FSR_CAP`/`FSR_WIN` choose the captured stages and window, and `check-fg.py <folder> <manifest>`
+  judges a capture stage by stage (`--selftest`: every injected fault fails its own stage). `FSR_HOOK=measure`
+  builds the experimental upscaler hook and injector diagnostics for recording the game's command buffer.
+  The first measuring build read constants from execute-only game code and crashed. The revised hook keeps
+  those constants in instructions and has passed a host execute-only test. `FSR_HOOK=marker` appends GPU markers
+  after the upscaler call, `FSR_HOOK=copy` (with `FSR_SEQ=fg`) copies the game's vectors there, and with
+  `FSR_MV=copy` on top FSR's passes read that copy (`stream-measure.md`, steps 2 to 4; host tests `test-mkhook.c`,
+  `test-cphook.c`; `/data/lpz/fsr_copy_auto` arms it, `fsr_copy_off` ends it; `check-copy.py` and `check-fg.py`
+  judge a capture, `--hdr` for one taken in HDR). On top of those: `FSR_HUD=layer` (the game's HUD layer is left
+  alone; `check-hud.py`), `FSR_AUTO=0` (arming by trigger file only; the default arms by itself),
+  `FSR_CLEAR=0` (no clear of the copy image and no fresh count), `FSR_PROF=1` (a GPU clock after every pass;
+  `/data/lpz/fsr_prof` writes `fsr_prof.txt`, `check-prof.py` labels it) and `FSR_EDGE=1` (`ffx-edge.patch`:
+  **crashes the game on the console**, see "Still open"). The build that runs is
+  `FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy FSR_HUD=layer`. Every test build ends with `listlint.py`, which rebuilds
+  the per-frame lists with the injector's own builder on the PC and checks packet framing, every address and every
+  pass's descriptors against its kernel (`--selftest`: 14 injected faults). The default uses the original
+  pass-through hook. Creating
+  `/data/lpz/capturar` runs the sequence's capture passes for one frame and makes the injector write its linear
+  images and the constant slots to `/data/lpz/fsr/`. `tools/fsr/check-of.py <folder>` (or `check-fi.py`,
+  `check-luma.py`) compares them, using `out/fsr/fsr_manifest.json` of the same build; they need numpy, so run them
+  in the `ps5fg-shaders` image. `check-mv.py <folder> <manifest> [--png file]` judges a `mv` or `in` capture: is it a
+  vector field, and with which sign and unit. `tools/fsr/ref.py` runs any pass's SPIR-V on lavapipe (the reference
+  for what the console computed; it rounds float-to-half to nearest, the console truncates). `--selftest` tests a model alone. Capture while the picture moves fast (`ps5_stick`
+  with the right stick at 1), or the check says "inconclusive". The files are game frames: keep them out of the
+  repo, and delete them on the console.
+- Probes: `tools/recon/build.sh file.c out.elf`, inside the SDK container. Their output goes to
+  `tools/recon/out/`, which is ignored.
+- Tests are the host programs `tools/fsr/test-*.c` (the hook routines, with a PM4 interpreter), the check scripts'
+  `--selftest` and the list lint. There is no linter.
+
+## How LPZ works
+
+Read `lpz/README.md` ("Building from source") first. What takes several files to see:
+
+- **No Vulkan on the console.** Compute shaders (GLSL) are compiled on the PC to SPIR-V, then by RADV without a
+  GPU to machine code for the PS5's GPU family (`RADV_FORCE_FAMILY=navi21`, wave32):
+  `source/shaders/radvc.py` builds the pipeline through `libvulkan` and prints RADV's disassembly, and
+  `disasm2bin.py` cuts the code words out of it. The payload carries these `.bin` files and runs them through GPU
+  command lists it writes itself (`source/lsfg/mklsfg.py` generates the sequence). So every new pass, an FSR one
+  included, has to go through `radvc.py` with its binding types, push-constant size and spec constants, and what
+  the shader may use is what RADV emits for a bare compute pipeline.
+- **Three payloads in one ELF.** `source/auto` is the resident launcher and embeds the other two. `source/boot3`
+  waits for the game to start, stops the process, shrinks the game's render heap to free direct memory and adds a
+  third display buffer to the game's own registration. `source/mihawk` is the injector: it finds the game's
+  process, writes a small code blob (`blob.c`, flat code at a fixed address) into it and hooks the flip with it.
+  `main.c` holds the menu, the settings and the command lists.
+- **Inputs it already reads from the game:** final frames, and through the game's own descriptors the motion
+  vectors (RG16F), depth (R32F) and a colour texture without the HUD (`source/mihawk/raw*.comp` dump them for the
+  PC). `source/vg` is "Guard" and the game-vector shaders (splat, fill, compose). These are the inputs FSR
+  needs, already located for this title.
+- **One FidelityFX pass already runs this way:** `source/mihawk/rcas.comp` is FSR 1's RCAS sharpening, ported to
+  GLSL and applied to the generated frame. It is the worked example for bringing an FSR pass over.
+- Settings are in `/data/lpz/config.txt`, logs in `/data/lpz/*.txt`.
+- HDR: the display buffers are then packed 10-bit (`2:10:10:10`). The third buffer is registered with the game's
+  own attribute and the injector describes its images as `2_10_10_10`; shaders are unchanged, because the
+  hardware converts by the descriptor's format. `hdr=0` in the config leaves the game untouched in HDR.
+- The injected routine and its state live in free memory inside the game. Other game patches use the same trick,
+  so the injector checks that the areas are zero or its own before writing and refuses otherwise.
+- Limits: no Pro. Upstream tested firmware 13.60; this repo's changes are tested on a PS5 Slim on 13.00.
+
+## The console
+
+A jailbroken PS5 on the local network, driven through the `ps5` MCP server (github.com/Darkatek7/ps5-mcp, local
+checkout `~/ps5-mcp`, which holds the console's address). Use its tools, not ad-hoc sockets.
+
+- A **PS5 Slim (a base PS5) on firmware 13.00**, with PPSA38500 installed. LPZ runs on it, in SDR and HDR.
+- Start with `ps5_selftest`; it changes nothing. When the console does not answer it is off or in rest mode:
+  `ps5_boot` wakes it, then wait 120 s before the next call.
+- Send a build with `ps5_send_payload(path, log_seconds=N)` (elfldr, port 9021). The loader reports nothing by
+  itself: the kernel log (`ps5_klog(seconds=0, since_s=60)`) and the files under `/data/lpz/` are the feedback.
+  LPZ is sent with the game closed and waits for it to start (`lpz/README.md`).
+- Files go over FTP: `ps5_download`, `ps5_upload`, `ps5_ls`. `ps5_processes` and `ps5_kill_payload` deal with a
+  payload that hangs. `ps5_screenshot` returns a 1920x1080 JPEG; inside the game it failed in HDR in the first
+  runs and has worked in every run since 2026-12-01.
+- There is no debugger. Prototype on the PC, then confirm on the console. `tools/recon/peek.c` dumps ranges of the
+  game's memory (read-only) when a look is needed.
+- After a fresh jailbreak the virtual controller may be unassigned ("Who's using this controller?"): until that is
+  answered, `ps5_stick` does not reach the game. The tools run one after another: a screenshot cannot be taken
+  while a stick is held, so the moving picture is judged from captures.
+- Closing the game leaves LPZ's residents (`payload.elf`, waiting in `nanslp`); kill those before sending another
+  build, never the one in state 2 without a wait channel (RemoteEye).
+- **The game's code pages are execute-only.** Code put into them (LPZ's routine, the upscaler hook) cannot read
+  its own bytes: no tables, no string constants, no `.rodata` next to the code. A hook that indexed two
+  three-byte tables crashed the game at its first call (`App Crash`, reason `0xa0020328`), several runs in a row;
+  `tools/fsr/uphook.ld` now refuses a routine with `.rodata`. A host test with an execute-only mapping shows it.
+- **LPZ's mode guard.** When the game dies within 15 s of a mode's start, `/data/lpz/modo_em_teste` stays and the
+  next start falls back to mode 0 and says so in the log ("protecao: ... voltando para o modo 0"). Delete the file
+  before a test run, or the build under test is not what runs.
+- `ps5_klog` returns only the last few hundred lines of a window: to have the lines before a crash, record
+  10-second slices back to back from the launch on.
+
+## FSR: what can be used
+
+Checked against FidelityFX SDK **v2.4.0** (2026-10-28), its file tree and `docs/license.md`:
+
+- **MIT, with source:** the FSR 2 and FSR 3.1 upscaler (`Kits/FidelityFX/upscalers/fsr3/`, HLSL passes in
+  `internal/shaders/`) and FSR 3 frame generation, which is frame interpolation plus optical flow
+  (`Kits/FidelityFX/framegeneration/fsr3/`). `docs/license.md` lists every MIT file; all others fall under a
+  binary-only licence.
+- **Not usable:** FSR 4 and the other ML parts ship only as signed Windows DLLs. "FSR" here means FSR 2 / 3.1.
+- The SDK's host code targets DX12 and Vulkan on Windows. With LPZ's way of running shaders only the HLSL passes
+  are of use; the pass order, resources and constants have to be rebuilt by hand from the SDK's C++.
+
+What the algorithms need from the game:
+
+- **Upscaler:** colour, depth and motion vectors at render resolution, the per-frame jitter offset, exposure (or
+  auto exposure), optionally a reactive mask. Without sub-pixel jitter in the game's rendering a temporal upscaler
+  gains little. Whether this game jitters, and where the offset is, is not known; ps5-mvfg found no jitter in the
+  vectors.
+- **Frame interpolation:** the two final frames, motion vectors and depth, and a HUD-less colour for UI handling.
+  There is no optical-flow-only path in FSR's shaders: `fi_interpolate` reprojects with the game's vector field and
+  mixes the flow-compensated colour in by `1 - gameSimilarity / flowSimilarity`, and only where the disocclusion
+  mask (made from depth) says nothing was uncovered. With the mask as `fi_setup` clears it, the flow is ignored
+  and the result is the blend of the two frames. ps5-framegen rewrote the shader for its flow-only use.
+
+What the build shows (2026-11-30, SDK v2.4.0 with `tools/fsr/ffx-glslang.patch`: 12 lines for glslang, 3 for the
+output's alpha):
+
+- **All 28 passes compile to gfx1030 code**: frame interpolation with the game-vector path (11), optical flow
+  (7) and the FSR 3.1 upscaler (10). Image atomics, LDS, quad swaps (the pyramids) and wave reductions (the
+  optical-flow search) all come through RADV; no pass needs scratch memory. 25 pass every check `mklsfg.py`
+  makes on a kernel and fit a pass's descriptor table. Of those, five have run (below). The other three:
+  - `of_generate_scd_histogram` needs the thread-group size register (`TG_SIZE`), which the injector never sets;
+  - the two `fi_compute_*inpainting_pyramid` passes have 19 bindings (13 mips), and a pass holds 16.
+- The passes are built with assumptions about the game taken from ps5-mvfg's notes, not measured on this console:
+  vectors and depth at render resolution, reversed depth, no jitter in the vectors (`GROUPS` in `build.py`).
+- glslang 16.2.0 crashes on `const` return types followed by a swizzle and cannot pick an `ffxMax` overload for
+  `(1, uint)`; that is the patch's first part. The second: the interpolation's output image has three channels in
+  FSR's HLSL, so the kernel stored an undefined fourth; the output is a display buffer here, whose alpha the game
+  keeps at 1, so the store writes 1.
+- **Wave size.** `RADV_PERFTEST=cswave32` did not make every kernel 32 lanes wide: the search pass, the only one
+  of the 28 with subgroup operations in RADV's dump (`uses_wide_subgroup_intrinsics`), came out for 64, and the
+  injector starts every kernel with 32. On the console it computed garbage. `build.py` now requires 32 lanes for
+  every pass
+  (`RADVC_SUBGROUP_SIZE` in `lpz/source/shaders/radvc.py`), which selects FSR's own 32-lane path, and rejects a
+  kernel compiled for 64. The other six optical-flow kernels are byte for byte the same with and without it.
+- glslang has no `msad4`. FSR's header drops its `msad4` path unless `FFX_PREFER_WAVE64` is defined before it,
+  which nothing here does, so the plain sums are compiled. Keep it that way.
+- Constants are uniform buffers, not push constants: 192 bytes (interpolation), 32 (optical flow), 148 plus 16 or
+  24 (upscaler). LPZ's sequence has static 48-byte slots, uploaded once; FSR's blocks go into consecutive slots,
+  placed by the member offsets in the SPIR-V (`members` in each pass's json). The buffer descriptor's range has to
+  cover the block: LPZ writes 48, and the kernels load through it. Little in the interpolation's block changes per
+  frame (reset, frame time, and the render size if the game's resolution is dynamic); its frame counter is a
+  storage buffer the GPU keeps itself. The optical flow's frame index only matters for its first five frames.
+
+What ran on the console (2026-11-30, PS5 Slim, 13.00, HDR on, in gameplay):
+
+- **The optical flow of `ffx_opticalflow.cpp`**, without scene change detection: `prepare_luma`, the luminance
+  pyramid (SPD, six levels), and from level 6 down to 0 the search, the filter and the scaling to the next level,
+  22 passes on every game frame. In two captures, one with slow and one with fast camera motion (42% and 95% of
+  the 129600 blocks moving, vectors up to 116 pixels), every image equals `check-of.py`'s model in every texel:
+  both pyramids, the search's and the filter's result on each level, and the final 480x270 flow field computed from
+  the two luma pictures alone. The model is written from the shaders, and finds a synthetic shift on its own.
+- "Previous" really is the previous frame: prepare luma on the game's previous buffer, run in the capture frame,
+  equals level 0 of the pyramid kept from the frame before. The three history variants of LPZ's lists (`mode`
+  5 to 7) carry that: one pyramid per variant, the one before is "previous". Each capture shows it for the
+  variant it happened to hit; which ones those were is not recorded.
+- So these work as LPZ's sequence builder emits them: uniform buffers in the sequence's 48-byte slots (one `cbOF`
+  per pyramid level, one `cbOF_SPD`), integer images (`8_UINT`, `16_16_SINT`), LDS and barriers across the waves of
+  a group (256 threads in the pyramid), wave reductions with 32 lanes, groups of 4x4x4, and FSR's habit of
+  addressing texels outside an image: a fetch there gives 0, and a store there does no harm to a tiled image
+  (dropped, or landing in the image's padding: not told apart, so do not try it on a linear image).
+- **Two-channel images need other channel selects.** With LPZ's descriptor (X, Y, Z, W) every store of two values
+  to a `16_16_SINT` image left the second channel 0. With X, Y, 0, 1 it is written. `lp_image_desc` does that for
+  the `8_8` and `16_16` formats of the FSR test sequence (only `16_16_SINT` is tried). One-channel images work with
+  LPZ's selects. Why the hardware behaves so is not looked up.
+- GPU time of the whole per-frame list: 3.8 ms on average, 3.94 ms at most, at 30 game frames a second. The list
+  is the 22 passes, one 4K copy and LPZ's overlay and menu passes; in the earlier run with prepare luma as the
+  only FSR pass it was 0.5 to 0.8 ms. The passes are not timed one by one. ps5-framegen reports 2.1 to 2.5 ms for
+  flow and interpolation together.
+- The sequence is 82 MiB: 40 MiB for the three pyramids and the flow images, 32 MiB of captures, the rest LPZ's.
+- Earlier the same day `prepare_luma` alone: with transfer function 0 all 8294400 pixels equal the PC's
+  arithmetic, with the scRGB path and a white level of 160 all within 1. A buffer of zeros would also give the
+  first picture, hence the second.
+- What was not exercised: scene change detection (the frame index is fixed above 5 and the result image is zero,
+  so FSR never sees a scene change), per-frame constants, and the colour: the passes read the HDR signal as stored
+  (PQ) as if it were linear. That is fine for checking arithmetic and poor for matching: see HDR below.
+
+What ran of the interpolation (2026-11-30, same console, HDR on, in gameplay; `FSR_SEQ=fi`):
+
+- **`fi_setup`, `fi_optical_flow_vector_field` and `fi_interpolate`**, after the optical flow and a clear, on every
+  game frame, with the interpolation writing the third display buffer: the generated frame on screen comes from
+  FSR's kernel. Stand-ins for what the missing passes would supply: the zero image as game vector field and as
+  inpainting pyramid, and a disocclusion mask that reads 1 (`sequence.py` says why; with FSR's own cleared mask the
+  flow is not used at all).
+- Three captures against `check-fi.py`'s model, each stage fed with the console's own inputs. The generated frame:
+  every checkable pixel of a 1536x1024 window within one 10-bit code of the model in two captures; in the third
+  all within two, and fewer than ten beyond one. That third has a fast camera turn: the flow changes the result by
+  four codes or more in 246229 pixels (16%), and all of those follow the model, none the plain blend. The vector
+  field: 99.8% and 99.9% of the comparable cells hold an entry the model allows (1048 and 22990 cells; the first
+  capture had 87, all equal).
+- "Allows", not "equals": a block's entry is cut to a 16-bit float, to integer priorities and to a cell, and a flow
+  of exactly 15 or 16 pixels sits on such a cut, where the last bit of a float mean decides. In the fast capture
+  91% of the cells equal what numpy computes, under the 95% that was set as the limit before the run. The test was
+  replaced after that run: it gives every block both outcomes of a cut it is near. What it still tells apart, on
+  that capture's inputs: its own field 99.9% accepted, another frame's field 0.01%, every vector one 16-bit step
+  longer or every high priority one more 0%, every low priority one less 18%, the field moved by one cell 36%
+  (in a camera turn neighbouring blocks write the same entry), by eight cells 8%.
+- **`f32tof16` rounds towards zero** in the compiled kernels (`pack_half_2x16_rtz` in RADV's dump), not to the
+  nearest value as numpy does. One step is 0.05% of a vector.
+- **FSR's flow size would be one short with FSR's own constant**, by the arithmetic; it was not run that way. The
+  shaders take the size as `int((1 / opticalFlowScale) / 8)`, and with `opticalFlowScale = 1.0f / 3840` that is
+  479.99997 in exact float arithmetic. `sequence.py` passes the scale one float step smaller; the model with
+  480x270 then agrees with the console.
+- Slow motion leaves no entry in the field: a block's vector is a mean weighted by `pow(dot, 1.25)` of vectors in
+  screen units, normalised only if the weights' sum exceeds 0.001. In the model a uniform flow needs 9 pixels
+  horizontally or 5 vertically at 4K to leave one. Two captures with half the blocks moving had vectors in 3% of
+  the cells.
+- So these work as the sequence builder emits them: a 192-byte uniform buffer across four slots, a storage buffer
+  in a constant slot (FSR's counters: zero at upload, 3134 to 6689 in the captures), `32_UINT` images written with
+  image atomics, LPZ's `vg_clear` as FSR's clear job, the texture unit's bilinear filter on the display buffers,
+  a display buffer as a storage image of FSR's, and a texture whose four channel selects are "one" (the mask).
+  Not shown: that `fi_setup` clears its mask, and with it that an `8_8_UNORM` image (and its 256x128 block size in
+  `sequence.py`) works: the capture of it is 0, as memory nobody wrote may be.
+- Not looked at: the screen itself (HDR, so no screenshot; the picture was judged from the capture window), and the
+  screen's edges, which lie outside the window.
+- GPU time of the whole list: 6.4 to 6.7 ms on average, 6.9 ms at most (3.8 ms with the flow alone, which had a 4K
+  copy in place of these passes). The game kept its 33.3 ms. The sequence is 88 MiB, 22 of them captures.
+- The colour is still the stored HDR signal read as if it were sRGB (transfer function 0), in the flow and in the
+  interpolation's priorities and similarity.
+
+What the game gives (2026-11-30, same console, 60% render resolution; `FSR_SEQ=mv` and `in`, `check-mv.py`):
+
+- **In HDR the game's motion vectors are gone at the flip.** The texture LPZ's scan picks (RG16F, 2304x1296) holds
+  no vector field when the injected list runs: 66 to 75% plausible texels, values to 65504, two reads in one list
+  equal in 89 to 91% of the texels. Read without the descriptor's compression, its 64 KiB blocks fit together with
+  a pitch of 30 blocks, not 18: by then a 3840-wide four-byte image lives in that memory. So **LPZ's Guard and
+  game-vector modes read garbage in HDR** on this console; nothing here tells whether upstream's SDR-only LPZ on
+  13.60 differs. Leaving the game's motion blur on (`/data/lpz/fsr_blur`, test build only) changes nothing.
+- **In SDR they are valid**: 100% plausible, 96 to 99% within half a pixel of the neighbour, two reads equal in
+  every texel. The texture is then elsewhere (`0xfbbe6e0000`; in HDR `0xfba9e60000`). Tested with the console's
+  HDR setting off; the game's own HDR switch is not tried.
+- **The game's upscaler is hooked** in the test build, as ps5-mvfg does it (`tools/fsr/uphook.c`, a pass-through in
+  slot 13 of the fallback upscaler's table, `tools/fsr/upinject.h` for the injector's side). It is called once per
+  game frame and is handed one motion vector texture, always the same and the same one the scan finds (words
+  equal), the depth the scan finds, and a colour of the render size in RGBA16F (`0x105c660000`: the scene before
+  upscaling, so most likely without HUD; not looked at). So the scan's descriptor was never the problem; a valid
+  copy in HDR has to be taken inside the frame, right after that call (ps5-mvfg's design names the same remedy; it
+  is not built). The input block also gives the frame time, near (0.05 on foot, 0.15 and 0.5 in other cameras),
+  far 10000 and a field of view that moves (0.46 to 0.86 rad; vertical or horizontal is not known). Two floats at
+  +0x50/+0x54 are zero at rest and non-zero while the camera turns: not a jitter.
+- **The vectors' convention**, measured by fetching the previous frame at `uv + v * scale` and counting how much of
+  the frames' difference is left: pixels of the vector texture, pointing from the current frame to the previous
+  one, `scale = (1/2304, 1/1296)` leaves 20 to 22% over whole frames with the camera moving (every other sign or
+  unit 65% or more). For FSR that is `motionVectorScale = (1, 1)` in render pixels.
+- **Depth** through the scan's descriptor is right in HDR and SDR: reversed, the sky exactly 0, up to about 0.03
+  outdoors (0.18 seen once), the picture of the scene.
+- **The SDK writes too much into read-only pages.** `kernel_proc_copyin` of ps5-payload-sdk v0.43 falls back to the
+  kernel's direct map there and copies every page whole, also the last one. LPZ's 4425-byte routine at `0x936A600`
+  is therefore followed by 2231 bytes of the payload's own data up to `0x936C000`, over the bytes LPZ counts as
+  free and over boot3's third-buffer routine at `0x936BC00` (seen in the game's memory; the game runs on because
+  that routine is only called when buffers are registered). `copyin_by_page` in
+  `lpz/source/mihawk/main.c` writes page by page, in every build since 2026-11-30 (the normal build with it ran
+  MihawkGen for five minutes in SDR as before); upstream still has the fault.
+- **A 256 MiB cut from the game's pool works** with that fix: a 224 MiB sequence allocated, captured from behind
+  128 MiB of padding, the game closed and started again (one run). A 480 MiB cut had taken the console down when the
+  game was closed, in a build without the fix; which of the two did it is not known.
+
+FSR's complete interpolation on the PC (2026-11-30; `tools/fsr/fichain.py`, `proto-fi.py <capture> <manifest> <out>`
+on an `in` capture taken in SDR):
+
+- **All ten interpolation passes and the optical flow run on lavapipe on the game's own frames, vectors and depth,
+  and the result is a believable in-between frame**: where the blend shows a double image (a patterned shirt,
+  foliage) it is sharp. Against frame k-1 and k each warped half-way, in moving smooth areas (82% of the picture)
+  it is off by 0.3 to 0.5 of 255, the blend by 5.3; at moving edges 2.2 against 10.6. Seen: small steps along the
+  character's shoulder, a thin line a few pixels inside the top and right edge while the camera turns. **The line
+  is the game's own frame border**: the two outermost rows and columns of every frame are darker (by 15 to 18% and
+  8 to 9%), and `fi_interpolate` samples the previous frame at p + v/2, so the border is drawn half the motion
+  inside the edge (2026-12-01; first stage with it: `fi_interpolate`; FSR's constants checked against the SDK).
+  `ffx-edge.patch` treats a band of two texels as outside the frame: on lavapipe the line's pixels are 2.2 off
+  a border-free run in place of 10.1, and nothing more than 40 pixels from an edge changes by over one code.
+- The sign and unit of the vectors decide the picture (flipped, zero or in display pixels: a million pixels and
+  more change by over 4 codes). Near, far, the field of view and its axis barely do on that frame (hundreds of
+  pixels), and the optical flow adds next to nothing where 98.5% of the frame is visible in both. One frame; a
+  scene with more disocclusion may care.
+- `fichain.py` has the SDK's host order, clears, sizes, group counts and both constant blocks with every member's
+  source line; it takes a console capture of any stage in place of its own (`given=`).
+- **lavapipe cannot run the optical flow's search kernel**: it reduces across a 32-lane wave and lavapipe's waves
+  are 8 or 16 wide. `fichain.py` uses `check-of.py`'s numpy model for that pass (equal to the console's kernel in
+  every texel of two captures). So `ref.py` is exact for integer passes except that one.
+- Not there: scene change detection (its result image is zero), the HUD (the capture had none in it; FSR's UI
+  handling is untested), jitter (zero).
+
+What ran of the complete interpolation (2026-11-30, same console, SDR, in gameplay; `FSR_SEQ=fg`):
+
+- **All of it, on every game frame**: the optical flow's 22 passes, the interpolation's ten (reconstruct and
+  dilate on the game's vectors and depth through the game's own descriptors, setup, previous depth, game vector
+  field, its pyramid, optical flow field, disocclusion mask, interpolation, colour pyramid, inpainting in place)
+  and four clears, with the pyramids in the atlas image. The game ran on for more than five minutes at its 33.3 ms
+  (20 to 24% of its frames a little late, as in the other sequences); LPZ's mode guard passed. 222 MiB, a 256 MiB cut.
+- **GPU time of the whole list: 7.06 ms on average, 7.2 to 7.5 ms at most** (3015 words). The `fi` list with three
+  passes took 6.4 to 6.7 ms: the seven passes more cost about half a millisecond, as expected once the game
+  vector field is filled and the interpolation no longer walks the pyramid for every pixel.
+- **One capture during a camera turn against `check-fg.py`**, each stage fed with the console's own inputs:
+  dilated depth and vectors 100% equal, both reconstructed depths 99.997% and more, the game field's pyramid and
+  the colour pyramid within the float-to-half rule in 100%, the disocclusion mask 100% equal, the interpolated
+  picture within one code in 99.9998%, the inpainted output within one code in 100%; the optical flow field
+  passes `check-fi.py`'s bounds (99.96%). The counters run (8526 frames since the reset) and the constants are
+  the generator's.
+- **`fi_game_motion_vector_field` against lavapipe: only 74% and 70% of the entries follow the rule, and that is
+  lavapipe's filter, not the console.** An entry's low priority is `round(31 * ratio of two lumas)` of colours
+  sampled bilinearly from the 8-bit frames; lavapipe filters in 8-bit fixed point (x then y, each rounded, the
+  coordinate cut to 1/256), the console with float weights on a rounded 1/256 grid. A numpy model of the pass
+  with lavapipe's filter gives lavapipe's field in 100% of the determined cells, with the console's filter and
+  float-to-half truncation the console's field in 99.97% (37 of 118096 cells off, 36 of them on a rounding
+  cut); each filter gives about 70% on the other's field. What that test still rejects on this capture: 3% of
+  the priorities one more 95 to 97%, the field moved by a cell 36 to 38%, vectors 1% longer, near times 3 or the
+  frames swapped 13 to 15% (the floor: cells empty in both). **The model's filter was chosen after the capture,
+  from about twenty variants**; unfitted evidence is the optical flow field of the same capture (97% of its
+  priorities with that filter, 60% with lavapipe's). `check-fg.py` accepts the stage by either test and says so.
+  For the picture it hardly matters: the rest of the chain run from lavapipe's field differs from the one run
+  from the console's in 0.02% of the pixels by more than 4 codes. Keep in mind for every pass that samples the
+  8-bit frames: lavapipe is the coarser one.
+- Screenshots (SDR, so they work): the scene looks normal standing still and right after a turn, with and without
+  LPZ's fps box (which is on only one kind of frame), no blocks, holes or doubled contours. Nobody has looked at
+  the moving picture.
+- So these work as the sequence builder emits them: RG16F and RGBA16F storage images written by FSR's kernels,
+  two-channel stores to an `8_8_UNORM` image, the counters' atomics from both pyramid passes, the third display
+  buffer read as a texture and rewritten in place, and FSR's kernels reading the game's vector and depth textures.
+
+Still open before anything useful runs:
+
+- **HDR.** The complete interpolation needs the game's vectors, and in HDR they are gone at the flip: they have
+  to be copied inside the frame, right after the upscaler call, by GPU work appended to the command buffer that
+  call writes to. Measured with `FSR_HOOK=measure` (2026-11-30, SDR, in gameplay, two runs, the game unharmed;
+  `tools/fsr/stream-measure.md` has the procedure and the remaining steps):
+  - **The upscaler call does not run on the flip's context.** It comes once per frame on one of four threads in
+    turn, each with a context of its own (`[fs:0 - 0x28]`, the same before and after the call; the same four
+    addresses in both runs); the flip's is a fifth. So what the call records goes into a worker's command buffer.
+    How that buffer reaches the GPU, and whether its work runs before the game's later passes reuse the vector
+    texture's memory, is not measured.
+  - **One call recorded: 97 dwords, no kick**, twice the same group (DMA_DATA once; then RELEASE_MEM with a
+    counter, SET_UCONFIG_REG 0x342, WAIT_REG_MEM on that counter, ACQUIRE_MEM, LOAD_SH_REG_INDEX, SET_SH_REG from
+    0xb900 or 0xb908, DISPATCH_DIRECT 288x162x1: the 2304x1296 picture in groups of 8). `up` moved by 0x184 bytes
+    and `down` by 0x458 (the game also allocates from the top of the chunk), in a chunk of about 120 KiB; the flags
+    word went from 1 to 0x8001. All four calls of that worker in one second appended 97 dwords without a kick.
+  - **Checking a context from outside is racy.** The injector accepts a context when its command buffer names the
+    grow routine and itself. Read from outside while the game runs, that held for one of the four workers in one
+    of three tries, and in the second run not for the flip's context either (in the first it had). The routine
+    reads through a context only when it is in the accepted set, so most calls went unmeasured.
+  - **An insert after the call is executed, once, before the next flip's list** (`FSR_HOOK=marker`, 2026-11-30,
+    SDR): three RELEASE_MEM writes (a GPU clock and a tag into the FT sequence's mark page from +0x400) appended
+    at `up` right after the game's routine returned, read back by LPZ's flip list. Armed for 1 frame, 10 frames,
+    then continuously: 4112 appends, the game ran on with a normal picture, no refusal counted. Of 615 markers
+    inside a watch window 612 were executed exactly once and 3 fell at a window's end; none twice. In steady
+    state the first flip list to hold a marker is the one of the next flip (599 of 604), 1.3 to 3.7 ms after the
+    marker; right after arming a marker can come up to 200 ms and two flips ahead. The packets land at dword
+    199 of the worker's chunk (102 before the call, its 97, then ours). So the worker's buffer is executed where
+    it lies, in order, a few milliseconds before our list at the flip: a copy placed there runs right behind the
+    upscaler's own dispatches, which read the vector texture. The checks are made after the call, on the context
+    the call just used (reads from outside fail because a kick leaves a buffer closed between frames).
+  **The copy runs, in SDR** (`FSR_SEQ=fg FSR_HOOK=copy`, c3, 2026-11-30; `stream-measure.md`, step 3). After the call
+  the routine copies a block the injector prepared (up to 1024 dwords, no nested IB: the chunk's IB level is unknown)
+  behind apply's words. The block saves the 25 compute SH registers a dispatch of LPZ's sets (and TMPRING) with
+  COPY_DATA, sets them, runs rawmvf on the descriptor apply was handed into one of two copy images, waits, puts the
+  registers back and tags the image. Armed in a ladder (s: save only, r: set and restore without a dispatch, c: the
+  copy; 1 and 10 appends each, then a capture and continuous); any failed check sets the kill switch. The routine
+  (1178 bytes) sits at 0x936B750, right behind LPZ's routine; the other variants keep 0x936B800. Host test
+  `test-cphook.c` (a PM4 interpreter checks that every register is the game's again).
+  - **What ran:** s1, s10, r1, r10, c1, c10 and three captures passed, the game unharmed. Every block was executed
+    exactly once, 1.3 to 7 ms before the list of the next flip; after the restore all 26 registers read the game's
+    values (S3 against S1: 0 different, in every append); the block takes 0.06 ms of GPU time (0.47 at most).
+    `check-copy.py` on the three captures: **the early copy equals the texture read at the flip in every one of the
+    2985984 texels** (the other image, a frame older, in 0 to 3%). Only one of the three had the camera moving fast
+    enough to be judged a vector field.
+  - **Never LOAD_SH_REG.** c2 restored with it, as LPZ restores TMPRING, and the registers came back as zeros. A
+    dump of the control area (`peek.c`) showed why: the packet loads from address + 4 * register offset, not from
+    the address, and it makes that address the base of the CP's register shadow, so from then on every SH register
+    the game set was written into our memory (a whole image of the game's shader registers, changing while it ran).
+    The game ran on with a normal picture: it sets what a dispatch needs before each one. c3 uses the game's own
+    form: LOAD_SH_REG_INDEX, index 0, word 3 0x80000000, from a table of (register offset in dwords from 0xb000,
+    value) pairs. **Its count is in pairs**: the game's tables go on behind the first `count` dwords with
+    PGM_RSRC2 and the thread counts that S1 holds. LPZ's own TMPRING restore (`lsfg_build.h`, sequences with
+    scratch) uses LOAD_SH_REG with the save's address: by the same rule it loads from 0x860 behind it and moves the
+    shadow base into LPZ's mark page. Not looked at on the console; upstream has it.
+  - **A chunk is the game's again after about three flips**, and the injector's log is unbuffered: c1 armed, wrote
+    a log line and then began to poll, 100 ms late, read the inserted words from a reused chunk and counted a
+    failure. The watch now arms itself right before its first poll, writes nothing while it polls, and reads the
+    words only within one CPU flip of the append. (The marker run's "up to 200 ms right after arming" was the same
+    late start, not the GPU.)
+  - **Continuous arming failed c3's check by the check's own race** (280 appends: 277 once, "2 more than once", 1
+    at the window's end): a slot is written again two frames later, clocks first and tag last, and a poll in
+    between sees the old tag with a new clock. The two odd times in that summary are exactly two frames. With the
+    rule of c4 (a second execution counts when a later poll sees it again; the window's last three appends are not
+    judged) two continuous windows passed: 282 and 276 appends, each executed once.
+  **FSR's passes read the copy, in SDR** (`FSR_MV=copy`, c4, 2026-12-01; `stream-measure.md`, step 4). Every append
+  writes one copy image; a second image entry over the same memory describes it as linear RG16F, and
+  `fi_reconstruct_and_dilate` binds that in place of the scan's texture. `/data/lpz/fsr_copy_auto` runs the ladder
+  and arms the copy for good (about 100 s; it blocks the injector's loop that long). One run: the ladder and both
+  watches passed, 8435 appends in all, the game unharmed, screenshots normal standing, turning and walking (one
+  frame with the money display smudged: FSR's HUD handling is untested). Three captures while turning:
+  `check-copy.py` finds the copy FSR read equal to the texture at the flip in every texel, taken by the same copy
+  the list began after (none landed while the passes ran), and `check-fg.py` has `dilate` 100% equal and `gfield`
+  99.97% by the console-filter model. So the alias descriptor reads RG16F as the game's own descriptor does.
+  Given up, not built around: copy k + 1 writes the image the passes of flip k read (harmless only as long as the
+  worker's words never run during LPZ's list; a capture detects it, nothing prevents it), and FSR reads stale
+  vectors whenever the copy is not armed or the game does not call its upscaler (menus).
+  **And in HDR** (the same payload, the console's HDR on "On When Supported", 2026-12-01, one run): the ladder and
+  two continuous windows passed as in SDR (7651 appends, each executed once, the registers the game's again, the
+  game unharmed, 33.4 to 35.3 ms a frame). Three captures while turning, `--hdr`: **the early copy is a vector
+  field** (100% plausible, 95 to 98% within half a pixel of the neighbour, vectors to 300 pixels, the best scale
+  leaving 10 to 43% of the frames' difference) **where the texture read at the flip is not** (71 to 77% plausible,
+  values to 4094, equal to the copy in no texel); the copy FSR read was the one its list began after; `dilate`
+  100% equal and `gfield` ok by both rules (lavapipe's filter agrees at 99.8% on the 10-bit frames). So the
+  texture is valid right behind the upscaler's dispatches in HDR, as assumed. Only `dilate` and `gfield` were
+  captured: the later stages, and the picture, are not judged in HDR. The owner's photos of the screen while
+  turning: the money display doubled and displaced (no HUD handling), and once sky-coloured dashes over the deck
+  below it (cause unknown). A screenshot inside the game worked in that run, against the rule further up.
+  **The HUD is left alone** (`FSR_HUD=layer`, c5, 2026-12-01, HDR, one run; `stream-measure.md`, step 5). The
+  game composes its HUD from a layer of its own (LPZ's reference -22: 3840x2160 RGBA8, valid at the flip in HDR
+  too). `tools/fsr/ffx-hud.patch` gives the interpolation and the colour pyramid that layer: a pixel the layer
+  covers (`max(a, r, g, b) > 0.02`) is the current frame's pixel and takes no part in the scene's interpolation
+  or inpainting. FSR's own HUD-less path is not usable: the HUD-less colour the scan finds in HDR has another
+  format (36). Four captures at a fast turn, `check-hud.py --hdr`: the layer is a HUD (1.7% of the window), inside
+  it the generated frame equals the current one in 100.00% of the pixels, around it the ghost measure is 0.2 to
+  0.6 ("HUD left alone"); the money display is single and sharp in the windows and in screenshots. The list then
+  takes 7.4 to 7.9 ms. In those windows, at about 400 display pixels of motion per game frame: a thin line about
+  half the motion inside the edge the picture comes in from (the same line as in the PC prototype, see there),
+  short displaced fragments beside it (a piece of a wire drawn twice: most likely the owner's "dashes"), stepped
+  silhouettes at depth edges. Screenshots cannot be taken while a stick is held (the tools run one after
+  another), so stills right after a turn show none of it. The fragments come from the game-vector path (the same
+  with the optical flow field zeroed, on a capture of the inputs at a fast turn); their cause is open.
+  **Armed by itself, cleared after use** (c7c, 2026-12-01, HDR; `stream-measure.md`, steps 6 and 6b). Once LPZ's
+  mode guard has passed and the upscaler has been called steadily for 3 s with the expected descriptor, the
+  injector runs the ladder one stage a second and arms the copy (39 s after its start in four starts of four);
+  `/data/lpz/fsr_copy_em_teste` exists from the first block until the copy has run healthy for 20 s, and a start
+  that finds it does not arm. No calls (menus, loading) means waiting, never the kill switch. A `vg_clear` at the
+  end of every list zeroes the copy image, so a list without a fresh copy gives FSR zero vectors; the list records
+  the copy's tags at its start and at the clear, and the log counts every 10 s the lists with and without a fresh
+  copy. **One run of 25 minutes** at the deck house and inside it: no failed check, every 10-second line in play
+  all fresh (296 to 326 lists, 0 without), a pause menu of 25 s all "without" and fresh again by itself afterwards,
+  three captures at 230 to 380 pixels a frame with the HUD left alone, the game closed and started again with the
+  residents kept: mode and copy came up by themselves. List 7.5 to 7.8 ms; game 33.8 to 37.8 ms a frame, 23 to
+  98% of its frames late.
+  - **`FSR_EDGE=1` kills the game on the console.** Three builds with the edge kernel (c6, c6prof, c7a) died
+    right after frame generation came on, two generated frames in: a GPU page fault read by the texture pipe at
+    0x20000 or 0x24000 twice, a GPU hang once. c7a differs from c7b, which runs, in that kernel alone (same list,
+    2277 words). On the PC nothing is wrong with it: same bindings, registers and resources as the kernel it
+    replaces, no new instruction form, its one loop bounded, and the list lint passes. Not found. A small address
+    that moves between runs would fit a texture with base 0 fetched at a texel offset (the scan lists a depth
+    candidate with base 0 in the start-up screens), which the stock kernel would then have to skip; a guess.
+    The first two crashes cost a run each because c6 changed three things at once: change one piece per build.
+  - LPZ's own `payload.elf` (not the game) died with SIGSEGV at the game's launch in three of five starts of that
+    night, at 0x800485090 or near it; boot3's and the launcher's work was done each time. Not looked at.
+- **GPU time in heavier scenes.** In the marker run's scene (night, a house with a deck, cutscene cameras) the
+  game no longer held 33.3 ms with the `fg` list's 7 ms: 34 to 37 ms on average and 43 to 90% of its frames late,
+  from before the first marker was armed. The c4 run at the same house by day: 33.3 ms and 0 to 3% late before
+  frame generation came on, then 34 to 37 ms and 36 to 87% late, again from before the copy was armed (the copy
+  itself is 0.06 ms). In the daytime scene of the earlier runs it held 33.3 to 33.5 ms. The
+  list has to get cheaper, or adapt. Even the capture-only `in` list of 0.5 ms had 8 to 28% late frames there.
+  **Per pass** (`FSR_PROF=1`, c7c, HDR, five profiles of about 200 lists; the clocks add nothing measurable):
+  the list is 8.1 ms turning fast on the deck, 7.7 standing, 7.0 in the pause menu. Optical flow 3.3 to 3.5 ms,
+  of that the search on level 0 alone 2.0 to 2.1 and on level 1 0.53 (the other 20 passes 0.8 together).
+  Interpolation 3.2 to 4.5 ms: `fi_interpolate` 1.5 (menu) to 2.1, the game vector field 0.46 to 0.63, the
+  disocclusion mask 0.23 to 0.42, inpainting 0.12 to 0.41, the others under 0.25 each. Clears 0.23, LPZ's
+  overlay 0.09. So the first cuts to try are the flow's finest level (2 ms; the field would be 240x135) and
+  `fi_interpolate`.
+- **Per-frame constants.** Near and the field of view change with the camera and would have to come from the
+  upscaler hook per frame; the sequence uses fixed values (on foot). The render size was 2304x1296 in every
+  capture; LPZ's Guard treats it as changing per frame (`vg_ext` measures the drawn area).
+
+- **Scene change detection.** Its histogram pass needs `TG_SIZE`, and it needs `32_UINT` images, atomics and a
+  clear. Without it the interpolation gets no reset on a cut.
+- **Image formats.** `mklsfg.py` knows four (RGBA8, R8, RGBA16F, R32F); `sequence.py` adds `8_UINT`,
+  `16_16_SINT`, `32_UINT` and (unproven) `8_8_UNORM`, tiled and linear. FSR also needs RG16F. The numbers are the hardware's, from
+  Mesa's `gfx10-rsrc.json`: 8_UINT 5, 8_8 14, 32_UINT 20, 32_FLOAT 22, 16_16_SINT 28, 16_16_FLOAT 29,
+  2_10_10_10 50, 8_8_8_8 56, 16_16_16_16_FLOAT 71. A new texel size needs an entry in `BLK`.
+- **Mip chains and 19 bindings.** `IMG` has no mips, and the interpolation and the disocclusion mask load
+  `r_inpainting_pyramid` at up to 11 levels; the two pyramid passes bind 13 levels one by one, and a pass holds 16.
+  **Answered on the PC, not run on the console:** `tools/fsr/ffx-atlas.patch` (group `fia` of `build.py`) keeps the
+  whole pyramid in one mip-less RGBA16F image (2880x1080 at 4K: level 0 at the origin, the others stacked at
+  x = 1920; the shaders derive the layout from the display size in the constants). The two pyramid passes then have
+  7 bindings, and they and the four readers (`..._atlas`) pass every check on a kernel. `check-atlas.py` shows on
+  lavapipe that every level equals the real mip chain bit for bit and that the readers give the same output.
+- **Memory.** A rough sum by hand from the SDK's resource tables at 3840x2160 output and 2304x1296 render,
+  to be scripted before anyone relies on it: about 165 MiB for interpolation plus optical flow (six render-size 32-bit targets, an RGBA16F half-size pyramid, a 4K draft,
+  two luma pyramids). The MihawkGen + Guard sequence is 94 MiB inside a 128 MiB cut from the game's main pool
+  (`POOL_CUT` in `lpz/source/boot3/main.c`). That pool is 6236 MiB and ps5-mvfg cut 1 GiB from it without
+  harm; 256 MiB is tried (above). `tools/fsr/build-test.sh` writes the cut the sequence needs into
+  `out/fsr/fsr_pool.h` (`FSR_POOL_CUT`, test build only). The upscaler's targets are not summed yet.
+- **GPU time.** ps5-framegen reports 2.1 to 2.5 ms for flow and its own interpolation together; the list here
+  takes 7 to 8 ms. Where it goes is measured pass by pass (above, "GPU time in heavier scenes").
+- HDR: FSR's passes must see the same colour the display gets. LPZ's descriptor trick covers reading and writing
+  the 10-bit buffers; what FSR needs on top (its HDR and tonemapping settings) is not worked out. Prepare luma has
+  a PQ path (transfer function 1, with the display's peak luminance); it is not tried.
+- Image formats in the SPIR-V are glslang's guesses (`r32f`, `rgba32f`) where FSR's HLSL names none; ps5-framegen
+  annotates them. For the optical flow the guesses (`r32ui`, `rg32i`) are harmless: its 8-bit and 16-bit integer
+  images are written correctly. The interpolation's and the upscaler's float images are unchecked.
+
+## Roadmap after FSR
+
+Ideas the owner collected (2026-12-01), checked against their primary sources the same day. What every one of them
+can reuse: the early copy of the game's vectors (valid in HDR), depth, the two frames, the HUD layer, LPZ's
+sequence builder and the check tools. What none of them changes: no Vulkan and no ML runtime on the console, 16
+bindings a pass, about 250 MiB, a few milliseconds at 4K. Sorted by what it would cost here.
+
+1. **LPZ's Guard on the early copy, in HDR.** MihawkGen + Guard is what LPZ runs already; in HDR Guard reads the
+   garbage vectors of the flip on this console. Binding the copy (the alias image of `FSR_MV=copy`) in place of -20
+   gives it valid ones. Small, and it makes the fast neural mode (about 2 ms) usable in HDR.
+2. **`mvsplat` and `mvwarp` of [PS5_MihawkGen](https://github.com/mihawk-99/PS5_MihawkGen)** (`framegen/`, GLSL
+   compute `sp_*.comp`, GPL-3.0-or-later): a forward splat of the vectors with a depth test, holes filled from the
+   background. Its README's table for a base PS5 at 4K: blend 32.8 dB / 0.14 ms, mvwarp 46.1 / 0.44, the neural
+   method 46.7 / 2.2, mvsplat 50.7 / 4.7 (a synthetic scene with exact ground truth, not a game). It needs
+   colour, depth and backward vectors, all here. A candidate for the heavy scenes where FSR's 7 ms is too much.
+   Not the Gaussian-splatting paper of the same name.
+3. **An upscaler, after one measurement.** Nothing here upscales yet, and whether this game jitters is not known;
+   without jitter a temporal upscaler gains little. Measure that first (the two floats at +0x50/+0x54 of the
+   upscaler's input are not it). Then, in the game's upscaler slot the hook already sits in: FSR 3.1's upscaler
+   (its ten passes build), [Arm ASR](https://github.com/arm/accuracy-super-resolution-generic-library) (MIT, an
+   FSR 2.2.2 fork tuned for cost, with a GLSL path) or [DittoSR](https://github.com/Vancete/DittoSR) (MIT, four
+   HLSL compute shaders, grown out of Qualcomm's GSR 2, a FidelityFX-API provider on the PC; its author's own
+   synthetic table has it ahead of FSR 3.1.5 on grass, 32.5 against 30.3 dB, and behind on a moving object).
+4. **[MAKO FG](https://huggingface.co/eugeniosegala/MAKO-FG)**, as a speed comparison only: SPIR-V compute
+   shaders and 211 weights around a motion search that lives in a closed x86 Linux runtime, file formats
+   undocumented, no use of vectors or depth, and **CC BY-NC 4.0**: it cannot be checked into this GPL repository.
+   The 1.61 ms at 1440p is its own card's figure for a Navi 33 (an older revision; the current one says 1.72).
+5. **Not possible this way:** Arm NSS and NFRU (neural networks in VGF form that need Vulkan's ML extensions or
+   Arm's emulation layer on top of Vulkan compute) and FSR 4 (signed Windows DLLs, no source).
+
+A common front for all of them is mostly there: a method is a pass list over the same inputs (`FSR_SEQ`), and a
+capture of the inputs (`FSR_SEQ=in`, or the copy build's) runs any of them on the PC first. What is missing for a
+fair comparison is a score: the checks here say "the console computed what the PC computes", not "the picture is
+good". ps5-framegen has scored scenes on lavapipe; PS5_MihawkGen has FrameGen Lab.
+
+## References
+
+Read these before designing; most questions are answered in one of them. They move daily: read upstream with
+`gh api`, and treat local checkouts as snapshots.
+
+| Project | What to take from it | Local |
+|---|---|---|
+| [Swordpdf/ps5-framegen](https://github.com/Swordpdf/ps5-framegen) | **FSR3 optical flow already running on PS5 hardware**, on Vulkan: the HLSL compiled with glslang, the changes that needed (`shaders/README.md`), a pacer, and host tests on lavapipe with scored scenes. Only the optical-flow path is built; FSR3's game-vector field, disocclusion mask and inpainting are not. | `~/ps5-framegen` |
+| [Swordpdf/ps5-mvfg](https://github.com/Swordpdf/ps5-mvfg) | The same game injected another way (a Vulkan driver linked into an in-game module). Its README lists what is tied to the game and to the firmware, with 13.00 as its first tested firmware; `docs/base-ps5-11.40/` has the base-PS5 memory and GPU-time measurements. | `~/ps5-mvfg-pr5`: an old snapshot, but the only place with `MVFG-DESIGN.md` (formats and convention of the game's vectors and depth, the timing rule, and in section 4A why porting FSR3 interpolation was put off) |
+| [mihawk-99/PS5_MihawkGen](https://github.com/mihawk-99/PS5_MihawkGen) | The neural interpolator LPZ runs. A quality and speed baseline: it reports beating FSR 3.1 at about 2 ms. | not cloned |
+| [GPUOpen FidelityFX-SDK](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK) | The FSR source. | not cloned |
+
+One rule from `MVFG-DESIGN.md` applies to any design here: GPU work inserted at frame k+1's flip sees frame k+1's
+vectors and depth, so they must be snapshotted per frame.
+
+## Toolchain outside the container
+
+Under `~/rps5/toolchain/`: `ps5-payload-sdk`, `ps5-payload-sdk-v042`, `LLVM-22.1.8-Linux-X64` and `clang18-root`.
+ps5-mvfg's build scripts default to these paths. A glslang with HLSL support exists only inside the
+`ps5fg-shaders` image that `tools/fsr/docker-build.sh` builds.
