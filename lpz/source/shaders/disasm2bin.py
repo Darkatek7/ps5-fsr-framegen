@@ -1,4 +1,4 @@
-"""Extrai o codigo de maquina (hex das linhas ';') da secao disasm do RADV_DEBUG=shaders."""
+"""Extracts the machine code (hex of the ';' lines) from the disasm section of RADV_DEBUG=shaders."""
 import sys, re, struct
 lines = open(sys.argv[1]).read().split("disasm:", 1)[1].splitlines()
 out = bytearray()

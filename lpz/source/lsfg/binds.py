@@ -1,5 +1,5 @@
-# tipos de descriptor por shader (VkDescriptorType: 0 sampler, 2 sampled image, 3 storage image, 6 uniform buffer),
-# na ordem das bindings (lsfg_*.cpp do lsfg-vk / Eden / PS5SX2)
+# descriptor types per shader (VkDescriptorType: 0 sampler, 2 sampled image, 3 storage image, 6 uniform buffer),
+# in binding order (lsfg_*.cpp of lsfg-vk / Eden / PS5SX2)
 B = {
  255: [6, 0, 2] + [3] * 7,
  290: [0, 2, 3], 291: [0, 2, 3], 292: [0, 2, 3, 3], 293: [0, 2, 2, 3, 3],

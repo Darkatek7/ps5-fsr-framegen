@@ -1,10 +1,10 @@
 #!/bin/bash
-# compila os shaders do MihawkGen (SPIR-V do repositorio) para gfx1030 wave32
+# compiles MihawkGen's shaders (SPIR-V from the repository) for gfx1030 wave32
 set -e
 cd "$(dirname "$0")"
 export RADV_PERFTEST=cswave32 RADV_FORCE_FAMILY=navi21
 export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/radeon_icd.json
-c() { # nome spv bindings push spec
+c() { # name spv bindings push spec
   RADV_DEBUG=shaders MESA_SHADER_CACHE_DISABLE=true python3 ../shaders/radvc.py $2 $3 $4 "$5" > $1.txt 2>&1
   python3 ../shaders/disasm2bin.py $1.txt $1.bin
   RADVC_CACHE=$1.cache python3 ../shaders/radvc.py $2 $3 $4 "$5" > /dev/null 2>&1

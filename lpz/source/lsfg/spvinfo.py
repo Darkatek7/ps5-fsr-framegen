@@ -1,4 +1,4 @@
-"""lista as bindings de um SPIR-V: tipo (U uniform, P sampler, T sampled image, I storage image) e formato"""
+"""lists the bindings of a SPIR-V: type (U uniform, P sampler, T sampled image, I storage image) and format"""
 import struct, sys
 def info(path):
     b = open(path, 'rb').read(); w = struct.unpack('<%dI' % (len(b) // 4), b); o = 5

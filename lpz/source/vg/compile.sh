@@ -1,11 +1,11 @@
 #!/bin/bash
-# LPZ Framegen - compila os shaders da frame gen com os vetores do jogo (gfx1030 wave32, RADV sem GPU)
+# LPZ Framegen - compiles the shaders of the frame gen with the game's vectors (gfx1030 wave32, RADV without a GPU)
 set -e
 cd "$(dirname "$0")"
 export RADV_PERFTEST=cswave32 RADV_FORCE_FAMILY=navi21
 export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/radeon_icd.json
 mkdir -p out
-c() { # nome spv bindings push spec
+c() { # name spv bindings push spec
   RADV_DEBUG=shaders MESA_SHADER_CACHE_DISABLE=true python3 ../shaders/radvc.py $2 $3 $4 "$5" > out/$1.txt 2>&1
   python3 ../shaders/disasm2bin.py out/$1.txt out/$1.bin > /dev/null
   RADVC_CACHE=out/$1.cache python3 ../shaders/radvc.py $2 $3 $4 "$5" > /dev/null 2>&1

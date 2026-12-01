@@ -1,11 +1,11 @@
-"""Menoli boot3 - monta a rotina que substitui a chamada do jogo a sceVideoOutRegisterBuffers2
-(0x851e0d5). Na 1a vez: aloca e mapeia um 3o buffer de tela 4K (32 MiB), poe na tabela de
-buffers do jogo logo apos os dele e registra count+1 buffers. Depois segue para o stub original.
-Endereços absolutos (o eboot carrega em 0x400000)."""
+"""Menoli boot3 - assembles the routine that replaces the game's call to sceVideoOutRegisterBuffers2
+(0x851e0d5). The 1st time: allocates and maps a third 4K display buffer (32 MiB), puts it into the game's
+buffer table right after its own and registers count+1 buffers. Then goes on to the original stub.
+Absolute addresses (the eboot loads at 0x400000)."""
 import keystone
 B = 0x400000
 CAVE = B + 0x8f6bc00
-STATE = B + 0xE7C7F00          # folga do .bss (ultimos 256 bytes da pagina de estado)
+STATE = B + 0xE7C7F00          # spare room in .bss (last 256 bytes of the state page)
 REG2, ALLOC, MAP, DMSIZE = B + 0x8f678e0, B + 0x8f669f0, B + 0x8f66a10, B + 0x8f66a00
 HOOK = B + 0x851e0d5
 src = f"""
