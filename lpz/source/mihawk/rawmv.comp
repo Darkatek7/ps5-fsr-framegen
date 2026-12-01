@@ -1,6 +1,6 @@
 #version 450
-// LPZ Framegen: le os vetores de movimento do jogo (RG16F, com a compressao do proprio descritor do jogo)
-// pela unidade de textura e grava os 2 halfs crus em RGBA8 linear (diagnostico no PC).
+// LPZ Framegen: reads the game's motion vectors (RG16F, with the compression of the game's own descriptor)
+// through the texture unit and writes the 2 raw halfs into linear RGBA8 (diagnostics on the PC).
 #extension GL_EXT_samplerless_texture_functions : require
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(binding = 0) uniform texture2D src;

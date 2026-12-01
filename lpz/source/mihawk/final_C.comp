@@ -1,5 +1,5 @@
 #version 450
-// Menoli: versao cortada C do nn_final (depuracao)
+// Menoli: cut-down version C of nn_final (debugging)
 // PS5_FrameGen - neural method, last step: the last block's flow and mask taken to the
 // frames' full size, both frames warped by their flows (border clamped) and blended
 // by the mask's sigmoid: out = warp(f0) m + warp(f1) (1 - m), except where the frames agree. The flow is in the

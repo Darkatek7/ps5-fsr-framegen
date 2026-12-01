@@ -2,12 +2,12 @@
 #extension GL_GOOGLE_include_directive : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #include "common.glsl"
-// mede a area desenhada (resolucao dinamica): ate onde ha vetor ou profundidade
-// e conta quantos pixels de profundidade mudaram desde o quadro anterior (0 = o jogo nao desenhou a cena: menu/pausa)
+// measures the drawn area (dynamic resolution): how far there is a vector or depth
+// and counts how many depth pixels changed since the previous frame (0 = the game did not draw the scene: menu/pause)
 layout(binding = 0) uniform texture2D mvt;
 layout(binding = 1) uniform texture2D dpt;
-layout(binding = 2) uniform texture2D pdt;     // profundidade do quadro anterior (nossa copia)
-layout(binding = 3) uniform texture2D dp2;     // a OUTRA candidata a profundidade (o injetor fica com a que tem conteudo)
+layout(binding = 2) uniform texture2D pdt;     // depth of the previous frame (our copy)
+layout(binding = 3) uniform texture2D dp2;     // the OTHER depth candidate (the injector keeps the one that has content)
 layout(std430, binding = 4) buffer EXTB { uint e[]; } ext;
 void main() {
 	ivec2 p = ivec2(gl_GlobalInvocationID.xy);
@@ -16,8 +16,8 @@ void main() {
 		float d = texelFetch(dpt, p, 0).x;
 		act = any(notEqual(texelFetch(mvt, p, 0).xy, vec2(0.0))) || d != 0.0;
 		chg = (p.x & 3) == 0 && (p.y & 3) == 0 && d != texelFetch(pdt, p, 0).x;
-		mov = (p.x & 3) == 0 && (p.y & 3) == 0 && length(texelFetch(mvt, p, 0).xy) > 1.0;   // camera/cena se mexendo (pelos vetores)
-		nz1 = (p.x & 3) == 0 && (p.y & 3) == 0 && d != 0.0;                               // profundidade com conteudo
+		mov = (p.x & 3) == 0 && (p.y & 3) == 0 && length(texelFetch(mvt, p, 0).xy) > 1.0;   // camera/scene moving (by the vectors)
+		nz1 = (p.x & 3) == 0 && (p.y & 3) == 0 && d != 0.0;                               // depth with content
 		nz2 = (p.x & 3) == 0 && (p.y & 3) == 0 && texelFetch(dp2, p, 0).x != 0.0;
 	}
 	uint mx = subgroupMax(act ? uint(p.x + 1) : 0u), my = subgroupMax(act ? uint(p.y + 1) : 0u);

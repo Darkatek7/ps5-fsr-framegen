@@ -1,5 +1,5 @@
 #version 450
-// Menoli: indice local calculado de x/y/z (no PS5 o wave ID do TG_SIZE le 0).
+// Menoli: local index computed from x/y/z (on the PS5 the wave ID of TG_SIZE reads 0).
 #extension GL_EXT_control_flow_attributes : require
 // PS5_FrameGen - neural method: a 3x3 convolution, stride 1, zero padding, over feature
 // maps stored as arrays of rgba16f (four channels a layer), with a leaky ReLU (slope

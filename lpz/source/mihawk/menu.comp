@@ -1,22 +1,22 @@
 #version 450
-// LPZ Framegen: menu de configuracao desenhado no buffer de tela (4K, RGBA8).
-// Tudo vem do buffer "UI" (o injetor escreve o texto, a rotina no jogo copia para a GPU):
-//   palavra 0: visivel (0/1)    1: linha selecionada    2..3: reservado
-//   bytes 64..: texto, ROWS x COLS caracteres Latin-1   (64 + ROWS*COLS)..: estilo por linha (1 byte)
-//   bytes 4096..: fonte 16x32, 8 bits de cobertura (ASCII 32..127, depois Latin-1 160..255)
-// estilos: 0 normal, 1 titulo (antigo), 2 selecionado, 3 discreto, 4 aviso (verde), 5 faixa do titulo, 6 descricao
+// LPZ Framegen: settings menu drawn into the display buffer (4K, RGBA8).
+// Everything comes from the "UI" buffer (the injector writes the text, the routine in the game copies it to the GPU):
+//   word 0: visible (0/1)    1: selected row    2..3: reserved
+//   bytes 64..: text, ROWS x COLS Latin-1 characters   (64 + ROWS*COLS)..: style per row (1 byte)
+//   bytes 4096..: font 16x32, 8 bits of coverage (ASCII 32..127, then Latin-1 160..255)
+// styles: 0 normal, 1 title (old), 2 selected, 3 subdued, 4 warning (green), 5 title band, 6 description
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(binding = 0, rgba8) uniform image2D target;
 layout(std430, binding = 1) readonly buffer UI { uint w[]; } ui;
 
 const int COLS = 44, ROWS = 16;
-const int GW = 16, GH = 32, SC = 2;          // glifo 16x32, desenhado em 2x
-const int CW = 28, LH = GH * SC;             // celula de 14 px da fonte (a tinta vai da coluna 1 a 13): letras mais juntas
+const int GW = 16, GH = 32, SC = 2;          // glyph 16x32, drawn at 2x
+const int CW = 28, LH = GH * SC;             // the font's 14 px cell (the ink goes from column 1 to 13): letters closer together
 const int PAD = 32;
 const int PW = COLS * CW + 2 * PAD, PH = ROWS * LH + 2 * PAD;
 const int X0 = (3840 - PW) / 2, Y0 = (2160 - PH) / 2;
 const int TEXT = 64, STYLE = 64 + ROWS * COLS, FONT = 4096;
-const vec3 ACC = vec3(0.20, 0.62, 1.00);     // cor de destaque
+const vec3 ACC = vec3(0.20, 0.62, 1.00);     // highlight colour
 
 uint byteAt(int off) { return (ui.w[off >> 2] >> ((off & 3) * 8)) & 0xffu; }
 
@@ -24,17 +24,17 @@ void main() {
 	if (ui.w[0] == 0u) return;
 	ivec2 q = ivec2(gl_GlobalInvocationID.xy);
 	if (q.x >= PW || q.y >= PH) return;
-	// cantos arredondados (raio 28): fora da curva fica o jogo
+	// rounded corners (radius 28): outside the curve is the game
 	const float R = 28.0;
 	vec2 cq = clamp(vec2(q), vec2(R), vec2(PW, PH) - R - 1.0);
 	float dc = length(vec2(q) - cq);
 	if (dc > R) return;
 	ivec2 p = ivec2(X0, Y0) + q;
 	vec3 bg = imageLoad(target, p).rgb;
-	// painel escuro translucido com leve degrade
+	// dark translucent panel with a slight gradient
 	float gy = float(q.y) / float(PH);
 	vec3 c = mix(bg, mix(vec3(0.035, 0.045, 0.07), vec3(0.015, 0.02, 0.03), gy), 0.88);
-	// borda fina na cor de destaque
+	// thin border in the highlight colour
 	if (dc > R - 3.0 || (dc <= 0.0 && (q.x < 3 || q.y < 3 || q.x >= PW - 3 || q.y >= PH - 3))) c = mix(c, ACC, 0.85);
 	ivec2 t = q - ivec2(PAD);
 	if (t.x >= -PAD + 3 && t.y >= 0 && t.x < COLS * CW + PAD - 3 && t.y < ROWS * LH) {
@@ -46,11 +46,11 @@ void main() {
 		else if (st == 4u) fg = vec3(0.45, 1.0, 0.55);
 		else if (st == 6u) fg = vec3(0.62, 0.74, 0.88);
 		int ry = t.y % LH;
-		if (st == 5u) {                                      // faixa do titulo
+		if (st == 5u) {                                      // title band
 			if (ry >= 4 && ry < LH - 4) c = mix(c, ACC * 0.55, 0.9);
 			fg = vec3(1.0);
 		}
-		if (st == 2u) {                                      // selecionado: faixa + barra lateral
+		if (st == 2u) {                                      // selected: band + side bar
 			if (ry >= 3 && ry < LH - 3) {
 				c = mix(c, vec3(0.10, 0.26, 0.50), 0.85);
 				if (t.x >= 0 && t.x < 10) c = ACC;

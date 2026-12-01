@@ -1,6 +1,6 @@
 #version 450
-// Menoli: variante sem o vetor local ch[80] (que ia para scratch, proibido no PS5):
-// grava cada grupo de 4 canais assim que fica completo. Mesma ordem e mesmo resultado.
+// Menoli: variant without the local vector ch[80] (which went to scratch, forbidden on the PS5):
+// writes each group of 4 channels as soon as it is complete. Same order and same result.
 // PS5_FrameGen - neural method: assembles a block's input, in channel groups of four,
 // in the order train/model.py concatenates them:
 //   block 0:  a0 (3), a1 (3), t (1), costs

@@ -1,7 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "common.glsl"
-// zera as chaves de profundidade, os indices e a area desenhada
+// zeroes the depth keys, the indices and the drawn area
 layout(std430, binding = 0) writeonly buffer KEY { uint k[]; } key;
 layout(std430, binding = 1) writeonly buffer IDX { uint i[]; } idx;
 layout(std430, binding = 2) writeonly buffer EXTB { uint e[]; } ext;

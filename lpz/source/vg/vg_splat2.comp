@@ -1,14 +1,14 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "common.glsl"
-// quem venceu a projecao grava de onde veio (indice + 1)
+// whoever won the projection writes where it came from (index + 1)
 layout(binding = 0) uniform texture2D mvt;
 layout(binding = 1) uniform texture2D dpt;
 layout(std430, binding = 2) readonly buffer KEY { uint k[]; } key;
 layout(std430, binding = 3) writeonly buffer IDX { uint i[]; } idx;
 layout(std430, binding = 4) readonly buffer EXTB { uint e[]; } ext;
 
-// vetor "dilatado" (como no TAA): o do pixel mais PERTO da camera na vizinhanca 3x3 (cabelo pontilhado anda junto)
+// "dilated" vector (as in TAA): that of the pixel CLOSEST to the camera in the 3x3 neighbourhood (dotted hair moves along)
 void dil(ivec2 p, int RW, int RH, out vec2 m, out float d) {
 	d = -1.0; m = vec2(0.0);
 	for (int j = 0; j < 9; j++) {

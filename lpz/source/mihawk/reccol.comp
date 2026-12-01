@@ -1,8 +1,8 @@
 #version 450
-// LPZ Framegen: gravacao (diagnostico): copia (tamanho do destino) de uma textura (descritor do proprio jogo / nosso)
-// a partir de (x0, y0) pulando 'step' pixels: step 6 = quadro 4K inteiro reduzido para 640x360; step 1 = recorte.
-// org = x0 | y0 << 16 | modo << 28 | 1 << 31 (nunca 0). modo: 0 cor, 1 vetores (RG16F em pixels: 128 + 4*v),
-// 2 profundidade (R32F reversa: raiz quarta, para enxergar o longe)
+// LPZ Framegen: recording (diagnostics): copies (destination size) from a texture (the game's own descriptor / ours)
+// starting at (x0, y0), skipping 'step' pixels: step 6 = whole 4K frame reduced to 640x360; step 1 = crop.
+// org = x0 | y0 << 16 | mode << 28 | 1 << 31 (never 0). mode: 0 colour, 1 vectors (RG16F in pixels: 128 + 4*v),
+// 2 depth (reversed R32F: fourth root, to see the far range)
 #extension GL_EXT_samplerless_texture_functions : require
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(binding = 0) uniform texture2D src;

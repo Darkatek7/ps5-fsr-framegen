@@ -1,6 +1,6 @@
 #version 450
-// LPZ Framegen: copia uma textura de cor do jogo (qualquer formato; lida pela unidade de textura com o descritor
-// do proprio jogo) reduzida para 960x540, para achar no PC a imagem da cena SEM o HUD.
+// LPZ Framegen: copies a colour texture of the game (any format; read by the texture unit with the game's own
+// descriptor) reduced to 960x540, to find on the PC the picture of the scene WITHOUT the HUD.
 #extension GL_EXT_samplerless_texture_functions : require
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(binding = 0) uniform texture2D src;

@@ -1,10 +1,10 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "common.glsl"
-// buracos depois da projecao.
-//  FG = 1 (primeira passada, passo 1): buraco PEQUENO dentro de uma silhueta (cabelo, bordas pontilhadas):
-//         se 5 ou mais dos 8 vizinhos estao preenchidos, pega o vizinho mais PERTO (a propria personagem)
-//  FG = 0 (passos 32..1): o resto e fundo que aparece atras do que se move: vizinho mais LONGE da camera
+// holes after the projection.
+//  FG = 1 (first pass, step 1): SMALL hole inside a silhouette (hair, dotted edges):
+//         if 5 or more of the 8 neighbours are filled, takes the CLOSEST neighbour (the character itself)
+//  FG = 0 (steps 32..1): the rest is background that appears behind what moves: the neighbour FARTHEST from the camera
 layout(binding = 0) uniform texture2D dpt;
 layout(std430, binding = 1) readonly buffer IDXI { uint i[]; } src;
 layout(std430, binding = 2) writeonly buffer IDXO { uint i[]; } dst;

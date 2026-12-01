@@ -1,23 +1,23 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "common.glsl"
-// HIBRIDO: o Lossless ja gerou o quadro no 3o buffer; aqui so as BORDAS de profundidade (personagem/cabelo contra o fundo)
-// sao refeitas com os vetores do jogo, e o HUD volta do quadro atual. Resto: fica o do Lossless.
-// monta o quadro gerado em 4K: busca no atual e no anterior pelo vetor do meio do caminho, com as checagens
-// (o atual confere? o anterior tem algo mais perto na frente?) e o HUD/legenda parado no lugar.
+// HYBRID: Lossless has already generated the frame in the third buffer; here only the depth EDGES (character/hair against the background)
+// are redone with the game's vectors, and the HUD comes back from the current frame. The rest: Lossless's stays.
+// assembles the generated frame at 4K: fetches from the current and the previous by the half-way vector, with the checks
+// (does the current one agree? does the previous have something closer in front?) and the HUD/subtitle held in place.
 layout(binding = 0) uniform sampler samp;
-layout(binding = 1) uniform texture2D prevt;   // quadro anterior (4K, do jogo)
-layout(binding = 2) uniform texture2D curt;    // quadro atual
-layout(binding = 3) uniform texture2D mvt;     // vetores do jogo
-layout(binding = 4) uniform texture2D dpt;     // profundidade do jogo (atual)
-layout(binding = 5) uniform texture2D pdt;     // profundidade do quadro anterior (nossa copia)
-layout(binding = 6) uniform texture2D uit;     // camada do HUD do jogo (4K, fundo preto)
+layout(binding = 1) uniform texture2D prevt;   // previous frame (4K, the game's)
+layout(binding = 2) uniform texture2D curt;    // current frame
+layout(binding = 3) uniform texture2D mvt;     // the game's vectors
+layout(binding = 4) uniform texture2D dpt;     // the game's depth (current)
+layout(binding = 5) uniform texture2D pdt;     // depth of the previous frame (our copy)
+layout(binding = 6) uniform texture2D uit;     // the game's HUD layer (4K, black background)
 layout(std430, binding = 7) readonly buffer IDX { uint i[]; } idx;
 layout(std430, binding = 8) readonly buffer EXTB { uint e[]; } ext;
-layout(binding = 9, rgba8) uniform image2D outi;                // 3o buffer: entra o do Lossless, sai o final   // 3o buffer de tela
+layout(binding = 9, rgba8) uniform image2D outi;                // third buffer: Lossless's goes in, the final comes out   // third display buffer
 const vec2 OS = vec2(3840.0, 2160.0);
 vec3 samp4k(texture2D t, vec2 o) { return textureLod(sampler2D(t, samp), (o + 0.5) / OS, 0.0).rgb; }
-// vetor "dilatado" (como no TAA): o do pixel mais PERTO da camera na vizinhanca 3x3 (cabelo pontilhado anda junto)
+// "dilated" vector (as in TAA): that of the pixel CLOSEST to the camera in the 3x3 neighbourhood (dotted hair moves along)
 void dil(ivec2 p, int RW, int RH, out vec2 m, out float d) {
 	d = -1.0; m = vec2(0.0);
 	for (int j = 0; j < 9; j++) {
@@ -27,41 +27,41 @@ void dil(ivec2 p, int RW, int RH, out vec2 m, out float d) {
 	}
 }
 float maxc(vec3 v) { return max(v.r, max(v.g, v.b)); }
-// quanto de HUD ha neste ponto (alfa ou cor da camada do HUD; o fundo dela e preto/transparente)
+// how much HUD there is at this point (alpha or colour of the HUD layer; its background is black/transparent)
 float hudat(vec2 o) { vec4 u = texelFetch(uit, clamp(ivec2(round(o)), ivec2(0), ivec2(3839, 2159)), 0); return max(u.a, maxc(u.rgb)); }
 void main() {
 	ivec2 o = ivec2(gl_GlobalInvocationID.xy);
 	if (o.x >= 3840 || o.y >= 2160) return;
 	int RW = max(int(ext.e[0]), 1), RH = max(int(ext.e[1]), 1);
-	vec2 s = vec2(RW, RH) / OS;                                  // saida -> area desenhada
+	vec2 s = vec2(RW, RH) / OS;                                  // output -> drawn area
 	float k = float(RW) / float(pc.EW);
 	vec2 r = (vec2(o) + 0.5) * s - 0.5;
 	ivec2 ri = clamp(ivec2(round(r)), ivec2(0), ivec2(RW - 1, RH - 1));
 	uint w = idx.i[ri.y * pc.EW + ri.x];
 	vec2 mh = vec2(0.0); float dh = 0.0;
 	if (w != 0u) { ivec2 sp = ivec2(int(w - 1u) % pc.EW, int(w - 1u) / pc.EW); dil(sp, RW, RH, mh, dh); mh *= k; }
-	vec2 cr = r - mh * (1.0 - T), pr = r + mh * T;               // no atual / no anterior (area desenhada)
-	vec2 co = (cr + 0.5) / s - 0.5, po = (pr + 0.5) / s - 0.5;   // em pixels 4K
+	vec2 cr = r - mh * (1.0 - T), pr = r + mh * T;               // in the current / in the previous (drawn area)
+	vec2 co = (cr + 0.5) / s - 0.5, po = (pr + 0.5) / s - 0.5;   // in 4K pixels
 	vec3 cs = samp4k(curt, co), ps = samp4k(prevt, po);
 	ivec2 cri = clamp(ivec2(round(cr)), ivec2(0), ivec2(RW - 1, RH - 1)), pri = clamp(ivec2(round(pr)), ivec2(0), ivec2(RW - 1, RH - 1));
 	vec2 mc; float dc; dil(cri, RW, RH, mc, dc); mc *= k;
 	bool c_ok = length(mc - mh) < 1.0 + 0.1 * length(mh);
 	bool p_ok = texelFetch(pdt, pri, 0).x <= dh * 1.15 + 1e-5;
-	c_ok = c_ok && hudat(co) < 0.02;                        // nao buscar pixel em cima do HUD
+	c_ok = c_ok && hudat(co) < 0.02;                        // do not fetch a pixel on top of the HUD
 	p_ok = p_ok && hudat(po) < 0.02;
-	// HUD / legenda: igual no atual e no anterior no mesmo lugar, mas a cena ali se mexe e o pixel nao a acompanha
+	// HUD / subtitle: the same in the current and the previous at the same place, but the scene there moves and the pixel does not follow it
 	vec3 c0 = texelFetch(curt, o, 0).rgb, p0 = texelFetch(prevt, o, 0).rgb;
 	vec2 ms = texelFetch(mvt, ri, 0).xy * k;
 	vec3 pf = samp4k(prevt, vec2(o) + ms / s);
 	bool hud = maxc(abs(c0 - p0)) < 10.0 / 255.0 && maxc(abs(c0 - pf)) > 30.0 / 255.0 && length(ms) > 0.7;
-	// o atual confere: so ele (deslocado) - misturar com o anterior deixa membros/cabelo duplicados
+	// the current one agrees: only it (shifted) - mixing with the previous leaves doubled limbs/hair
 	vec3 outc = c_ok ? cs : p_ok ? ps : (hudat(co) < 0.02 ? cs : hudat(po) < 0.02 ? ps : c0);
-	// regiao dos vetores: perto de onde o MOVIMENTO muda bruscamente (personagem x fundo), num raio do tamanho do
-	// movimento relativo (e onde o Lossless deixa fantasma); tambem bordas fortes de profundidade
+	// vector region: near where the MOTION changes abruptly (character vs background), within a radius the size of the
+	// relative motion (that is where Lossless leaves a ghost); also strong depth edges
 	float rr = clamp(length(mh) * 0.75 + 6.0, 6.0, 64.0);
 	bool edge = false;
 	float dmin = 1e30, dmax = 0.0;
-	for (int j = 0; j < 8; j++) {                                              // 8 pontos, raios alternados
+	for (int j = 0; j < 8; j++) {                                              // 8 points, alternating radii
 		float an = float(j) * 0.7854 + 0.39;
 		float rj = (j & 1) == 0 ? rr : rr * 0.5;
 		ivec2 q = clamp(ivec2(round(r + vec2(cos(an), sin(an)) * rj)), ivec2(0), ivec2(RW - 1, RH - 1));
@@ -70,8 +70,8 @@ void main() {
 		if (length(mq - mh) > 2.0 + 0.2 * length(mh)) edge = true;
 	}
 	edge = edge || dmax > dmin * 1.6 + 1e-6;
-	// cabelo pontilhado (profundidade alternando perto/longe entre vizinhos): o vetor do jogo nao tem o balanco do
-	// cabelo; ali mistura suave dos dois quadros (sem arrastar pixel)
+	// dotted hair (depth alternating near/far between neighbours): the game's vector does not have the hair's
+	// sway; there a soft blend of the two frames (without dragging pixels)
 	float d0 = texelFetch(dpt, cri, 0).x; int flips = 0;
 	for (int j = 0; j < 4; j++) {
 		ivec2 q = clamp(cri + ivec2(j == 0 ? 1 : j == 1 ? -1 : 0, j == 2 ? 1 : j == 3 ? -1 : 0), ivec2(0), ivec2(RW - 1, RH - 1));
@@ -79,9 +79,9 @@ void main() {
 		if (dq > d0 * 1.3 + 1e-6 || d0 > dq * 1.3 + 1e-6) flips++;
 	}
 	if (edge && flips >= 3) outc = (samp4k(curt, co) + samp4k(prevt, (pr + 0.5) / s - 0.5)) * 0.5;
-	if (!edge) outc = imageLoad(outi, o).rgb;                // longe de bordas: fica o quadro do Lossless
-	if (hudat(vec2(o)) > 0.02) outc = c0;                    // o proprio HUD: fica parado, do quadro atual
-	// cena parada no jogo (menu/pausa: a profundidade nao mudou nada): nao projeta, repete o atual
+	if (!edge) outc = imageLoad(outi, o).rgb;                // far from edges: Lossless's frame stays
+	if (hudat(vec2(o)) > 0.02) outc = c0;                    // the HUD itself: stays still, from the current frame
+	// scene still in the game (menu/pause: the depth did not change at all): no projection, repeats the current
 	if (ext.e[2] < uint(RW * RH) / 4000u) outc = c0;
 	imageStore(outi, o, vec4(outc, 1.0));
 }
