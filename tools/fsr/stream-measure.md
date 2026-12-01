@@ -1169,12 +1169,14 @@ byte (code and register words compared kernel by kernel in `lsfg_pipe_ft.h`); no
   constant slots stay, so cbFI and the counters keep their slots.
 - `fichain.py` and `fgcap.py` take `of=`, the manifest has `"of": "lite"` or `"off"` (no key for full, so the default
   manifest is unchanged), `fsr_copy.h` defines `FSR_SEQ_OF_LITE` or `FSR_SEQ_OF_OFF`, and the injector's first line
-  then ends `..., FSR_DM=1, FSR_OF=lite)` (named only when not full, like `FSR_DM`). `FSR_OF=off` refuses
+  then ends `..., FSR_DM=1, FSR_OF=lite)` (named only when not full, like `FSR_DM`; that line exists only in
+  `FSR_HOOK=copy FSR_MV=copy` builds, as for `FSR_INSET` and `FSR_DM`). `FSR_OF=off` refuses
   `FSR_CAP=ofield` (there is no such pass), and its default capture has no `ofield` stage. `FSR_SEQ=of FSR_OF=lite`
   builds the optical flow's own capture for `check-of.py`.
 
-### What it does to the list (built 2026-12-01; the rest as c10: `FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy FSR_HUD=layer
-FSR_DM=1 FSR_INSET=2`)
+### What it does to the list
+
+Built 2026-12-01, the rest as c10 (`FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy FSR_HUD=layer FSR_DM=1 FSR_INSET=2`).
 
 | | passes a list runs | list words (lint) | kernels | sequence | pool cut |
 |---|---|---|---|---|---|
@@ -1182,7 +1184,12 @@ FSR_DM=1 FSR_INSET=2`)
 | p1, lite | 51 (no level-0 search, no level-0 filter) | 2283 | the same 22 | 222 MiB (the same images) | 256 MiB |
 | p2, off | 30 (none of the flow's 22, no `fi_optical_flow_vector_field`) | 1443 | 16 of them, 51540 bytes | 184 MiB (133.4 + 46.9) | **224 MiB** |
 
-The list lint passes for each (all six lists of a build). p2 cuts 32 MiB less from the game's pool than every
+The list lint passes for each (all six lists of a build). From the generated `lsfg_pipe_ft.h` against c10's: p1 drops
+exactly the level-0 search (240x135 groups) and filter (30x68) of each history variant, and its level-1 scale passes
+write image 38, the image level 0's filters wrote in c10 and `fi_optical_flow_vector_field` reads; images and
+constants are c10's. p2 drops the 22 flow passes of each variant and `fi_optical_flow_vector_field`, adds none, and
+keeps c10's constants. With the capture options: `FSR_OF=off FSR_CAP=interp` (166 MiB, 1803 words) and
+`FSR_OF=lite FSR_CAP=ofield` (196 MiB, 2333 words) build and lint; `FSR_OF=off FSR_CAP=ofield` is refused. p2 cuts 32 MiB less from the game's pool than every
 `fg` build run so far: a second difference to c10, in the direction of LPZ's own 128 MiB.
 
 GPU time, estimated from c7c's per-pass profile: lite saves the level-0 search, 2.0 to 2.1 ms, and the level-0 filter
@@ -1267,8 +1274,13 @@ most 6.6% of the pixels of a fast turn.
   to judge. Self-test faults: `ofodd` (lite: one pixel more in x for 3% of the blocks) and `ofnonzero` (off: entries in
   3% of the field's cells), each failing `flow` and only that. The self-tests pass for full, lite and off, in SDR, and in
   HDR with `FG_DM=1 FG_GAME='{"rect_inset": 2}'` (`FG_OF=lite|off`).
-- Unchanged by the option's default: the three normal payloads, `FSR_SEQ=fg`, c7c, c8, c9, c10 and `FSR_SEQ=of` build
-  to the same bytes as before (payloads, manifests and `lsfg_pipe_ft.h` compared by sha256).
+- Unchanged by the option's default: the three normal payloads, `FSR_SEQ=fg`, c7c, c8, c9 and c10 build to the same
+  bytes as at 1955bae (payloads, manifests and `lsfg_pipe_ft.h` compared by sha256, before and after). `FSR_SEQ=of`
+  was compared with the old and the new `sequence.py` in the new tree: the same payload and manifest.
+- The self-tests through the real manifests: `check-fg.py --selftest --hdr` on run38-in6 with the manifests of
+  `FSR_OF=off FSR_CAP=interp` (fault `ofnonzero`) and `FSR_OF=lite FSR_CAP=ofield` (`ofodd`, `ofield`) pass. `check-hud.py
+  --selftest` (SDR, HDR) passes after the change, and `check-prof.py` labels a made-up profile through the p1prof and
+  p2prof manifests (p2prof: no optical flow group).
 
 ### Not run on the console yet
 
