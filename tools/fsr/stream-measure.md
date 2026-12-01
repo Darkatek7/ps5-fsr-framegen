@@ -777,12 +777,14 @@ Build: `FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy FSR_HUD=layer FSR_INSET=2 tools/fsr
 ### What the inset does in FSR's passes (SDK v2.4.0 with this repository's patches)
 
 - `fi_interpolate` (stock, `_atlas`, `_hud`): a bilinear tap outside `ColorRect` is dropped and the others
-  renormalized. A sample whose four taps all lie in the band has weight 0: it is not taken as black. The game-vector
-  colour is then the other frame's (`fBilinearWeightSum == 0` branches), and both zero means inpainting. But the
-  similarity `NormalizedDot3(black, other)` is about 0, so `fGameMvBias` hands the pixel to the optical-flow colour
-  wherever the flow's samples have weight. `IsUvInside`, and with it `bPosOutside` and `bNegOutside`, tests the
-  display's 0..1, not the colour rect: unlike ffx-edge.patch, the inset never marks a frame as outside. A pixel outside
-  `InterpolationRect` (the band itself) is the current frame's pixel, without inpainting.
+  renormalized. `bPosOutside` and `bNegOutside` come from `IsUvInside` on the field's uv, which is
+  `(p - base + 0.5) / size`: relative to the colour rect, not to the display. So a game-vector sample counts as inside
+  only when it lies within (2, W - 2) display pixels, and one whose four taps all lie in the band is rejected as
+  outside, like a sample beyond the picture in stock FSR: no sample is accepted with weight 0 and compared as black
+  (on run 38's `in6`: 0 of 8.26 million samples accepted with no tap in the rect, the closest accepted one exactly
+  2.000 px from the edge; of 194 pixels where the two readings give different outputs, the kernel's output follows
+  the rect-relative one in 194). A pixel outside `InterpolationRect` (the band itself) is the current frame's pixel,
+  without inpainting: the game's own dark border, as every real frame has it.
 - The game's render-size images are mapped onto the colour rect as a letterbox: `fi_game_motion_vector_field` puts
   render texel uv at `base + uv * size` on the display and scales vectors by `size / display`, and `fi_interpolate`
   looks the field and the disocclusion mask up at `(p - base + 0.5) / size`. So vectors, depth and the mask sit up to
