@@ -224,11 +224,11 @@ def check(folder, manifest, hdr, pngdir):
     r = judge(c['previous'], c['current'], c['output'], c['hud_layer'], vec, pngdir=pngdir)
     good = r['layer'] == 'a HUD' and r.get('inside') == 'the current frame' and r['verdict'].startswith('no more')
     print('HUD left alone' if good else 'not shown: %s' % r['verdict'])
-    edge_line(c, win, (M['width'], M['height']), vec, M.get('edge', 0))
+    edge_line(c, win, (M['width'], M['height']), vec, M.get('edge', 0), M.get('inset', 0))
     return 0 if good else 1
 
 
-def edge_line(c, win, display, vec, edge):
+def edge_line(c, win, display, vec, edge, inset=0):
     """The thin dark line about half the motion inside the edge the picture comes in from (ffx-edge.patch): a column
     of the generated frame darker than the columns four pixels to each side in most of its rows, where the line is
     expected (a quarter to three quarters of the median horizontal motion inside the right edge). The same share in
@@ -239,7 +239,7 @@ def edge_line(c, win, display, vec, edge):
     m = float(np.median(np.abs(vec[..., 0])))
     lo, hi = int(W - 0.75 * m) - win[0], int(W - 0.25 * m) - win[0]
     lo, hi = max(lo, 8), min(hi, win[2] - 8)
-    tag = 'FSR_EDGE=%d' % edge if edge else 'stock'
+    tag = ', '.join(['FSR_EDGE=%d' % edge] * bool(edge) + ['FSR_INSET=%d' % inset] * bool(inset)) or 'stock'
     if m < 16 or hi - lo < 4:
         print('edge line (%s): not judged: median horizontal motion %.0f display pixels' % (tag, m))
         return

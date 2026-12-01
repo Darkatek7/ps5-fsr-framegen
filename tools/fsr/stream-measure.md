@@ -798,8 +798,9 @@ Build: `FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy FSR_HUD=layer FSR_INSET=2 tools/fsr
 
 ### On the PC (2026-12-01, lavapipe, the six HDR `in` captures of run 38, frames as captured in 8 bits)
 
-`fichain.py` with the HUD kernels and an empty layer (bit for bit the stock picture), the optical flow shared by every
-run of a capture. The reference is the same chain on the frames with their two outermost rows and columns repaired
+`fichain.py` with the stock mip-chain kernels, the optical flow shared by every run of a capture. The console's
+variants were checked on all six captures with the inset constants: the HUD kernels with an empty layer give the stock
+picture bit for bit, and the atlas kernels equal the mip-chain ones bit for bit. The reference is the same chain on the frames with their two outermost rows and columns repaired
 (copied from the third). "Line" is the mean difference from that reference over the pixels of the line's band (a
 quarter to three quarters of the median horizontal motion inside the edge the picture comes in from) where the stock
 picture differs from it by 4 codes or more. "Share" is check-hud's `edge line` measure on its window (the right edge).
@@ -825,14 +826,20 @@ picture differs from it by 4 codes or more. "Share" is check-hud's `edge line` m
 - **The inset fails the patch's second measure.** 170 to 620 thousand pixels more than 40 from an edge change by more
   than one code (the patch: none more than 200 from an edge), 80 to 250 thousand by more than 4. The scenes with no
   motion change too. The share of pixels changed by more than 4 codes grows from 0.2 to 1.3% where the letterbox
-  shifts the render grid by under a quarter pixel to 2 to 5% where it shifts it by 1.5 to 2 pixels: mostly the
+  shifts the render grid by under a quarter pixel to 0.9 to 5.4% where it shifts it by 1.5 to 2 pixels: mostly the
   registration shift, plus the chaos of the vector field's integer priorities and of inpainting.
 - **Not visibly worse in what was looked at:** 1:1 crops of the 4 tiles with the most change (in1, in2, in5) show
   foliage and inpainted disocclusions re-shuffled, no doubling or halos. Against an estimate (both frames warped
   half-way with the game's vectors, used only where the two warps agree and the vectors are smooth), stock and inset
-  are equally far: 1.251 / 1.250 codes on in1, 1.849 / 1.861 on in5. That estimate is blind to a 2-pixel
-  registration error, by its selection. Some inset pixels come out darker than 8 where the reference is above 32 (100
-  on in6, 82 of them more than 40 from an edge): crops show them in a real shadow, not holes.
+  are equally far overall: 1.251 / 1.250 codes on in1, 1.849 / 1.861 on in5. On the changed pixels alone, the one
+  number that discriminates leans against the inset: in5, 21021 pixels changed by more than 4 codes where the estimate
+  is valid, 11.9 codes from it with stock, 15.5 with the inset; in1, 6538 such pixels, 17.5 / 17.7. That estimate is
+  blind to a 2-pixel registration error, by its selection. Some inset pixels come out darker than 8 where the reference
+  is above 32 (100 on in6, 82 of them more than 40 from an edge, in three clusters). The one crop looked at shows dark
+  scene content there, not holes, but it may have missed the clusters; not settled.
+- `check-hud.py --pc` on in2 with the inset (a synthetic HUD layer drawn into both frames): inside the HUD 100.00% the
+  current frame, ghost 2.50 (2.49 without the inset; the capture's own HUD is baked into its frames, hence "doubled
+  HUD" in both), and the atlas kernels equal the mip-chain ones bit for bit.
 - For comparison, not built: the HUD kernels of c7c with a layer that is the 2-texel frame (no rect change) give the
   best line numbers (2.8 / 3.7 / 4.8 on in2 / in3 / in6) and change nothing more than 200 from an edge. On the console
   that needs a layer image composed of the game's layer and the frame: a new pass, not constants.
@@ -845,17 +852,20 @@ Against c7c, rebuilt from this tree, which is still c7c's payload byte for byte 
 and pass tables and `FT_HIPATCH` are equal, and each lies byte for byte in both payloads. The list is 2363 words, 102
 passes, and the list lint passes. `fsr_copy.h` adds `FSR_SEQ_INSET`, and the first log line then ends `..., HUD layer,
 FSR_EDGE=0, FSR_INSET=2)`. That string is 16 bytes longer, which moves the injector's `.rodata`, so the payloads
-differ widely byte for byte. The manifests differ in `inset`, `game.rect_inset` and the four `constants`.
+differ widely byte for byte. A control build that sets the same constants without the define
+(`... FSR_GAME='{"rect_inset": 2}' tools/fsr/build-test.sh`) differs from c7c's payload in 10 bytes, all of them
+in those four members of `FT_CONSTS`; c8 is that build plus the longer log line. The manifests differ in `inset`, `game.rect_inset` and the four `constants`.
 `check-fg.py --selftest` passes with `FG_GAME='{"rect_inset": 2}'` (SDR and HDR). Its game-vector-field model follows
 the base: 100% of the cells agree, 67% if it assumed the stock rects.
 
 ### Not run on the console yet
 
 What a run has to show, HDR, as c7c (step 6b's procedure, `c8-manifest.json`):
-1. First line `fsr: hook variant FSR_HOOK=copy (c7: ..., HUD layer, FSR_EDGE=0, FSR_INSET=2)`, `LSFG listas: 2363`,
+1. First line `fsr: hook variant FSR_HOOK=copy (c7: ..., HUD layer, FSR_EDGE=0, FSR_INSET=2)` (the inset is named
+   only in that line, which only `FSR_HOOK=copy FSR_MV=copy` builds print), `LSFG listas: 2363`,
    the copy armed by itself, the game unharmed for minutes. Nothing new runs on the GPU, so a fault here would be news.
 2. Captures at a fast turn with the picture coming in from the right: `check-hud.py --hdr` with "HUD left alone", and on
-   the `edge line` the generated frame's share near the current frame's (c5/c7c stock: 40% and 83% against 9% and 13%).
+   the `edge line` (tagged `FSR_INSET=2` from the manifest) the generated frame's share near the current frame's (c5/c7c stock: 40% and 83% against 9% and 13%).
 3. Optional, to judge the letterboxed game field on the console's kernels: a build of its own with `FSR_CAP=dilate,gfield`
    on top (another capture section, so another list), then `check-fg.py --hdr`; its constants line must say "equal".
 4. Watching the picture while turning: the line gone, and nothing new near the edges or at moving silhouettes.
