@@ -1408,3 +1408,39 @@ What a run has to show, HDR, as f1:
 3. h2s (`FSR_CAP=screen`) at a fast turn past the minimap: `check-screen.py --hdr`: (a) consistent; (b) a non-zero
    "HUD only in the previous frame" near the minimap's blips; and in `output.png` no piece of an icon beside the
    minimap where the previous frame had it (the f1 capture's anchor fragment), the regions still "the current frame".
+
+## The folded padding (2026-12-01)
+
+h1s and h2s (`FSR_HUDPREV=1` with a `hud_keep.comp` that had two loops) hung the console's GPU two generated frames
+after frame generation came on, four launches of four; so did a build with the released kernels plus that pass alone
+("keep only"), while the changed `fi_interpolate` without the pass ran ("read only"), and so did the whole option once
+`hud_keep.comp` had four fixed fetches in place of its loops (h3s). The loop was not the fault; the way its code was
+cut out of RADV's listing was:
+
+- RADV's disassembly folds an instruction that occurs several times in a row: it prints it once and then
+  `(then repeated N times)`. ACO pads the code in front of a loop header with `s_nop`, so every kernel with a loop
+  that needs the padding has such a line. `lpz/source/shaders/disasm2bin.py` took the hex words of the listed lines
+  only, and `mklsfg.py` counted words the same way, so the two agreed and no check failed: the kernel was N words short.
+- Every branch across that place then lands N instructions off. In the looped `hud_keep` the outer loop's back edge
+  landed one word early, on the instruction that clears the loop counter: an endless loop. A forward branch lands N
+  instructions late: in `fi_interpolate`'s edge variants (`FSR_EDGE=1`, five words folded) it skips the `s_movk_i32`
+  that completes a descriptor table's address, and the texture unit reads a descriptor from the table's offset alone:
+  the page faults at 0x20000 and 0x24000 of c6, c6prof and c7a (0x20000 is where the sequence's tables begin). That
+  crash is explained by this; the edge build has not been run again.
+- RADV's pipeline cache holds the code as it is: 2 `s_nop` where the looped `hud_keep.bin` had 1, runs of 5 and 7 in
+  `of_compute_optical_flow_advanced_v5` where its `.bin` had none.
+
+**The released optical flow search kernel was 10 words short** (two folds, 4 and 6). Two forward branches cross them
+(`s_cbranch_execz` and `s_branch` to the kernel's last block: a wave with no thread inside the image, and one early
+exit). Every capture compared with the model was equal in every texel, so those paths did not run in them; nothing
+says they never do.
+
+The fix: `disasm2bin.py` takes a third argument `repeats` and then writes the folded copies too; `build.py` passes it
+for every kernel it builds, and rejects a kernel whose cut code is not found, byte for byte, in RADV's own pipeline
+cache (all 40-odd kernels of `tools/fsr` pass). `mklsfg.py` counts the folded words when the code's length says they
+are there. Without the argument `disasm2bin.py` cuts as before: **the kernels checked in under `lpz/` were cut without
+the folded words** (`final`, five `conv_*`: one fold each, 2 to 10 words, with branches across it, backward ones among
+them) and are reproduced byte for byte only that way; they are upstream's, they run, and they are left as they are.
+Changed by the fix: `of_compute_optical_flow_advanced_v5` (8136 to 8176 bytes), the three edge variants of
+`fi_interpolate`, `fi_debug_view_atlas`, `hud_pair`. Every FSR test build from here on has another hash than before;
+the normal payloads are unchanged.

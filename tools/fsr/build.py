@@ -144,8 +144,14 @@ def radv(spv_path, types, push_bytes, stem, lanes=None):
     open(stem + '.txt', 'w').write(r.stdout)
     if r.returncode or 'disasm:' not in r.stdout:
         return (r.stdout.strip().splitlines() or ['RADV died (signal %d)' % -r.returncode])[-1]
-    run([sys.executable, '-I', os.path.join(LPZ, 'shaders', 'disasm2bin.py'), stem + '.txt', stem + '.bin'])
+    # "repeats": with the instructions RADV's listing folds into "(then repeated N times)" (the padding in front of a
+    # loop). Cut without them, every branch across that place is off by N instructions: FSR_EDGE=1's fi_interpolate and
+    # a first hud_keep.comp with a loop hung the console's GPU that way (stream-measure.md, "The folded padding").
+    run([sys.executable, '-I', os.path.join(LPZ, 'shaders', 'disasm2bin.py'), stem + '.txt', stem + '.bin', 'repeats'])
     run(cmd, env=dict(env, RADVC_CACHE=stem + '.cache'))
+    # the cut code must be what RADV itself keeps: its pipeline cache holds the shader's code as one run of bytes
+    if open(stem + '.cache', 'rb').read().find(open(stem + '.bin', 'rb').read()) < 0:
+        return 'the code cut from the listing is not in RADV\'s cache (%s.bin)' % os.path.basename(stem)
     return None
 
 

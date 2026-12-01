@@ -15,11 +15,8 @@ layout(push_constant) uniform Params { int sx, sy, bw, bh, w, h; } pc;
 void main() {
 	ivec2 q = ivec2(gl_GlobalInvocationID.xy);
 	if (q.x >= pc.w || q.y >= pc.h) return;
-	bool now = false;
-	for (int y = 0; y < pc.bh; y++)
-		for (int x = 0; x < pc.bw; x++) {
-			vec4 c = texelFetch(layer, ivec2(pc.sx, pc.sy) + q * ivec2(pc.bw, pc.bh) + ivec2(x, y), 0);
-			now = now || max(max(c.r, c.g), max(c.b, c.a)) > 0.02;
-		}
-	imageStore(kept, q, vec4(now ? 1.0 : 0.0, 0.0, 0.0, 0.0));
+	ivec2 p = ivec2(pc.sx, pc.sy) + q * ivec2(pc.bw, pc.bh);
+	vec4 m = max(max(texelFetch(layer, p, 0), texelFetch(layer, p + ivec2(1, 0), 0)),
+	             max(texelFetch(layer, p + ivec2(0, 1), 0), texelFetch(layer, p + ivec2(1, 1), 0)));
+	imageStore(kept, q, vec4(max(max(m.r, m.g), max(m.b, m.a)) > 0.02 ? 1.0 : 0.0, 0.0, 0.0, 0.0));
 }

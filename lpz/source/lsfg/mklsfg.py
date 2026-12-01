@@ -339,9 +339,25 @@ for k in kernels:
         hipatch += [len(code) // 4 + j for j in hits]
         code += k['code']; continue
     dis = open(kpath(k['sid'], 'txt')).read().split('disasm:', 1)[1]; idx = 0
+    # "(then repeated N times)": N more copies of the instruction before, which the listing folds away. A kernel cut
+    # with them (disasm2bin.py's "repeats") is longer by those words; the ones checked in here were cut without.
+    listed = folded = last = 0
     for line in dis.splitlines():
+        r = re.search(r'\(then repeated (\d+) times\)', line)
+        if r: folded += int(r.group(1)) * last; continue
+        m = re.search(r';\s*([0-9a-f]{8}(?:\s+[0-9a-f]{8})*)\s*$', line)
+        if m: last = len(m.group(1).split()); listed += last
+        if 's_endpgm' in line: break
+    unfold = folded and (listed + folded) * 4 == len(k['code'])
+    last = 0
+    for line in dis.splitlines():
+        r = re.search(r'\(then repeated (\d+) times\)', line)
+        if r:
+            if unfold: idx += int(r.group(1)) * last
+            continue
         m = re.search(r';\s*([0-9a-f]{8}(?:\s+[0-9a-f]{8})*)\s*$', line)
         if not m: continue
+        last = len(m.group(1).split())
         if re.search(r's_movk_i32 s\d+, 0x8000\b', line):
             assert (int(m.group(1).split()[0], 16) & 0xff80ffff) == 0xb0008000
             hipatch.append(len(code) // 4 + idx)
