@@ -478,6 +478,16 @@ game's descriptor, alpha included, into a capture image: RGBA8 in HDR too). Plus
 copy, through its alias) and the depth, whole. No `flip_vectors` and no stage of `fgcap.py`: `check-copy.py` and
 `check-fg.py` do not judge a c5 capture. 222 MiB, a 256 MiB cut.
 
+`FSR_CAP=screen` (2026-12-01, s1; with `FSR_HUD=layer`) takes the whole screen instead, at every second pixel: texel
+(2x, 2y) of the previous, current and generated frame and of the HUD layer, 1920x1080 each, read by `screen_step`
+(`tools/fsr/screen_step.comp`, group `hc`: `texelFetch`, no filter; the frames through the display buffers'
+descriptors into images that are not capture images, so in HDR each stored word is the display's own), and the game's
+vectors as FSR read them; no depth (no room). Manifest: `capture: screen`, each picture with `step: 2`. The release list
+plus that: 220 MiB, a 256 MiB cut, 2325 words. `tools/fsr/check-screen.py [--hdr] <folder> <manifest> [--png <dir>]`
+lists every region of the layer's coverage (output equal to current, to previous, neither; previous against current),
+static content with contrast the layer does not cover where the vectors move, and a per-tile trouble map (a hint).
+The kernel equals `src[2y, 2x]` on lavapipe for RGBA8 and 2:10:10:10; not run on the console yet.
+
 ### Console procedure
 
 As step 4, with `lpz_framegen_fsrtest_c5.elf`:

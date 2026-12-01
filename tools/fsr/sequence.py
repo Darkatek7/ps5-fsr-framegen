@@ -20,6 +20,9 @@
 #                 step 3); FSR_MV=copy with it makes FSR's passes read that copy instead of the texture at the flip (step 4).
 #                 FSR_HUD=layer runs the interpolation and the colour pyramid as their HUD variants (tools/fsr/ffx-hud.patch)
 #                 on the game's HUD layer (-22), and its capture is a window at the display's top right (step 5).
+#                 FSR_CAP=screen (with FSR_HUD=layer): the whole screen at every second pixel instead of that window: the
+#                 previous, current and generated frame and the HUD layer, 1920x1080 each, and the game's vectors as FSR
+#                 read them (no depth: no room); tools/fsr/check-screen.py judges it.
 #                 FSR_EDGE=1 runs fi_interpolate as its edge variant (tools/fsr/ffx-edge.patch): the frames' outermost two
 #                 rows and columns, darker in this game's frames, are left out of its samples (stream-measure.md, step 6).
 #                 FSR_INSET=2 insets FSR's letterbox rects (colorRect, interpolationRect) by two texels on every side, with
@@ -493,8 +496,10 @@ else:
         # FSR_HUD=layer: FSR_CAP=hud (its default), the HUD capture below and no stage of fgcap's
         stages = os.environ.get('FSR_CAP') or ('hud' if HUD else 'dilate,gfield' if HOOK == 'copy' else 'all')   # copy: the vectors and frames, little else
         HUDCAP = stages == 'hud'
+        SCREENCAP = stages == 'screen'                    # the whole screen at every second pixel (check-screen.py)
         assert not HUDCAP or HUD, 'FSR_CAP=hud needs FSR_HUD=layer'
-        stages = [] if HUDCAP else fgcap.stages_of(OF) if stages == 'all' else stages.split(',')
+        assert not SCREENCAP or HUD, 'FSR_CAP=screen needs FSR_HUD=layer'
+        stages = [] if HUDCAP or SCREENCAP else fgcap.stages_of(OF) if stages == 'all' else stages.split(',')
         assert set(stages) <= set(fgcap.STAGE), 'FSR_CAP: unknown stage %s' % ', '.join(set(stages) - set(fgcap.STAGE))
         assert set(stages) <= set(fgcap.stages_of(OF)), 'FSR_CAP: FSR_OF=%s runs no fi_optical_flow_vector_field (stage ofield)' % OF
         win = os.environ.get('FSR_WIN') or '640x400'
@@ -544,11 +549,37 @@ else:
             EXTRA['fsr_hud_window'] = (6, [b['vk'] for b in hw['bindings']])
             passes.append(dict(k=K('fsr_hud_window'), gx=cd(HW, 8), gy=cd(HH, 8), binds=[T(-22), S(C_HUD)], mode=2, push=[HX, HY, 0, 0, HW, HH], cap=1))
             CAP.append(C_HUD)
+        if SCREENCAP:
+            # The screen capture (tools/fsr/check-screen.py): what the HUD capture holds, over the whole screen at every
+            # second pixel and without the game's depth (the 220 MiB below leave no room for it). The game's vectors as FSR
+            # read them, whole; texel (2x, 2y) of the previous, the current and the generated frame (after inpainting) and
+            # of the HUD layer, 1920x1080 each, point sampled by screen_step (tools/fsr/screen_step.comp: texelFetch, no
+            # filter). The three frames are read through the display buffers' descriptors (g_disp_fmt) and stored into
+            # images that are not capture images, so in HDR both sides are 2_10_10_10 and each word is the display's
+            # own; the layer goes into a capture image (RGBA8 in HDR as well), as with FSR_CAP=hud.
+            items = [dict(name='game_vectors', resource='game_vectors', space='render', fmt='raw_mv', how='full', parts=[('all', 0, 0, RW, RH)],
+                          producer='game', consumers=[])]
+            img = IMG(RW, RH, lin=True)
+            CAPS[('game_vectors', 'all')] = named(img, 'game_vectors', RW, RH, x=0, y=0, item='game_vectors', part='all', resource='game_vectors',
+                                                 space='render', kind='raw_mv', producer='game', consumers=[])
+            CAP.append(img)
+            have = ['game_vectors']
+            STEP = 2
+            SW, SH = cd(W, STEP), cd(H, STEP)
+            ss = json.load(open(os.path.join(FSR_DIR, 'screen_step.json')))
+            # boxcopy's six push dwords (screen_step.comp and hud_window.comp say why six)
+            assert not ss['rejected'] and ss['push_bytes'] == 24, (ss['rejected'], ss['push_bytes'])
+            EXTRA['fsr_screen_step'] = (6, [b['vk'] for b in ss['bindings']])
+            for src, nm, kind in ((GAME_PREV, 'previous', 'frame'), (GAME_CUR, 'current', 'frame'), (GAME_GEN, 'output', 'frame'), (-22, 'hud_layer', 'rgba8')):
+                dst = named(IMG(SW, SH, lin=True), nm, x=0, y=0, step=STEP, space='display', kind=kind, **({'resource': -22} if src == -22 else {}))
+                passes.append(dict(k=K('fsr_screen_step'), gx=cd(SW, 8), gy=cd(SH, 8), binds=[T(src), S(dst)], mode=2,
+                                   push=[0, 0, STEP, STEP, SW, SH], cap=1))
+                if src == -22: CAP.append(dst)            # the layer: a capture image; the frames not (they keep the display's words)
         # game_vectors as FSR's passes read it (the texture at the flip, or with FSR_MV=copy the copy through its alias)
         for nm, kern, ref in (('game_vectors', 'rawmvf', RES['game_vectors']), ('game_depth', 'rawdpf', -21)):
             if nm in have:
                 passes.append(dict(k=K(kern), gx=cd(RW, 8), gy=cd(RH, 8), binds=[T(ref), S(CAPS[(nm, 'all')])], mode=2, push=[RW, RH], cap=1))
-        if FEED and not HUDCAP:                            # and the texture as read at the flip, for check-copy.py (in HDR: garbage)
+        if FEED and not HUDCAP and not SCREENCAP:          # and the texture as read at the flip, for check-copy.py (in HDR: garbage)
             FLIPV = named(IMG(RW, RH, lin=True), 'flip_vectors', kind='raw_mv')
             passes.append(dict(k=K('rawmvf'), gx=cd(RW, 8), gy=cd(RH, 8), binds=[T(-20), S(FLIPV)], mode=2, push=[RW, RH], cap=1))
         for nm in have:                                    # what the frame's passes left
@@ -563,7 +594,7 @@ else:
         if not CAP: CAP = [CAPS[(items[0]['name'], items[0]['parts'][0][0])]]
         CAPW, CAPH = images[CAP[0]]['w'], images[CAP[0]]['h']
         if COPYINFO: CAP += COPYINFO['images']               # bit containers too (LPZ's cap_img: they stay 8-bit in HDR)
-        if FEED and not HUDCAP: CAP.append(FLIPV)
+        if FEED and not HUDCAP and not SCREENCAP: CAP.append(FLIPV)
         assert len(CAP) <= 8, CAP
         if CLEAR:
             # FSR_MV=copy (step 6): the copy image is cleared after its last reader (fi_reconstruct_and_dilate, and in the
@@ -580,7 +611,8 @@ else:
         print('fg: a frame runs the optical flow\'s %d passes%s, the interpolation\'s %d and %d clears; images %.1f MiB, captures of %s: '
               '%.1f MiB in %d copies and passes' % (sum(1 for q in passes if q['mode'] == 5), '' if OF == 'full' else ' (FSR_OF=%s)' % OF, nfi,
                                                    sum(1 for q in CHAIN if q['kernel'] == 'vg_clear'),
-                                                   chain_bytes / 2 ** 20, 'hud (window %dx%d at %d,%d)' % (HW, HH, HX, HY) if HUDCAP else ','.join(stages),
+                                                   chain_bytes / 2 ** 20, 'hud (window %dx%d at %d,%d)' % (HW, HH, HX, HY) if HUDCAP
+                                                   else 'screen (%dx%d, every %d. pixel)' % (SW, SH, STEP) if SCREENCAP else ','.join(stages),
                                                    cap_bytes / 2 ** 20, sum(1 for q in passes if q.get('cap'))))
         # The test build cuts 32 MiB more than the sequence from the game's pool (build-test.sh); 256 MiB is proven.
         assert chain_bytes + cap_bytes <= 220 << 20, 'fg with FSR_CAP=%s needs %.1f MiB of images: more than a 256 MiB cut holds' \
@@ -599,6 +631,8 @@ else:
         if OF != 'full': INFO['of'] = OF                  # FSR_OF: only when not full, so the default manifest stays as it was
         if HUD: INFO['hud'] = dict(layer=-22, threshold=0.02, kernels=sorted({fgcap.console_kernel(e['name']) for e in rec.passes if '_hud' in e['name']}),
                                    window=[HX, HY, HW, HH] if HUDCAP else None)
+        if SCREENCAP: INFO['hud']['screen'] = dict(step=STEP, size=[SW, SH])   # only then: other manifests stay as they were
+        if SCREENCAP: INFO['capture'] = 'screen'
     assert images[-1]['sw'] == 0                          # last in memory: an image only bounded copies write
     per_list = max(sum(1 for q in passes if q['mode'] in (2, 5 + h)) for h in range(3)) + 12   # LPZ adds its overlay and menu
     assert per_list * 48 < 0x8000 // 4, per_list           # a list's slot holds 8192 words; a pass takes about 37

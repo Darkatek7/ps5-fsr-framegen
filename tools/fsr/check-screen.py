@@ -1,0 +1,324 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Looks at one capture of FSR_CAP=screen: the whole screen at every second pixel, to sort out what is wrong where.
+
+  tools/fsr/check-screen.py [--hdr] <folder with the /data/lpz/fsr/* of one capture> <its manifest> [--png <dir>]
+  tools/fsr/check-screen.py --selftest [--hdr]
+
+The capture (tools/fsr/sequence.py, FSR_CAP=screen with FSR_HUD=layer) holds texel (2x, 2y) of the previous and the
+current frame, of the generated frame as the list left it (after inpainting) and of the game's HUD layer (-22), 1920x1080
+each, and the game's vectors as FSR read them, whole. In HDR (--hdr) the three frames are the display's 10-bit words; the
+layer is RGBA8 bits. Colours are compared by their three colour channels (FSR's output stores alpha 1). Every position
+printed is in display pixels. Elements one display pixel wide can fall between the samples.
+
+  regions    the layer's coverage (the shader's rule, ffx-hud.patch: a channel of the layer above 0.02) in connected
+             regions (8 capture pixels = 16 display pixels a cell; regions whose cells touch are one). Per region: its
+             box, size, mean alpha; the share of its pixels where the output equals the current frame exactly, equals
+             the previous frame exactly, or neither; and previous against current (an element that stays the same, or
+             one whose content changes). The HUD variant copies the current frame: anything far from 100% is not that.
+  uncovered  HUD-like content the layer does not cover: pixels at least a cell away from the coverage where previous and
+             current agree within one 8-bit code (4 in 10-bit), the current frame has contrast (3x3 range of 8/255 or more: flat sky is not
+             counted) and the game's vectors there move (4 display pixels a frame or more), in connected areas of 200
+             capture pixels (800 display pixels) or more. Per area: box, and the share where output equals current (or
+             previous). Inconclusive when under 5% of the screen moves that fast.
+  trouble    per tile of an 8x6 grid, outside the coverage: the motion (median and maximum vector length, display pixels a
+             frame), "far" (the share where the output is more than t from both frames, though they are within t of each
+             other: something neither frame shows) and "outside" (the share where a channel of the output lies outside
+             [min(prev, cur) - t, max(prev, cur) + t]); t = 16 of 255, 64 of 1023. Sorted by far, then outside. A hint
+             where to look, not a verdict: motion alone puts the output outside the per-pixel range at moving edges.
+  --png      previous, current, output (in HDR the 10-bit codes >> 2, nothing else), the coverage, |output - current|
+             and |output - previous| (summed over the channels, in 8-bit codes, x 4). Game pictures: they go to the
+             folder given, never into the repository.
+
+--selftest: a synthetic screen panning at 20 display pixels a frame, with four cases: a covered HUD element that the
+output copies (passes), the same with the output ghosting it (flagged), an element the layer does not cover over the
+moving scene (found), and no motion at all (inconclusive). Each written as a capture, read back through a manifest.
+Needs numpy (the image ps5fg-shaders)."""
+import importlib.util, json, os, sys
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+_spec = importlib.util.spec_from_file_location('check_hud', os.path.join(HERE, 'check-hud.py'))
+hud = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(hud)
+rgb, png, hud_mask, shown, to10 = hud.rgb, hud.png, hud.hud_mask, hud.shown, hud.to10
+
+F = np.float32
+CELL = 8                                                  # capture pixels a cell (16 display pixels at step 2)
+COPIED = 0.99                                             # out == cur share for "the current frame"
+STATIC = 0.90                                             # prev == cur share for "stays the same"
+MOVE = 4.0                                                # display pixels a frame: "the scene moves" here
+MOVING = 0.05                                             # share of the screen that must move, or "inconclusive"
+CONTRAST = 8                                              # 3x3 range in 8-bit codes: not flat
+MIN_AREA = 200                                            # capture pixels of an uncovered static area
+TILES = (8, 6)
+
+
+# --- helpers --------------------------------------------------------------------------------------------------------
+
+def screen_vectors(vectors, size, display, step):
+    """The game's vectors (render pixels, towards the previous frame) at every captured pixel, in display pixels."""
+    w, h = size
+    W, H = display
+    rh, rw = vectors.shape[:2]
+    xs = np.minimum(((np.arange(w) * step + 0.5) * rw / W).astype(np.int32), rw - 1)
+    ys = np.minimum(((np.arange(h) * step + 0.5) * rh / H).astype(np.int32), rh - 1)
+    v = vectors.astype(F)[ys[:, None], xs[None, :]]
+    v = np.where(np.isfinite(v), v, 0)
+    return v * F([W / rw, H / rh])
+
+
+def cells(mask, cell=CELL):
+    """Per cell of cell x cell pixels: does any pixel of the mask lie in it."""
+    h, w = mask.shape
+    ch, cw = -(-h // cell), -(-w // cell)
+    m = np.zeros((ch * cell, cw * cell), bool); m[:h, :w] = mask
+    return m.reshape(ch, cell, cw, cell).any((1, 3))
+
+
+def label(grid):
+    """Connected components (8 neighbours) of a boolean grid: (labels, count); labels 0 is background."""
+    lab = np.zeros(grid.shape, np.int32)
+    n = 0
+    for y0, x0 in zip(*np.nonzero(grid)):
+        if lab[y0, x0]: continue
+        n += 1; lab[y0, x0] = n; todo = [(y0, x0)]
+        while todo:
+            y, x = todo.pop()
+            for dy in (-1, 0, 1):
+                for dx in (-1, 0, 1):
+                    yy, xx = y + dy, x + dx
+                    if 0 <= yy < grid.shape[0] and 0 <= xx < grid.shape[1] and grid[yy, xx] and not lab[yy, xx]:
+                        lab[yy, xx] = n; todo.append((yy, xx))
+    return lab, n
+
+
+def grow(grid, r=1):
+    g = grid.copy()
+    for _ in range(r):
+        h = g.copy(); h[1:] |= g[:-1]; h[:-1] |= g[1:]
+        g = h.copy(); g[:, 1:] |= h[:, :-1]; g[:, :-1] |= h[:, 1:]
+    return g
+
+
+def pixels_of(lab, k, shape, cell=CELL):
+    """The pixels of the cells labelled k."""
+    return np.kron(lab == k, np.ones((cell, cell), bool))[:shape[0], :shape[1]]
+
+
+def box(m, step):
+    ys, xs = np.nonzero(m)
+    return xs.min() * step, ys.min() * step, (xs.max() + 1) * step, (ys.max() + 1) * step
+
+
+def range3(c):
+    """3x3 range (max - min) of the colour channels, the largest channel's."""
+    p = np.pad(c, ((1, 1), (1, 1), (0, 0)), mode='edge')
+    h, w = c.shape[:2]
+    win = [p[dy:dy + h, dx:dx + w] for dy in range(3) for dx in range(3)]
+    return (np.max(win, 0) - np.min(win, 0)).max(-1)
+
+
+# --- the judge ------------------------------------------------------------------------------------------------------
+
+def judge(prev, cur, out, layer, vec, step=2, log=print, pngdir=None, tiles_shown=None):
+    """prev, cur, out: the captured frames (RGBA8 or 10-bit words); layer: RGBA8 (h, w, 4); vec: (h, w, 2) display pixels
+    a frame at each captured pixel. Returns a dict: regions, uncovered, moving, trouble."""
+    P, full = rgb(prev); C, _ = rgb(cur); O, _ = rgb(out)
+    h, w = P.shape[:2]
+    k8 = full / 255
+    m = hud_mask(layer)
+    eq_oc = (O == C).all(-1); eq_op = (O == P).all(-1); eq_pc = (P == C).all(-1)
+    speed = np.hypot(vec[..., 0], vec[..., 1])
+    r = dict(regions=[], uncovered=[])
+    log('coverage: %.2f%% of the screen; motion: median %.1f, max %.1f display pixels a frame, %.1f%% of the screen at %g or more'
+        % (100 * m.mean(), np.median(speed), speed.max(), 100 * (speed >= MOVE).mean(), MOVE))
+    # regions of the coverage
+    cm = cells(m)
+    lab, n = label(cm)
+    rows = []
+    for k in range(1, n + 1):
+        px = pixels_of(lab, k, m.shape) & m
+        cnt = int(px.sum())
+        if cnt < 8: continue
+        rows.append(dict(box=box(px, step), pixels=cnt * step * step, alpha=float(layer[..., 3][px].mean()),
+                         out_cur=float(eq_oc[px].mean()), out_prev=float(eq_op[px].mean()),
+                         neither=float((~eq_oc & ~eq_op)[px].mean()), prev_cur=float(eq_pc[px].mean())))
+    rows.sort(key=lambda d: -d['pixels'])
+    for d in rows:
+        d['verdict'] = 'the current frame' if d['out_cur'] >= COPIED else 'NOT the current frame'
+        d['content'] = 'stays the same' if d['prev_cur'] >= STATIC else 'changes'
+    r['regions'] = rows
+    log('covered regions: %d (merged at %d display pixels; regions under 8 captured pixels left out)' % (len(rows), CELL * step))
+    if rows:
+        log('  %-24s %9s %6s  %8s %8s %8s  %8s  %s' % ('box x0,y0-x1,y1', 'pixels', 'alpha', 'out=cur', 'out=prev', 'neither', 'prev=cur', 'verdict'))
+    for d in rows[:40]:
+        log('  %-24s %9d %6.1f  %7.2f%% %7.2f%% %7.2f%%  %7.2f%%  %s (content %s)'
+            % ('%d,%d-%d,%d' % d['box'], d['pixels'], d['alpha'], 100 * d['out_cur'], 100 * d['out_prev'], 100 * d['neither'],
+               100 * d['prev_cur'], d['verdict'], d['content']))
+    if len(rows) > 40: log('  ... %d more' % (len(rows) - 40))
+    # uncovered HUD-like content
+    moving = (speed >= MOVE).mean()
+    r['moving'] = float(moving)
+    far_from_hud = ~grow(cm).repeat(CELL, 0).repeat(CELL, 1)[:h, :w]      # a cell or more away from the coverage
+    still = np.abs(P - C).max(-1) <= max(1, round(k8))
+    textured = range3(C) >= CONTRAST * k8
+    cand = still & textured & (speed >= MOVE) & far_from_hud
+    if moving < MOVING:
+        r['uncovered'] = None
+        log('uncovered: inconclusive: %.1f%% of the screen moves %g display pixels a frame or more (needs %g%%)' % (100 * moving, MOVE, 100 * MOVING))
+    else:
+        ch, cw = -(-h // CELL), -(-w // CELL)
+        cp = np.zeros((ch * CELL, cw * CELL), bool); cp[:h, :w] = cand
+        cnt_cell = cp.reshape(ch, CELL, cw, CELL).sum((1, 3))        # cells with an eighth or more of their pixels
+        lab2, n2 = label(cnt_cell >= CELL * CELL // 8)
+        areas = []
+        for k in range(1, n2 + 1):
+            px = pixels_of(lab2, k, m.shape) & cand
+            cnt = int(px.sum())
+            if cnt < MIN_AREA: continue
+            areas.append(dict(box=box(px, step), pixels=cnt * step * step, out_cur=float(eq_oc[px].mean()), out_prev=float(eq_op[px].mean()),
+                              speed=float(np.median(speed[px]))))
+        areas.sort(key=lambda d: -d['pixels'])
+        r['uncovered'] = areas
+        log('uncovered: %d area(s) where the frames stay the same (within one 8-bit code), with contrast, although the game\'s vectors move '
+            '(%d captured pixels or more; flat areas not counted)' % (len(areas), MIN_AREA))
+        for d in areas[:20]:
+            log('  %-24s %9d display pixels, vectors %.0f px a frame, output = current %.1f%%, = previous %.1f%%'
+                % ('%d,%d-%d,%d' % d['box'], d['pixels'], d['speed'], 100 * d['out_cur'], 100 * d['out_prev']))
+    # trouble map
+    t = 16 * k8
+    dc = np.abs(O - C).max(-1); dp = np.abs(O - P).max(-1); dpc = np.abs(P - C).max(-1)
+    far = (dc > t) & (dp > t) & (dpc <= t)
+    outside = ((O < np.minimum(P, C) - t) | (O > np.maximum(P, C) + t)).any(-1)
+    scene = far_from_hud
+    tiles = []
+    tw, th = -(-w // TILES[0]), -(-h // TILES[1])
+    for ty in range(TILES[1]):
+        for tx in range(TILES[0]):
+            sl = (slice(ty * th, (ty + 1) * th), slice(tx * tw, (tx + 1) * tw))
+            s = scene[sl]
+            if s.sum() == 0: continue
+            sp = speed[sl][s]
+            tiles.append(dict(tile=(tx, ty), box=(tx * tw * step, ty * th * step, min(w, (tx + 1) * tw) * step, min(h, (ty + 1) * th) * step),
+                              median=float(np.median(sp)), max=float(sp.max()), far=float(far[sl][s].mean()), outside=float(outside[sl][s].mean())))
+    tiles.sort(key=lambda d: (-d['far'], -d['outside']))
+    r['trouble'] = tiles
+    log('trouble map (a hint, not a verdict: motion alone puts the output outside the range at moving edges), t = %d of %d, the HUD\'s cells left out:' % (t, full))
+    log('  %-6s %-24s %8s %8s %8s %8s' % ('tile', 'box', 'median', 'max', 'far', 'outside'))
+    for d in tiles[:tiles_shown]:
+        log('  %-6s %-24s %8.1f %8.1f %7.2f%% %7.2f%%' % ('%d,%d' % d['tile'], '%d,%d-%d,%d' % d['box'], d['median'], d['max'], 100 * d['far'], 100 * d['outside']))
+    if pngdir:
+        os.makedirs(pngdir, exist_ok=True)
+        for nm, c in (('previous', P), ('current', C), ('output', O)):
+            png(os.path.join(pngdir, nm + '.png'), shown(c, full))
+        png(os.path.join(pngdir, 'coverage.png'), m.astype(np.uint8) * 255)
+        png(os.path.join(pngdir, 'diff_cur.png'), np.abs(O - C).sum(-1) / k8 * 4)
+        png(os.path.join(pngdir, 'diff_prev.png'), np.abs(O - P).sum(-1) / k8 * 4)
+        log('PNGs in %s' % pngdir)
+    return r
+
+
+# --- a capture --------------------------------------------------------------------------------------------------------
+
+def load(folder, manifest, hdr):
+    import ref
+    M = json.load(open(manifest))
+    if M.get('seq') != 'fg' or M.get('capture') != 'screen':
+        raise SystemExit('%s is no manifest of a build with FSR_CAP=screen' % manifest)
+    E = {e['name']: e for e in M['images']}
+    out = {}
+    for n in ('previous', 'current', 'output', 'hud_layer'):
+        i = ref.console(folder, E[n])
+        if n != 'hud_layer':
+            if i.fmt == 'rgb10a2' and not hdr: raise SystemExit('%s is 10-bit: an HDR capture; check it with --hdr' % n)
+            if i.fmt == 'rgba8' and hdr: raise SystemExit('%s is 8-bit: an SDR capture, but --hdr was given' % n)
+        else: assert i.fmt == 'rgba8', i.fmt
+        out[n] = i.levels[0]
+    v = ref.console(folder, E['game_vectors']).levels[0]
+    out['vectors'] = np.ascontiguousarray(v).view('<f2').reshape(E['game_vectors']['h'], E['game_vectors']['w'], 2)
+    return M, E, out
+
+
+def check(folder, manifest, hdr, pngdir, log=print, tiles_shown=None):
+    M, E, c = load(folder, manifest, hdr)
+    step = E['current']['step']
+    h, w = c['current'].shape[:2]
+    log('capture %s: %dx%d, display pixel (%d x, %d y) of %dx%d%s' % (folder, w, h, step, step, M['width'], M['height'], ', HDR' if hdr else ''))
+    vec = screen_vectors(c['vectors'], (w, h), (M['width'], M['height']), step)
+    return judge(c['previous'], c['current'], c['output'], c['hud_layer'], vec, step=step, log=log, pngdir=pngdir, tiles_shown=tiles_shown)
+
+
+# --- self-test --------------------------------------------------------------------------------------------------------
+
+def selftest(hdr):
+    import tempfile
+    rng = np.random.default_rng(7)
+    W, H, RW, RH, step = 1920, 1080, 1152, 648, 2              # a smaller display: the capture is 960x540
+    w, h = W // step, H // step
+    sh = 10                                                    # capture pixels a frame: 20 display pixels
+    canvas = np.repeat(np.repeat(rng.integers(0, 256, (h // 4 + 1, (w + 2 * sh) // 4 + 1, 4), np.uint8), 4, 0), 4, 1)[:h, :w + 2 * sh]
+    canvas[..., 3] = 255
+    prev, cur, mid = canvas[:, 0:w].copy(), canvas[:, sh:sh + w].copy(), canvas[:, sh // 2:sh // 2 + w].copy()   # cur(p) = prev(p + v)
+    def element(a, x0, y0, colour):                            # a text-like static pattern: glyph blocks with strokes
+        for i in range(6):
+            g = a[y0 + (i % 2) * 6:y0 + (i % 2) * 6 + 10, x0 + i * 12:x0 + i * 12 + 8, :3]
+            g[:] = colour; g[1::3, 1:-1] = 30
+    def lay(x0, y0):
+        L = np.zeros((h, w, 4), np.uint8); element(L, x0, y0, (240, 240, 240)); L[..., 3] = np.where(L[..., :3].max(-1) > 0, 255, 0); return L
+    def scene(x0, y0, base):
+        a = base.copy(); element(a, x0, y0, (240, 240, 240)); return a
+    HX, HY = 700, 40                                           # the covered element
+    UX, UY = 120, 400                                          # the uncovered one
+    mv_move = np.broadcast_to(F([2 * sh * RW / W, 0]), (RH, RW, 2))
+    cases = []
+    # 1: covered, output copies it
+    p, c = scene(HX, HY, prev), scene(HX, HY, cur)
+    o = mid.copy(); o[lay(HX, HY)[..., 3] > 0] = c[lay(HX, HY)[..., 3] > 0]
+    cases.append(('covered, copied', p, c, o, lay(HX, HY), mv_move, lambda r: r['regions'] and r['regions'][0]['verdict'] == 'the current frame' and r['uncovered'] == []))
+    # 2: covered, output ghosted: the element drawn half-way (the stock pass) instead of copied
+    o2 = mid.copy(); element(o2, HX + sh // 2, HY, (240, 240, 240))
+    cases.append(('covered, ghosted', p, c, o2, lay(HX, HY), mv_move, lambda r: r['regions'] and r['regions'][0]['verdict'] == 'NOT the current frame'))
+    # 3: an uncovered static element over the moving scene (no layer at all)
+    p3, c3 = scene(UX, UY, prev), scene(UX, UY, cur)
+    o3 = mid.copy(); element(o3, UX, UY, (240, 240, 240))
+    def found(r):
+        u = r['uncovered'] or []
+        return not r['regions'] and len(u) == 1 and u[0]['box'][0] <= UX * step + 4 and u[0]['box'][2] >= (UX + 70) * step - 4 and u[0]['out_cur'] > 0.99
+    cases.append(('uncovered static element', p3, c3, o3, np.zeros((h, w, 4), np.uint8), mv_move, found))
+    # 4: no motion
+    cases.append(('no motion', c, c, c, lay(HX, HY), np.zeros((RH, RW, 2), F), lambda r: r['uncovered'] is None))
+    bad = 0
+    for name, p_, c_, o_, l_, mv, ok in cases:
+        with tempfile.TemporaryDirectory() as tmp:
+            imgs = []
+            def put(nm, a, fmt, **more):
+                a = np.ascontiguousarray(a)
+                hh, ww = a.shape[:2]
+                imgs.append(dict(index=len(imgs) + 3, name=nm, w=ww, h=hh, stored_w=ww, stored_h=hh, fmt=56, **more))
+                a.tofile(os.path.join(tmp, 'img%d_%dx%d_f%d.bin' % (imgs[-1]['index'], ww, hh, fmt)))
+            put('game_vectors', np.ascontiguousarray(mv.astype(np.float16)).view(np.uint8).reshape(RH, RW, 4), 56, kind='raw_mv')
+            for nm, a in (('previous', p_), ('current', c_), ('output', o_)):
+                put(nm, to10(a) if hdr else a, 50 if hdr else 56, x=0, y=0, step=step, kind='frame')
+            put('hud_layer', l_, 56, x=0, y=0, step=step, kind='rgba8')
+            man = os.path.join(tmp, 'manifest.json')
+            json.dump(dict(seq='fg', capture='screen', width=W, height=H, images=imgs), open(man, 'w'))
+            print('%s:' % name)
+            pd = os.path.join(tmp, 'png') if not bad and name == cases[0][0] else None    # the PNGs once
+            r = check(tmp, man, hdr, pd, log=lambda s: print('  ' + s), tiles_shown=3)
+            good = bool(ok(r)) and (pd is None or len(os.listdir(pd)) == 6)
+            print('  %s' % ('ok' if good else 'FAIL'))
+            bad += not good
+    print('self-test %s' % ('passed' if not bad else 'FAILED (%d cases)' % bad))
+    return 1 if bad else 0
+
+
+if __name__ == '__main__':
+    a = sys.argv[1:]
+    hdr = '--hdr' in a; a = [x for x in a if x != '--hdr']
+    if a[:1] == ['--selftest']: sys.exit(selftest(hdr))
+    pngdir = None
+    if '--png' in a:
+        i = a.index('--png'); pngdir = a[i + 1]; del a[i:i + 2]
+    if len(a) != 2: raise SystemExit(__doc__)
+    check(a[0], a[1], hdr, pngdir)

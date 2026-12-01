@@ -105,7 +105,10 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   `FSR_MV=copy` on top FSR's passes read that copy (`stream-measure.md`, steps 2 to 4; host tests `test-mkhook.c`,
   `test-cphook.c`; `/data/lpz/fsr_copy_auto` arms it, `fsr_copy_off` ends it; `check-copy.py` and `check-fg.py`
   judge a capture, `--hdr` for one taken in HDR). On top of those: `FSR_HUD=layer` (the game's HUD layer is left
-  alone; `check-hud.py`), `FSR_AUTO=0` (arming by trigger file only; the default arms by itself),
+  alone; `check-hud.py`; with it `FSR_CAP=screen` captures the whole screen at every second pixel in place of the top
+  right window: previous, current, output and the layer at 1920x1080 and the game's vectors, no depth;
+  `check-screen.py` lists the layer's regions, static content the layer misses and a per-tile trouble map; not run
+  on the console yet), `FSR_AUTO=0` (arming by trigger file only; the default arms by itself),
   `FSR_CLEAR=0` (no clear of the copy image and no fresh count), `FSR_PROF=1` (a GPU clock after every pass;
   `/data/lpz/fsr_prof` writes `fsr_prof.txt`, `check-prof.py` labels it) and `FSR_EDGE=1` (`ffx-edge.patch`:
   **crashes the game on the console**, see "Still open"); `FSR_INSET=2` (FSR's rects inset by two texels,
