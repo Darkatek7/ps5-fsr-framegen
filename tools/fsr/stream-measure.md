@@ -998,8 +998,10 @@ checkout). This option repairs the input instead: `tools/fsr/border_repair.comp`
 columns of the game's frames with the third (rows 0 and 1 take row 2, rows h-2 and h-1 take h-3, the same for columns,
 the corners the texel (2, 2) and its mirrors), in the display buffers themselves, before any pass reads them. Every FSR
 pass then runs as it is, stock, on frames without the border, and the real frames on screen lose the border too, so
-real and generated frames agree at the edge (stock generated frames have no dark border of their own: at the edges they
-are interpolated from texels further in, so stock flickers between a dark real edge and a light generated one).
+real and generated frames agree at the edge. With stock FSR they do not while the camera moves: the generated frame's
+edge is interpolated from texels further in (run 38: its outer rows and columns 0 to 2.6% darker than the third, the
+current frame's 18 to 26%), so the edge alternates between dark and light; at a still camera both keep the border
+(`out/score/REPORT.md`, finding 4).
 
 Build: `FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy FSR_HUD=layer FSR_BORDER=repair tools/fsr/build-test.sh` (b1: c7c plus
 the repair), the same with `FSR_DM=1` (b2: c9 plus the repair). It combines with `FSR_PROF=1` and the capture options;
@@ -1015,7 +1017,8 @@ with `FSR_EDGE=1` or `FSR_INSET=2` build-test.sh and sequence.py refuse (they ar
   as the current one of the list before only if that list was a frame generation list, not after a "game only" list
   (frame generation off, LPZ's menu) or at the first list after frame generation comes on; repairing a repaired frame
   changes nothing (the kernel is idempotent). So no list depends on another for its frames. Not repaired: the "game
-  only" lists (mode 4) leave the frames as the game drew them. The optical flow's "previous" luma pyramid is made by
+  only" lists (mode 4) leave the frames as the game drew them: with frame generation off, LPZ's menu open or the game
+  loading, the real frames show the dark border again (LPZ's double list for late frames is MihawkGen's only). The optical flow's "previous" luma pyramid is made by
   the list before from its current frame, repaired by that list; after a "game only" stretch it is as stale as without
   the repair.
 - **Writing a game display buffer is not new.** Every FT list already writes the game's buffers through storage image
@@ -1039,7 +1042,9 @@ with `FSR_EDGE=1` or `FSR_INSET=2` build-test.sh and sequence.py refuse (they ar
   `s_andn2_b32`, `s_cbranch_execz`, `s_clause`, `s_waitcnt`, `s_endpgm`, `v_lshl_add_u32`, `v_cmpx_gt_i32_e32`,
   `v_max_i32_e32`, `v_min_i32_e32`, `v_mov_b32_e32`, `v_subrev_nc_u32_e32`. Each of these occurs in a kernel of c7c's
   list; the one combination that does not is `image_store` in the NSA form with dmask 0xf without `glc` (c7c's pyramid
-  kernels have it with `glc`, and without `glc` in the plain address form).
+  kernels have it with `glc`, and without `glc` in the plain address form). New in the registers and the dispatch:
+  RSRC2 0x8a (the workgroup id in x only, the thread id in x only; c7c's 64x1x1 search kernel has 0x20186, its 8x8
+  kernels with two push dwords 0x98a) and a dispatch of one group row (94x1; every other pass has more than one).
 
 ### What changes, as built
 
@@ -1077,16 +1082,18 @@ list lint passes. The manifest differs in `border`, two `chain` entries, the pas
   without any border (the ideal); the repair is stock on frames whose border is replaced by the third row, so its outer
   two rows are a stretch, not the scene.
 
-| motion | rest > 8: stock / repair / stocknb | line MAE (> 8) | tight > 24 | outer 2 MAE | all but outer 2 MAE |
-|---|---|---|---|---|---|
-| H+400 | 406894 / 406843 / 406856 | 2.82 (7005) / 2.43 (5518) / 2.17 (5122) | 2102 / 1947 / 1819 | 15.8 / 8.07 / 4.51 | 3.640 / 3.634 / 3.631 |
-| V+150 | 156128 / 156120 / 156126 | 2.81 (6267) / 2.01 (2922) / 1.48 (2420) | 1649 / 1633 / 1158 | 11.2 / 6.91 / 4.62 | 1.163 / 1.152 / 1.145 |
-| V-150 | 151700 / 151690 / 151695 | 2.60 (6131) / 1.70 (2465) / 1.21 (2068) | 4685 / 4784 / 3842 | 10.7 / 6.46 / 4.28 | 1.285 / 1.273 / 1.265 |
-| +180+80 | 245831 / 245830 / 245830 | 3.70 (11162) / 2.64 (6035) / 2.19 (5238) | 4591 / 3660 / 2934 | 8.46 / 8.47 / 8.46 | 1.911 / 1.892 / 1.882 |
-| H+400 on | 407034 / 406988 / 407000 | 2.90 (6895) / 2.43 (5529) / 2.28 (5171) | 2127 / 1951 / 1844 | 15.8 / 8.06 / 4.50 | 3.571 / 3.562 / 3.560 |
+| motion | rest > 8: stock / repair / stocknb | line MAE (> 8) | line > 24 | tight > 24 | outer 2 MAE | all but outer 2 MAE |
+|---|---|---|---|---|---|---|
+| H+400 | 406894 / 406843 / 406856 | 2.82 (7005) / 2.43 (5518) / 2.17 (5122) | 1485 / 1505 / 1321 | 2102 / 1947 / 1819 | 15.8 / 8.07 / 4.51 | 3.640 / 3.634 / 3.631 |
+| V+150 | 156128 / 156120 / 156126 | 2.81 (6267) / 2.01 (2922) / 1.48 (2420) | 1149 / 1175 / 861 | 1649 / 1633 / 1158 | 11.2 / 6.91 / 4.62 | 1.163 / 1.152 / 1.145 |
+| V-150 | 151700 / 151690 / 151695 | 2.60 (6131) / 1.70 (2465) / 1.21 (2068) | 853 / 809 / 519 | 4685 / 4784 / 3842 | 10.7 / 6.46 / 4.28 | 1.285 / 1.273 / 1.265 |
+| +180+80 | 245831 / 245830 / 245830 | 3.70 (11162) / 2.64 (6035) / 2.19 (5238) | 2269 / 2067 / 1711 | 4591 / 3660 / 2934 | 8.46 / 8.47 / 8.46 | 1.911 / 1.892 / 1.882 |
+| H+400 on | 407034 / 406988 / 407000 | 2.90 (6895) / 2.43 (5529) / 2.28 (5171) | 1546 / 1503 / 1372 | 2127 / 1951 / 1844 | 15.8 / 8.06 / 4.50 | 3.571 / 3.562 / 3.560 |
 
   In every motion the repair equals stock on pre-repaired frames bit for bit; "rest" is stock's to a few dozen pixels
-  (the inset added 13 to 25% there); the line's region is between stock and the ideal, closer to the ideal; the outer
+  (the inset added 13 to 25% there); in the line's region MAE and > 8 fall from stock's to near the ideal, while > 24
+  barely moves (two motions a little above stock, H+400 1485 -> 1505, V+150 1149 -> 1175; the ideal is lower in every
+  motion): the large errors there are the stretched rows' wrong content, not the dark border; the outer
   two rows are much nearer the border-free truth (and therefore 2.3 times further from the bordered one, which is what
   the repaired real frames show too). Against stocknb the repair differs in 6000 to 9000 pixels by more than 4 codes,
   all in the outer two rows, the line's bands and the "tight" rows (the samples whose taps fall in the stretched rows),
@@ -1112,8 +1119,8 @@ What a run of b1 (or b2) has to show, HDR, as c7c (step 6b's procedure):
    harmless (a page fault here would point at the descriptor or the tiling at the buffer's last 64 KiB blocks).
 2. First line `fsr: hook variant FSR_HOOK=copy (c7: ..., HUD layer, FSR_EDGE=0, FSR_BORDER=repair)` (b2: `..., FSR_DM=1,
    FSR_BORDER=repair)`), `LSFG lists: 2447 2447 2447 / 2447 2447 2447  game only 223 223 words`, the copy armed by itself, the fresh count all fresh in play, no failed check.
-3. The picture's border, standing and turning: no dark frame at the screen's edges, on real and generated frames alike
-   (a screenshot standing still: its outer two rows equal the third).
+3. The picture's border, standing and turning: no dark frame at the screen's edges, on real and generated frames alike.
+   A screenshot (a 1920x1080 JPEG) cannot show two 4K rows exactly; the capture's border line below can.
 4. Captures at a fast turn with the picture coming in from the right: `check-hud.py --hdr` with "HUD left alone",
    `border of the current frame (FSR_BORDER=repair): repaired` (a stock capture: `dark border`), and the `edge line`
    share of the generated frame near the current frame's (c5/c7c stock: 40% and 83% against 9% and 13%).
