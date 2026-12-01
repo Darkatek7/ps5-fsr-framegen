@@ -1,11 +1,11 @@
-/* Menoli boot3 - na abertura: 3o buffer de tela (intercepta o registro dos buffers do jogo,
- * acrescentando um nosso no mesmo conjunto) + reduz o heap de render ("transient") do GTA VI na abertura, para sobrar
- * memoria direta livre (para a frame gen). Nao altera arquivos: so a memoria do processo.
+/* Menoli boot3 - at start-up: third display buffer (intercepts the registration of the game's buffers,
+ * adding one of ours to the same set) + shrinks GTA VI's render heap ("transient") at start-up, to leave
+ * free direct memory (for the frame gen). Changes no files: only the process's memory.
  *
- * Fluxo: rodar com o jogo FECHADO -> espera o GTA VI abrir (ate 10 min) -> congela o processo
- * (SIGSTOP) -> confere os bytes originais e que o heap ainda nao foi criado -> troca
- * 0x2d80 paginas (728 MB) por HEAP_PAGES -> descongela. Log em /data/lpz/boot3.txt
- * Baseado nos enderecos publicados pelo ps5-fpsunlocker-gta6 (base_highres). */
+ * Flow: run with the game CLOSED -> waits for GTA VI to start (up to 10 min) -> stops the process
+ * (SIGSTOP) -> checks the original bytes and that the heap has not been created yet -> replaces
+ * 0x2d80 pages (728 MB) by HEAP_PAGES -> resumes it. Log in /data/lpz/boot3.txt
+ * Based on the addresses published by ps5-fpsunlocker-gta6 (base_highres). */
 #include <sys/types.h>
 #include <sys/sysctl.h>
 #include <sys/user.h>
@@ -21,7 +21,7 @@
 #include <time.h>
 #include <ps5/kernel.h>
 #ifdef FOUR_BUF
-#include "cave4.h"   /* versao Private: 3o e 4o buffer (quadro extra quando o jogo atrasa) */
+#include "cave4.h"   /* Private version: third and fourth buffer (extra frame when the game is late) */
 #else
 #include "cave.h"
 #endif
@@ -35,12 +35,12 @@ static void notify(const char *msg) {
 }
 #define BASE            0x400000UL
 #define HEAP_IMM        (BASE + 0x3e0fb70)   /* b8 50350000 (Pro) bb 802d0000 (base) */
-#define HEAP_CREATED    (BASE + 0xe3d1f20)   /* qword: paginas do heap, 0 ate ser criado */
-#define HEAP_PAGES_STOCK 0x2d80u             /* 728 MB em paginas de 64 KB */
+#define HEAP_CREATED    (BASE + 0xe3d1f20)   /* qword: heap pages, 0 until it is created */
+#define HEAP_PAGES_STOCK 0x2d80u             /* 728 MB in pages of 64 KB */
 #ifdef FOUR_BUF
-#define POOL_CUT         0xA000000ULL        /* 160 MB: 2 buffers de tela (64) + MihawkGen (94) */
+#define POOL_CUT         0xA000000ULL        /* 160 MB: 2 display buffers (64) + MihawkGen (94) */
 #else
-#define POOL_CUT         0x8000000ULL        /* 128 MB tirados do pool principal */
+#define POOL_CUT         0x8000000ULL        /* 128 MB taken from the main pool */
 #endif
 #ifdef LPZ_FSR   /* FSR test build: its sequence is larger than 96 MiB; tools/fsr/build-test.sh writes the cut it needs */
 #include "fsr_pool.h"
@@ -80,10 +80,10 @@ static int write_code(pid_t pid, intptr_t addr, const void *buf, size_t len) {
   kernel_mprotect(pid, pg, n, old);
   return rc;
 }
-/* com o processo congelado: 1 = aplicado, 0 = ainda nao carregado (tentar de novo), <0 = desistir */
+/* with the process stopped: 1 = applied, 0 = not loaded yet (try again), <0 = give up */
 static int try_patch(pid_t pid) {
   uint8_t cur[10]; uint64_t created = 0;
-  if (kernel_proc_copyout(pid, HEAP_IMM, cur, sizeof cur)) return 0;      /* eboot ainda nao mapeado */
+  if (kernel_proc_copyout(pid, HEAP_IMM, cur, sizeof cur)) return 0;      /* eboot not mapped yet */
   if (cur[0] == 0 && cur[5] == 0) return 0;
   if (memcmp(cur, STOCK, 10)) {
     fprintf(g_log, "bytes do heap diferentes: "); for (int i = 0; i < 10; i++) fprintf(g_log, "%02x", cur[i]);
@@ -91,8 +91,8 @@ static int try_patch(pid_t pid) {
   }
   if (kernel_proc_copyout(pid, HEAP_CREATED, &created, 8)) return 0;
   if (created) { fprintf(g_log, "tarde demais: heap ja criado (%lu paginas)\n", created); return -2; }
-  /* memoria para a frame gen: tirada do POOL PRINCIPAL do jogo (streaming, 6236 MB), como o
-   * unlocker faz no base_highres; o heap de render fica no tamanho original (resolucao maior). */
+  /* memory for the frame gen: taken from the game's MAIN POOL (streaming, 6236 MB), as the
+   * unlocker does in base_highres; the render heap keeps its original size (higher resolution). */
   static const uint32_t POOL_RVAS[10] = {0xc7a3e1u, 0xc7a627u, 0x148f3b7u, 0x64a230eu, 0x67a2cf2u,
                                          0x8480de4u, 0x84811d7u, 0x85443a4u, 0x8b032ecu, 0x8b03968u};
   const uint64_t POOL_STOCK = 0x185c00000ULL, POOL_NEW = POOL_STOCK - POOL_CUT;
@@ -109,7 +109,7 @@ static int try_patch(pid_t pid) {
   fprintf(g_log, "pool principal: %lu -> %lu MB rc=%d (heap de render original, %u MB)\n",
           POOL_STOCK >> 20, POOL_NEW >> 20, rc, HEAP_PAGES_STOCK / 16);
   if (rc != 0) return -3;
-  /* rotina do 3o buffer + troca da chamada do registro */
+  /* third-buffer routine + replacement of the registration call */
   uint8_t h[5]; kernel_proc_copyout(pid, CAVE_HOOK, h, 5);
   if (memcmp(h, CAVE_ORIG, 5)) { fprintf(g_log, "chamada do registro diferente: %02x%02x%02x%02x%02x\n", h[0], h[1], h[2], h[3], h[4]); return -5; }
   static const uint8_t zero[0x80];
@@ -124,11 +124,11 @@ static int try_patch(pid_t pid) {
   fprintf(g_log, "3o buffer: rotina rc=%d gancho rc=%d confere=%d\n", r1, r2, ok);
   return ok ? 1 : -6;
 }
-/* Correcoes do jogo trazidas do gtavi-unlockfps (PPSA38500 01.002.001), so as correcoes:
- *  close_fix   - CE-108255-1 ao fechar o jogo: pula a checagem sincrona SAVEDATAA00/SPACECHECK00.dat
- *  weather_fix - devolve a variacao de clima
- * Cada trecho so e escrito se estiver com os bytes originais; se ja estiver corrigido (pelo desbloqueador),
- * fica como esta. Grupo com bytes desconhecidos ou misturados: nao mexe. */
+/* Game fixes taken from gtavi-unlockfps (PPSA38500 01.002.001), only the fixes:
+ *  close_fix   - CE-108255-1 when closing the game: skips the synchronous SAVEDATAA00/SPACECHECK00.dat check
+ *  weather_fix - brings back the weather variation
+ * Each piece is written only if it holds the original bytes; if it is already fixed (by the unlocker),
+ * it stays as it is. A group with unknown or mixed bytes: left alone. */
 struct fix_site { uint32_t rva; uint8_t len; uint8_t orig[20], patch[20]; };
 static const struct fix_site CLOSE_FIX[] = {
   {0x65742c0u, 7, {0x48,0x8d,0x9d,0x54,0xfe,0xff,0xff}, {0x31,0xdb,0xe9,0x49,0x04,0x00,0x00}},   /* lea rbx,[rbp-0x1ac] -> xor ebx,ebx; jmp */
@@ -142,29 +142,29 @@ static const struct fix_site WEATHER_FIX[] = {
   {0x14e742cu, 6, {0x44,0x0f,0xb7,0x4c,0xfe,0x10}, {0x41,0xb9,0xb5,0x00,0x00,0x00}},
   {0x14e7421u, 9, {0x48,0x8b,0x74,0xd6,0x08,0x48,0x8d,0x3c,0xbf}, {0x6b,0xc0,0x43,0x66,0x0f,0x1f,0x44,0x00,0x00}},
 };
-/* graficos para a frame gen (enderecos do GTA VI 01.002.001; so aplica se o original bater):
- *   motion blur desligado (o borrao estraga o quadro gerado), sombras e volumetricos mais leves (folga de GPU
- *   para a frame gen manter os 30 FPS do jogo). Achados publicados pelo GTA VI FPS Unlocker (leomars32012-cyber). */
+/* graphics for the frame gen (addresses of GTA VI 01.002.001; applied only if the original matches):
+ *   motion blur off (the blur spoils the generated frame), lighter shadows and volumetrics (GPU headroom
+ *   for the frame gen to keep the game's 30 FPS). Findings published by GTA VI FPS Unlocker (leomars32012-cyber). */
 static const struct fix_site MB_FIX[] = {
   {0x4067792u, 6, {0x8a,0x80,0x28,0x05,0x00,0x00}, {0x30,0xc0,0x90,0x90,0x90,0x90}},   /* motion blur: mov al,[rax+0x528] -> xor al,al */
-  {0x64bbf36u, 6, {0x8a,0x80,0x28,0x05,0x00,0x00}, {0x30,0xc0,0x90,0x90,0x90,0x90}},   /* motion blur (2o) */
+  {0x64bbf36u, 6, {0x8a,0x80,0x28,0x05,0x00,0x00}, {0x30,0xc0,0x90,0x90,0x90,0x90}},   /* motion blur (2nd) */
 };
-/* modo Performance (padrao; menu: Graphics): sombras e volumetricos mais leves. Native: como o jogo vem */
+/* Performance mode (default; menu: Graphics): lighter shadows and volumetrics. Native: as the game ships */
 static const struct fix_site GFX_FIX[] = {
-  {0x3f74417u, 6, {0x8b,0x83,0x64,0x0c,0x00,0x00}, {0xb8,0x01,0x00,0x00,0x00,0x90}},   /* sombras: mapa tier 1 (1280) */
-  {0x3f741b9u, 6, {0x8b,0x83,0xa8,0x0d,0x00,0x00}, {0x31,0xc0,0x90,0x90,0x90,0x90}},   /* volumetricos (raymarch) tier 0 */
-  {0x3f741c5u, 6, {0x8b,0x83,0xa4,0x0d,0x00,0x00}, {0x31,0xc0,0x90,0x90,0x90,0x90}},   /* volumetricos (luz) tier 0 */
+  {0x3f74417u, 6, {0x8b,0x83,0x64,0x0c,0x00,0x00}, {0xb8,0x01,0x00,0x00,0x00,0x90}},   /* shadows: map tier 1 (1280) */
+  {0x3f741b9u, 6, {0x8b,0x83,0xa8,0x0d,0x00,0x00}, {0x31,0xc0,0x90,0x90,0x90,0x90}},   /* volumetrics (raymarch) tier 0 */
+  {0x3f741c5u, 6, {0x8b,0x83,0xa4,0x0d,0x00,0x00}, {0x31,0xc0,0x90,0x90,0x90,0x90}},   /* volumetrics (light) tier 0 */
 };
-/* resolucao interna: TAA2U::Update() vira "escala fixa" (18 bytes): mov eax,<escala>; mov [rdi+0x90],eax;
- * mov [rdi+0x94],eax; ret. A frame gen foi feita para 60% (2304x1296 numa saida 4K). */
+/* internal resolution: TAA2U::Update() becomes "fixed scale" (18 bytes): mov eax,<scale>; mov [rdi+0x90],eax;
+ * mov [rdi+0x94],eax; ret. The frame gen was made for 60% (2304x1296 at a 4K output). */
 static struct fix_site g_res_fix = {0x62eadc0u, 18,
   {0xc4,0xe2,0x79,0x18,0x05,0x23,0x0c,0x99,0x03,0xc5,0xf8,0x13,0x87,0x90,0x00,0x00,0x00,0xc3}, {0}};
-static int read_res_pct(void) {   /* "res_pct=" no config do LPZ (menu: Render resolution); padrao 60 */
+static int read_res_pct(void) {   /* "res_pct=" in the LPZ config (menu: Render resolution); default 60 */
   int v = 60; FILE *c = fopen("/data/lpz/config.txt", "r");
   if (c) { char l[128]; while (fgets(l, sizeof l, c)) if (!strncmp(l, "res_pct=", 8)) v = atoi(l + 8); fclose(c); }
   return v >= 50 && v <= 67 ? v : 60;
 }
-static int read_native_gfx(void) {   /* "graficos_nativos=1" no config do LPZ (menu: Graphics = Native) */
+static int read_native_gfx(void) {   /* "graficos_nativos=1" in the LPZ config (menu: Graphics = Native) */
   int v = 0; FILE *c = fopen("/data/lpz/config.txt", "r");
   if (c) { char l[128]; while (fgets(l, sizeof l, c)) if (!strncmp(l, "graficos_nativos=", 17)) v = atoi(l + 17); fclose(c); }
   return v != 0;
@@ -175,7 +175,7 @@ static void build_res_fix(int pct) {
   g_res_fix.patch[0] = 0xb8; memcpy(g_res_fix.patch + 1, &b, 4); memcpy(g_res_fix.patch + 5, tail, 13);
 }
 static void apply_fix_group(pid_t pid, const struct fix_site *s, int n, const char *name) {
-  int orig = 1, done = 1; uint8_t cur[sizeof s->orig];   /* mesmo tamanho dos bytes guardados (antes 10: o de 18 estourava) */
+  int orig = 1, done = 1; uint8_t cur[sizeof s->orig];   /* same size as the saved bytes (before 10: the 18-byte one overflowed) */
   for (int i = 0; i < n; i++) {
     if (s[i].len > sizeof cur) { fprintf(g_log, "%s: tamanho invalido\n", name); return; }
     if (kernel_proc_copyout(pid, BASE + s[i].rva, cur, s[i].len)) { fprintf(g_log, "%s: leitura falhou\n", name); return; }
@@ -202,14 +202,14 @@ int main(void) {
 #endif
   long start = ms_now(); pid_t pid = -1;
 #ifdef WAIT_FOREVER
-  for (;;) { pid = find_game(); if (pid > 0) break; usleep(2000); }   /* modo automatico: espera o jogo para sempre */
+  for (;;) { pid = find_game(); if (pid > 0) break; usleep(2000); }   /* automatic mode: waits for the game forever */
 #else
   while (ms_now() - start < 600000) { pid = find_game(); if (pid > 0) break; usleep(1000); }
 #endif
   if (pid <= 0) { fprintf(g_log, "o jogo nao abriu em 10 min\n"); fclose(g_log); notify("LPZ Framegen: timed out"); return 1; }
   fprintf(g_log, "pid=%d achado em %ld ms\n", pid, ms_now() - start);
   int r = 0, tries = 0;
-  for (; tries < 5000; tries++) {                       /* ate ~5 s de tentativas */
+  for (; tries < 5000; tries++) {                       /* up to ~5 s of attempts */
     int frozen = !kill(pid, SIGSTOP);
     r = try_patch(pid);
     if (frozen) kill(pid, SIGCONT);
@@ -217,7 +217,7 @@ int main(void) {
     usleep(1000);
   }
   fprintf(g_log, "resultado=%d tentativas=%d\n", r, tries);
-  if (r != 0) { int frozen = !kill(pid, SIGSTOP);         /* correcoes do jogo (do desbloqueador) */
+  if (r != 0) { int frozen = !kill(pid, SIGSTOP);         /* game fixes (from the unlocker) */
     apply_fix_group(pid, CLOSE_FIX, 1, "close_fix (fechar o jogo)");
     apply_fix_group(pid, WEATHER_FIX, 7, "weather_fix (clima)");
 #ifdef LPZ_FSR   /* FSR test: with /data/lpz/fsr_blur the game's motion blur stays on (a late reader of the motion vectors) */

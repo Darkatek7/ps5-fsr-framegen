@@ -1,8 +1,8 @@
-/* Menoli auto - maestro residente da frame gen do GTA VI.
- * Fica rodando: dispara o boot3 (espera o jogo abrir e aplica heap + 3o buffer na abertura) e,
- * quando o 3o buffer estiver registrado, dispara o MihawkGen (ligado ate o jogo fechar).
- * Um elf so: o boot3 e o MihawkGen vao embutidos aqui (.incbin) e sao enviados da memoria ao carregador local
- * (127.0.0.1:9021). Nada precisa ficar em /data/lpz/bin. */
+/* Menoli auto - resident conductor of the GTA VI frame gen.
+ * Keeps running: launches boot3 (waits for the game to start and applies heap + third buffer at start-up) and,
+ * once the third buffer is registered, launches MihawkGen (on until the game closes).
+ * One elf only: boot3 and MihawkGen are embedded here (.incbin) and sent from memory to the local loader
+ * (127.0.0.1:9021). Nothing has to stay in /data/lpz/bin. */
 #include <sys/types.h>
 #include <sys/sysctl.h>
 #include <sys/user.h>
@@ -42,14 +42,14 @@ static intptr_t sym(pid_t pid, const char *lib, const char *name) {
 #include <arpa/inet.h>
 static FILE *g_log;
 static void logf2(const char *msg) { if (g_log) { fprintf(g_log, "%s\n", msg); fflush(g_log); } }
-/* os dois payloads embutidos (caminhos passados pelo build: -DBOOT3_ELF / -DMIHAWK_ELF) */
+/* the two embedded payloads (paths passed by the build: -DBOOT3_ELF / -DMIHAWK_ELF) */
 #define STR2(x) #x
 #define STR(x) STR2(x)
 #define EMBED(name, file) __asm__(".section .rodata\n.balign 16\n.global " #name "\n" #name ":\n.incbin \"" file "\"\n" \
   ".global " #name "_end\n" #name "_end:\n.previous\n"); extern const unsigned char name[], name##_end[];
 EMBED(elf_boot3, STR(BOOT3_ELF))
 EMBED(elf_mihawk, STR(MIHAWK_ELF))
-/* manda um ELF (da memoria) para o carregador local (elfldr) */
+/* sends an ELF (from memory) to the local loader (elfldr) */
 static int launch(const unsigned char *p, const unsigned char *end) {
   int s = socket(AF_INET, SOCK_STREAM, 0); if (s < 0) return -2;
   struct sockaddr_in a; memset(&a, 0, sizeof a); a.sin_family = AF_INET; a.sin_port = htons(9021); a.sin_addr.s_addr = htonl(0x7f000001);
@@ -58,11 +58,11 @@ static int launch(const unsigned char *p, const unsigned char *end) {
   while (p < end) { size_t n = end - p > 65536 ? 65536 : (size_t)(end - p); ssize_t w = write(s, p, n); if (w <= 0) { rc = -4; break; } p += w; }
   close(s); return rc;
 }
-/* estado da rotina do 3o buffer (boot3): 2 = pronto, 3 = jogo em HDR com "hdr=0" no config (nada acrescentado) */
+/* state of the third-buffer routine (boot3): 2 = ready, 3 = game in HDR with "hdr=0" in the config (nothing added) */
 static uint32_t third_buffer_state(pid_t pid) {
   uint32_t st = 0; kernel_proc_copyout(pid, BASE + 0xE7C6F80, &st, 4); return st;
 }
-/* o desbloqueador (gtavi-unlockfps: FPS 30, resolucao, sombras, volumetricos, motion blur, correcoes) ja roda? */
+/* is the unlocker (gtavi-unlockfps: FPS 30, resolution, shadows, volumetrics, motion blur, fixes) already running? */
 static int unlocker_running(void) {
   int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PROC, 0}; size_t sz = 0; int found = 0;
   if (sysctl(mib, 4, NULL, &sz, NULL, 0)) return 0;
@@ -75,23 +75,23 @@ int main(void) {
   mkdir("/data/lpz", 0777);
   g_log = fopen("/data/lpz/auto.txt", "w");
   logf2("lpz framegen auto: residente");
-  /* o que a frame gen precisa do GTA VI FPS Unlocker agora vem no proprio LPZ (boot3). Se ele estiver rodando junto,
-   * ele pode destravar o FPS (o padrao dele e fps=60) e brigar com as mesmas correcoes: avisa. */
+  /* what the frame gen needs from the GTA VI FPS Unlocker now comes with LPZ itself (boot3). If it is running alongside,
+   * it may unlock the FPS (its default is fps=60) and fight over the same fixes: warn. */
   if (unlocker_running()) { logf2("aviso: GTA VI FPS Unlocker rodando junto (nao e preciso)"); notify("LPZ Framegen: GTA VI FPS Unlocker is not needed - remove it from autoload"); }
   notify("LPZ Framegen: automatic frame generation active");
   for (int ciclo = 1; ; ciclo++) {
     char line[160];
-    /* 1. sem jogo: dispara o boot3 (ele espera o jogo para sempre) */
-    while (find_game() > 0) sleep(2);              /* (se ligou com o jogo aberto, espera ele fechar) */
+    /* 1. no game: launch boot3 (it waits for the game forever) */
+    while (find_game() > 0) sleep(2);              /* (if started with the game open, wait for it to close) */
     int r = launch(elf_boot3, elf_boot3_end);
     snprintf(line, sizeof line, "ciclo %d: boot3 disparado rc=%d", ciclo, r); logf2(line);
     if (r) { sleep(10); continue; }
-    /* 2. espera o jogo abrir e o 3o buffer ser registrado */
+    /* 2. wait for the game to start and the third buffer to be registered */
     pid_t pid = -1;
     for (;;) { pid = find_game(); if (pid > 0) break; sleep(1); }
     int ok = 0;
-    /* rede de seguranca: o boot3 congela o jogo (SIGSTOP) para aplicar as correcoes; se ele cair no meio, o jogo
-     * ficaria parado para sempre. Nos primeiros 30 s, manda SIGCONT a cada segundo (sem efeito se ja esta rodando). */
+    /* safety net: boot3 stops the game (SIGSTOP) to apply the fixes; if boot3 dies halfway, the game
+     * would stay stopped forever. For the first 30 s, send SIGCONT every second (no effect if it is already running). */
     int hdr = 0;
     for (int t = 0; t < 600 && find_game() == pid; t++) {
       if (t >= 3 && t < 30) kill(pid, SIGCONT);
@@ -107,7 +107,7 @@ int main(void) {
     if (hdr) {
       notify("LPZ Framegen: off in HDR (hdr=0 in /data/lpz/config.txt)");
     } else if (ok) {
-      sleep(8);                                     /* deixa a abertura assentar */
+      sleep(8);                                     /* let the start-up settle */
       if (find_game() == pid) {
         r = launch(elf_mihawk, elf_mihawk_end);
         snprintf(line, sizeof line, "ciclo %d: frame gen disparada rc=%d", ciclo, r); logf2(line);
@@ -115,7 +115,7 @@ int main(void) {
     } else {
       notify("LPZ Framegen: third buffer missing, frame generation not started");
     }
-    /* 3. espera o jogo fechar */
+    /* 3. wait for the game to close */
     while (find_game() == pid) sleep(2);
     snprintf(line, sizeof line, "ciclo %d: jogo fechou", ciclo); logf2(line);
     sleep(2);

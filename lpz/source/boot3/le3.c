@@ -1,4 +1,4 @@
-/* Menoli regtest - injetor. Log em /data/menoli/regtest.txt */
+/* Menoli regtest - injector. Log in /data/menoli/regtest.txt */
 #include <sys/types.h>
 #include <sys/sysctl.h>
 #include <sys/user.h>

@@ -74,7 +74,7 @@ int main(void) {
   dumpfile(game, BASE + 0xE7BB000, 0x2000, "/data/lpz/hdrscan_data_e7bb000.bin");
   dumpfile(game, BASE + 0xE3BE000, 0x2000, "/data/lpz/hdrscan_data_e3be000.bin");
   uint64_t gb[8]; for (int i = 0; i < 8; i++) { uint64_t e[4] = {0}; kernel_proc_copyout(game, BASE + 0xE3BEE20 + i * 32, e, 32); gb[i] = e[0]; }
-  /* varredura dos descritores T# (como o ext_scan do LPZ) */
+  /* scan of the T# descriptors (like LPZ's ext_scan) */
   int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_VMMAP, game}; size_t msz = 0;
   if (sysctl(mib, 4, NULL, &msz, NULL, 0)) { fprintf(f, "vmmap erro\n"); fclose(f); return 0; }
   msz = msz * 4 / 3; char *map = malloc(msz);
@@ -98,7 +98,7 @@ int main(void) {
         uint32_t w1 = wv[i + 1], w2 = wv[i + 2], w3 = wv[i + 3];
         uint64_t base = ((uint64_t)wv[i] << 8) | ((uint64_t)(w1 & 0xff) << 40);
         int isdisp = 0; for (int q = 0; q < 8; q++) if (gb[q] && base == gb[q]) isdisp = 1;
-        if (isdisp && wv[i]) {                      /* qualquer descritor que aponta para um buffer de tela */
+        if (isdisp && wv[i]) {                      /* any descriptor that points to a display buffer */
           int j; for (j = 0; j < nh; j++) if (!memcmp(hits[j].d, wv + i, 32)) { hits[j].n++; break; }
           if (j == nh && nh < 256) { memcpy(hits[nh].d, wv + i, 32); hits[nh].n = 1; hits[nh].first = e->kve_start + off + i * 4ULL; nh++; }
         }

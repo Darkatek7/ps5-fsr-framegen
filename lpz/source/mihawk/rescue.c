@@ -1,4 +1,4 @@
-/* Menoli resgate - pede a parada da rotina interp (libera a memoria) e restaura o gancho. */
+/* Menoli resgate - requests the stop of the interp routine (frees the memory) and restores the hook. */
 #include <sys/types.h>
 #include <sys/sysctl.h>
 #include <sys/user.h>

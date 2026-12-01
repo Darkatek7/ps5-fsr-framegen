@@ -1,14 +1,14 @@
-/* Menoli - menu de configuracao da frame gen (logica no injetor; desenho no menu.comp).
- * O injetor le o controle (gancho no scePadReadState do jogo), cuida das combinacoes de 3 botoes,
- * monta o texto do menu em mh_state.ui e grava as escolhas em /data/lpz/config.txt.
- * Incluido em main.c (usa kernel_proc_copyin/out, MH_STATE_ADDR e a struct mh_state). */
+/* Menoli - the frame gen's settings menu (logic in the injector; drawing in menu.comp).
+ * The injector reads the controller (hook on the game's scePadReadState), handles the 3-button combinations,
+ * builds the menu's text in mh_state.ui and writes the choices to /data/lpz/config.txt.
+ * Included in main.c (uses kernel_proc_copyin/out, MH_STATE_ADDR and struct mh_state). */
 #pragma once
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
 
-/* botoes do scePadReadState */
+/* scePadReadState's buttons */
 #define BT_UP 0x10u
 #define BT_RIGHT 0x20u
 #define BT_DOWN 0x40u
@@ -35,7 +35,7 @@ static const struct combo COMBOS[] = {
 #define NCOMBOS ((int)(sizeof COMBOS / sizeof COMBOS[0]))
 
 static const char *SHARP_NAME[] = {"Off", "1 (soft)", "2", "3", "4 (default)", "5", "6 (strong)"};
-static const float SHARP_VAL[] = {-1.0f, 2.0f, 1.5f, 1.1f, 0.7f, 0.45f, 0.2f};   /* RCAS: escala = 2^-valor */
+static const float SHARP_VAL[] = {-1.0f, 2.0f, 1.5f, 1.1f, 0.7f, 0.45f, 0.2f};   /* RCAS: scale = 2^-value */
 #define NSHARP 7
 static const int RES_VAL[] = {50, 55, 60, 65, 67};
 #define NRES 5
@@ -43,7 +43,7 @@ static const int RES_VAL[] = {50, 55, 60, 65, 67};
 struct settings {
   int fg, modo, res, sharp, fila, fps, c_menu, c_fg, fluxo, preset, gfx;   /* res, sharp, c_menu, c_fg, fluxo: indices; gfx: 0 Performance, 1 Native */
 };
-static struct settings g_set = {1, 7, 2, 4, 3, 0, 0, 1, 0, 1, 0};   /* padrao: Equilibrado (MihawkGen + Guard, fila 3), sem FPS na tela */   /* fila = fila_max: 2 menos atraso, 3 equilibrado, 0 sem limite */
+static struct settings g_set = {1, 7, 2, 4, 3, 0, 0, 1, 0, 1, 0};   /* default: Balanced (MihawkGen + Guard, queue 3), no FPS on the display */   /* fila = fila_max: 2 less latency, 3 balanced, 0 no limit */
 static const int FLUXO_PCT[] = {50, 65, 75};
 #ifdef LPZ_FSR      /* FSR test build: mode 8 is the FSR test sequence, chosen only through the config ("modo=fsrteste") */
 #define MODO_IS_FSR(m) ((m) == 8)
@@ -56,12 +56,12 @@ static const int FLUXO_PCT[] = {50, 65, 75};
 #endif
 static const char *const MODO_CFG[] = {"mihawk", "lossless", "qualidade", "vetores", "captura", "hibrido", "guard", "mihawkguard" MODO_FSR_CFG};
 static const char *const MODO_NAME[] = {"MihawkGen (no Guard)", "Lossless", "Lossless Quality", "Game vectors", "Capture (test)", "Lossless + vectors", "Lossless + Guard", "MihawkGen + Guard" MODO_FSR_NAME};
-/* ordem no menu (Qualidade e Captura so pelo config) */
+/* order in the menu (Quality and Capture only through the config) */
 static const int MODO_CICLO[] = {6, 7, 1, 0};
 #define NCICLO 4
-#define NMODO 4   /* o 5o (captura) so pelo config */
+#define NMODO 4   /* the 5th (capture) only through the config */
 #define NFLUXO 3
-/* PRESETS: o que a maioria precisa escolher. Mudar algo nas avancadas vira "Personalizado". */
+/* PRESETS: what most people need to choose. Changing something in the advanced ones turns it into "Custom". */
 struct preset { const char *name, *d1, *d2; int modo, fila, lsfg; };
 static const struct preset PRESETS[] = {
   {"Best image",      "Lossless + Guard, very smooth.",         "Requires Lossless Scaling.",              6, 3, 1},
@@ -72,21 +72,21 @@ static const struct preset PRESETS[] = {
 #define NPRESET 4
 #define PRESET_CUSTOM 3
 #ifdef NO_LSFG
-static int g_has_lsfg = 0;   /* versao de distribuicao: so MihawkGen */
+static int g_has_lsfg = 0;   /* distribution version: only MihawkGen */
 #else
-static int g_has_lsfg = 1;   /* Lossless disponivel (shaders do Lossless.dll do jogador) */
+static int g_has_lsfg = 1;   /* Lossless available (shaders of the player's Lossless.dll) */
 #endif
 static void preset_apply(int i) { if (PRESETS[i].modo >= 0) { g_set.modo = PRESETS[i].modo; g_set.fila = PRESETS[i].fila; } g_set.preset = i; }
-static int preset_guess(void) {   /* config antigo, sem preset: acha o que bate */
+static int preset_guess(void) {   /* old config, without preset: finds the one that matches */
   for (int i = 0; i < PRESET_CUSTOM; i++) if (PRESETS[i].modo == g_set.modo && PRESETS[i].fila == g_set.fila) return i;
   return PRESET_CUSTOM;
 }
-static int g_res_boot = 2, g_gfx_boot;                             /* resolucao com que o jogo abriu */
-static int g_vg_stage = 2;   /* vetores do jogo: 1 = so medir/projetar/preencher (gerado = copia do atual), 2 = completo */
-static int g_vg_hold = 0;    /* vetores do jogo: frame gen segurada ate achar as texturas definitivas */
-static int g_ib = 0;  /* desligado: no PS5 o INDIRECT_BUFFER vindo da lista do jogo travou a abertura */                                   /* lista por INDIRECT_BUFFER (lista_ib=0 desliga) */
+static int g_res_boot = 2, g_gfx_boot;                             /* resolution the game started with */
+static int g_vg_stage = 2;   /* game vectors: 1 = only measure/project/fill (generated = copy of the current), 2 = complete */
+static int g_vg_hold = 0;    /* game vectors: frame gen held back until the definitive textures are found */
+static int g_ib = 0;  /* off: on the PS5 the INDIRECT_BUFFER coming from the game's list hung the start-up */                                   /* list by INDIRECT_BUFFER (lista_ib=0 switches it off) */
 static int g_hdr_fg = 1;   /* "hdr=0": no frame generation when the game runs in HDR (boot3 reads it; kept here so a save does not drop it) */
-static int g_modo_saved = 0, g_fluxo_saved = 0;        /* modo/fluxo gravados: so depois de 10 s rodando sem problema */
+static int g_modo_saved = 0, g_fluxo_saved = 0;        /* saved mode/flow: only after 10 s of running without trouble */
 
 #define CFG_PATH "/data/lpz/config.txt"
 
@@ -120,7 +120,7 @@ static void settings_load(void) {
     }
     fclose(c);
   }
-  if (!g_has_lsfg && g_set.modo != 0 && g_set.modo != 7 && !MODO_IS_FSR(g_set.modo)) { g_set.modo = 7; if (PRESETS[g_set.preset].lsfg) g_set.preset = 1; }   /* sem Lossless: MihawkGen + Guard */
+  if (!g_has_lsfg && g_set.modo != 0 && g_set.modo != 7 && !MODO_IS_FSR(g_set.modo)) { g_set.modo = 7; if (PRESETS[g_set.preset].lsfg) g_set.preset = 1; }   /* without Lossless: MihawkGen + Guard */
   if (!g_has_lsfg && PRESETS[g_set.preset].lsfg) g_set.preset = 1;
   if (!have_preset) g_set.preset = preset_guess();
   if (g_set.preset != PRESET_CUSTOM) preset_apply(g_set.preset);
@@ -136,7 +136,7 @@ static void settings_save(void) {
   }
 }
 
-/* ---- texto do menu (UTF-8 no codigo, Latin-1 na tela) */
+/* ---- menu text (UTF-8 in the code, Latin-1 on the display) */
 static uint8_t g_ui[MH_UI_BYTES];
 static void ui_line(int row, int style, const char *utf8) {
   uint8_t *t = g_ui + 64 + row * MH_UI_COLS; int c = 0;
@@ -149,7 +149,7 @@ static void ui_line(int row, int style, const char *utf8) {
   }
   g_ui[64 + MH_UI_ROWS * MH_UI_COLS + row] = (uint8_t)style;
 }
-/* item: rotulo a esquerda, valor a direita; o selecionado ganha setas < valor > */
+/* item: label on the left, value on the right; the selected one gets arrows < value > */
 static void ui_item(int row, int sel, const char *label, const char *value) {
   char l[128]; int n = snprintf(l, sizeof l, "   %s", label);
   int vis = 0; for (const char *p = l; *p; p++) if ((*p & 0xc0) != 0x80) vis++;
@@ -163,7 +163,7 @@ static void ui_action(int row, int sel, const char *label) {
   char l[96]; snprintf(l, sizeof l, "   %s", label); ui_line(row, sel ? 2 : 0, l);
 }
 
-/* duas paginas: 0 = principal (presets), 1 = avancadas */
+/* two pages: 0 = main (presets), 1 = advanced */
 enum { IT_FG, IT_PRESET, IT_FPS, IT_ADV, IT_CLOSE, NMAIN };
 enum { AV_MODO, AV_FLUXO, AV_RES, AV_GFX, AV_SHARP, AV_FILA, AV_CMENU, AV_CFG, AV_BACK, NADV };
 static int g_menu_open, g_sel, g_page;
@@ -202,7 +202,7 @@ static void ui_build(void) {
     ui_item(r++, g_sel == AV_FILA, "Latency vs smoothness", g_set.fila == 3 ? "Smoother" : g_set.fila ? "Lower lag" : "Unlimited");
     ui_item(r++, g_sel == AV_CMENU, "Menu shortcut", COMBOS[g_set.c_menu].name);
     ui_item(r++, g_sel == AV_CFG, "On/off shortcut", COMBOS[g_set.c_fg].name);
-    ui_action(r + 1 <= 12 ? r + 1 : r, g_sel == AV_BACK, "<  Back");   /* linha 13 em diante: rodape */
+    ui_action(r + 1 <= 12 ? r + 1 : r, g_sel == AV_BACK, "<  Back");   /* row 13 onwards: footer */
   }
   snprintf(v, sizeof v, "  Quick on/off: %s", COMBOS[g_set.c_fg].name);
   ui_line(13, 3, v);
@@ -210,9 +210,9 @@ static void ui_build(void) {
   ui_line(15, 4, g_msg[0] ? g_msg : "");
 }
 
-/* aplica no jogo o que vale na hora */
+/* applies in the game what takes effect at once */
 static void apply_live(pid_t pid) {
-  /* menu aberto: frame gen em pausa (o quadro anterior nao e mexido -> o menu nao pisca); volta ao fechar */
+  /* menu open: frame gen paused (the previous frame is not touched -> the menu does not flicker); resumes on closing */
   int32_t fg = g_set.fg && !g_vg_hold && !g_menu_open; uint32_t c1 = COMBOS[g_set.c_menu].mask, c2 = COMBOS[g_set.c_fg].mask;
   kernel_proc_copyin(pid, &fg, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, fg_on), 4);
   kernel_proc_copyin(pid, &c1, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, mask_c1), 4);
@@ -229,7 +229,7 @@ static void ui_push(pid_t pid) {
   kernel_proc_copyin(pid, g_ui, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, ui), sizeof g_ui);
 }
 
-/* ---- maquina do controle: chamada a cada ~10 ms com os botoes crus (antes da mascara) */
+/* ---- the controller's state machine: called every ~10 ms with the raw buttons (before the mask) */
 static uint32_t g_prev_b;
 static uint64_t g_hold_menu_ms, g_hold_fg_ms, g_repeat_ms;
 static int g_combo_fired;
@@ -238,7 +238,7 @@ static void menu_tick(pid_t pid, uint32_t b, uint64_t now_ms, FILE *log) {
   uint32_t cm = COMBOS[g_set.c_menu].mask, cf = COMBOS[g_set.c_fg].mask;
   uint32_t pressed = b & ~g_prev_b;
   int changed = 0, live = 0;
-  /* combinacoes: segurar 400 ms */
+  /* combinations: hold for 400 ms */
   if ((b & cm) == cm) { if (!g_hold_menu_ms) g_hold_menu_ms = now_ms; }
   else g_hold_menu_ms = 0;
   if ((b & cf) == cf) { if (!g_hold_fg_ms) g_hold_fg_ms = now_ms; }
@@ -255,7 +255,7 @@ static void menu_tick(pid_t pid, uint32_t b, uint64_t now_ms, FILE *log) {
     notify(g_set.fg ? "LPZ Framegen: frame generation ON" : "LPZ Framegen: frame generation OFF");
     if (log) fprintf(log, "atalho: frame gen %d\n", g_set.fg);
   } else if (g_menu_open && !(b & (BT_L1 | BT_R1))) {
-    /* navegacao (com repeticao ao segurar cima/baixo) */
+    /* navigation (with repeat while holding up/down) */
     uint32_t nav = pressed;
     if (b & (BT_UP | BT_DOWN)) {
       if (pressed & (BT_UP | BT_DOWN)) g_repeat_ms = now_ms + 350;
@@ -297,7 +297,7 @@ static void menu_tick(pid_t pid, uint32_t b, uint64_t now_ms, FILE *log) {
       }
       if (g_set.preset != PRESET_CUSTOM && (g_set.modo != PRESETS[g_set.preset].modo || g_set.fila != PRESETS[g_set.preset].fila)) g_set.preset = PRESET_CUSTOM;
     }
-    if (pressed & BT_CIRCLE) {                         /* O: na pagina avancada volta; na principal salva e fecha */
+    if (pressed & BT_CIRCLE) {                         /* O: on the advanced page goes back; on the main one saves and closes */
       if (g_page) { g_page = 0; g_sel = IT_ADV; changed = 1; }
       else { g_menu_open = 0; settings_save(); changed = live = 1; }
     }
