@@ -21,8 +21,10 @@ passes in that place.
   line at camera turns: a small pass repairs them before FSR reads them.
 - The copy of the motion vectors arms itself about 40 s after the game's start, and menus and the console's
   control center recover by themselves (FSR gets zero vectors while the game's upscaler is not called).
-- Every stage is compared with the same shaders run on the PC (lavapipe) or with a model of the pass
-  (`tools/fsr/check-*.py`).
+- The stages are compared with the same shaders run on the PC (lavapipe) or with a model of the pass
+  (`tools/fsr/check-*.py`): all of them in SDR with the full optical flow; in HDR the vector copy, the game
+  vector field, the disocclusion mask, the HUD rule and the border repair. Not compared in HDR: the
+  interpolation's optical-flow vector field (the cut flow's vectors themselves are as expected on the console).
 
 ## What does not
 

@@ -593,6 +593,16 @@ Still open before anything useful runs:
     play, a pause menu recovered; the current frame's border repaired (100% equal to the third row and column), the
     HUD pixels 100% the current frame. List 5.0 to 6.1 ms, game 33.3 to 33.7 ms a frame. check-hud's ghost measure
     read "between the limits" (1.75) on a flat indoor scene whose control area is small.
+  - **Open: the interpolation's flow vector field in HDR.** A capture build of f1 with `FSR_CAP=ofield` (three
+    captures, the game unharmed): `flow` ok (0 odd vectors of 123415 to 128534 moving blocks: the interpolation
+    reads level 1's scale output) and the constants ok, but `check-fg.py --hdr` could not judge `ofield`: with
+    `FSR_CAP=ofield` alone `sequence.py`'s fallback makes `previous` a capture image, which the injector keeps
+    RGBA8 in HDR, so the previous frame arrives rounded to 8 bits. With that frame widened again the field-bounds
+    test reads 94, 91 and 85% (limit 99%); added noise of the rounding's size explains most of the first gap and a
+    third of the last. That stage was never captured in HDR before, with any flow. Fix the fallback (a capture
+    image that is not a display frame, or the 10-bit format for it) and take it again before trusting either the
+    stage or the check's filter model on 10-bit frames. The released list and the list that ran 30 minutes are
+    the same passes apart from the capture section.
 - **GPU time in heavier scenes.** In the marker run's scene (night, a house with a deck, cutscene cameras) the
   game no longer held 33.3 ms with the `fg` list's 7 ms: 34 to 37 ms on average and 43 to 90% of its frames late,
   from before the first marker was armed. The c4 run at the same house by day: 33.3 ms and 0 to 3% late before
