@@ -1457,6 +1457,13 @@ them) and are reproduced byte for byte only that way; they are upstream's, they 
 Changed by the fix: `of_compute_optical_flow_advanced_v5` (8136 to 8176 bytes), the three edge variants of
 `fi_interpolate`, `fi_debug_view_atlas`, `hud_pair`. Every FSR test build from here on has another hash than before;
 the normal payloads are unchanged.
+
+**The whole search kernel on the console** (o1, `FSR_SEQ=of` built after the fix, HDR, one run of five minutes, four
+captures; `check-of.py`): every stage equal to the model in every texel in all four (both pyramids, the search and the
+filter on levels 6 to 0, the flow from the two level-0 pictures alone: 0 of 126616 blocks differ inside, 0 of 2984 at
+the edge), with 18%, 90%, 99.2% and 99.6% of the blocks moving and vectors to 346 pixels. The list 3.5 to 3.8 ms, as
+before the fix. So the kernel with its 10 words back computes what the short one computed wherever both were compared;
+the paths the missing words broke stay unobserved in both.
 ## The contour line beside a near object (`FSR_SIL=1`, sil1)
 
 ### What the owner saw, and where it comes from

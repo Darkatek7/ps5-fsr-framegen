@@ -630,6 +630,8 @@ Still open before anything useful runs:
     (`repeats`, and a kernel must be found byte for byte in RADV's pipeline cache); **the kernels checked in under
     `lpz/` are cut the old way** (`final`, five `conv_*`: 2 to 10 words short, with branches across) and are
     reproduced only that way: upstream's, they run, left as they are. Every FSR test build has another hash since.
+    The whole search kernel then ran in an `FSR_SEQ=of` build (o1, HDR, four captures, up to 99.6% of the blocks
+    moving, vectors to 346 pixels): every stage equal to the model in every texel, the list 3.5 to 3.8 ms.
   - **The HUD of the previous frame** (`FSR_HUDPREV=1`, h4s, HDR, one run). `ffx-hud.patch` decided "HUD" by the
     current frame's layer alone; the minimap's edge icons slide along its border in a turn, and where the previous
     frame had one that the current layer does not cover it was reprojected as scene (a piece of an icon beside the
