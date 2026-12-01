@@ -1,0 +1,32 @@
+#version 450
+// SPDX-License-Identifier: GPL-3.0-or-later
+// FSR_BORDER=repair (tools/fsr/stream-measure.md, "The frame's border repaired"): PPSA38500's final frames are darker in
+// their two outermost rows and columns. This kernel replaces them, in place, with the third row and column: rows 0 and 1
+// take row 2, rows h-2 and h-1 row h-3, columns 0 and 1 column 2, columns w-2 and w-1 column w-3, the corners the texel
+// (2, 2) and its mirrors. Every texel written takes the texel at (clamp(x, 2, w-3), clamp(y, 2, h-3)), which no thread
+// writes, so the threads need no order among themselves and two threads that write one texel (a corner) write the same
+// value. Run twice on a repaired frame it changes nothing.
+// One thread a column (its two top and two bottom texels) or a row (its two left and two right texels): w + h threads,
+// a 1-D dispatch of 64-thread groups, threads beyond w + h do nothing. Read and written through one storage image
+// binding (imageLoad, imageStore), as LPZ's boxcopy moves texels: the descriptor's format decides the conversion, so
+// the same code serves the display buffers' RGBA8 (SDR) and 2:10:10:10 (HDR), each value back to its own code.
+// The size comes as two push dwords (w, h): tools/fsr/sequence.py passes the display size, 3840 and 2160. Built by
+// tools/fsr/build.py (group "hc") into out/fsr/border_repair.*.
+layout(local_size_x = 64) in;
+layout(binding = 0, rgba8) uniform image2D rw_frame;
+layout(push_constant) uniform Params { int w, h; } pc;
+void main() {
+	int t = int(gl_GlobalInvocationID.x);
+	int w = pc.w, h = pc.h;
+	if (t < w) {                                          // column t: rows 0, 1 and h-2, h-1
+		int x = clamp(t, 2, w - 3);
+		vec4 a = imageLoad(rw_frame, ivec2(x, 2)), b = imageLoad(rw_frame, ivec2(x, h - 3));
+		imageStore(rw_frame, ivec2(t, 0), a); imageStore(rw_frame, ivec2(t, 1), a);
+		imageStore(rw_frame, ivec2(t, h - 2), b); imageStore(rw_frame, ivec2(t, h - 1), b);
+	} else if (t < w + h) {                               // row t - w: columns 0, 1 and w-2, w-1
+		int y = clamp(t - w, 2, h - 3);
+		vec4 a = imageLoad(rw_frame, ivec2(2, y)), b = imageLoad(rw_frame, ivec2(w - 3, y));
+		imageStore(rw_frame, ivec2(0, t - w), a); imageStore(rw_frame, ivec2(1, t - w), a);
+		imageStore(rw_frame, ivec2(w - 2, t - w), b); imageStore(rw_frame, ivec2(w - 1, t - w), b);
+	}
+}

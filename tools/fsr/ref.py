@@ -12,6 +12,7 @@ Every binding of the pass must be given, by the name in its json; constant buffe
   Img(fmt, array)            an image with its texels; Img(fmt, size=(w, h)) one of zeros. fmt: a name of FORMATS.
   (img, level)               a storage binding to one level of an image with mips (Img(..., mips=n))
   bytes                      a constant buffer; Buf(bytes) a storage buffer
+push= a list of push-constant dwords, for a kernel that has them (tools/fsr/*.comp).
 Samplers need not be given. After the call every Img holds what the pass left in it (.levels[i]) and every Buf its
 bytes (.data). Needs the container of tools/fsr/Dockerfile (lavapipe, gcc, the Vulkan headers)."""
 import glob, json, os, subprocess, tempfile
@@ -57,12 +58,15 @@ def binary():
     return _binary
 
 
-def run(name, groups, res):
+def run(name, groups, res, push=None):
     meta = json.load(open(os.path.join(FSR_DIR, name + '.json')))
     icd = glob.glob('/usr/share/vulkan/icd.d/lvp_icd*.json')
     if not icd: raise SystemExit('no lavapipe in /usr/share/vulkan/icd.d: run this in the container of tools/fsr/Dockerfile')
     with tempfile.TemporaryDirectory() as tmp:
         job = ['spv %s' % os.path.join(FSR_DIR, name + '.spv'), 'dispatch %d %d %d' % tuple(groups)]
+        if meta.get('push_bytes', 0) != 4 * len(push or ()):
+            raise SystemExit('%s takes %d bytes of push constants, %d given' % (name, meta.get('push_bytes', 0), 4 * len(push or ())))
+        if push: job.append('push %d %s' % (len(push), ' '.join('%d' % (x & 0xffffffff) for x in push)))
         names, ncb, outs = {}, 0, []
         def declare(r):
             if id(r) in names: return names[id(r)]

@@ -19,6 +19,9 @@ edge=True: fi_interpolate runs as its *_edge variant (tools/fsr/ffx-edge.patch, 
 leaves the frames' outermost two rows and columns out of its samples.
 dm=True: fi_disocclusion_mask runs as its *_dm variant (tools/fsr/ffx-dm.patch, build.py's group fidm), whose off-screen
 test uses the half vector, as fi_interpolate samples. Its pass label stays 'fi_disocclusion_mask'.
+border=True: before everything, tools/fsr/border_repair.comp (build.py's group hc) replaces the two frames' outermost two
+rows and columns by the third, in place (FSR_BORDER=repair of sequence.py, which runs it at the start of the console's
+list): every later pass reads the repaired frames. Labels 'border_repair (prev)' and 'border_repair (cur)'.
 
 given= {pass label: {resource name: array}} stands in for what that pass would write: the pass is not run and the
 resources take the given contents (a list of arrays for an image with mips); every resource the pass writes must be
@@ -205,7 +208,8 @@ def uniform_members(name, index=0):
 
 
 class Chain:
-    def __init__(self, prev, cur, vectors, depth, game=None, given=None, log=print, snapshots=True, search='model', hud=None, edge=False, dm=False):
+    def __init__(self, prev, cur, vectors, depth, game=None, given=None, log=print, snapshots=True, search='model', hud=None, edge=False, dm=False,
+                 border=False):
         self.g = dict(GAME, **(game or {}))
         self.given, self.log, self.snapshots, self.search = dict(given or {}), log, snapshots, search
         for k, v in self.given.items():
@@ -228,6 +232,7 @@ class Chain:
         self.hud = hud is not None                                       # the HUD variants (ffx-hud.patch) of two passes
         self.edge = edge                                                 # fi_interpolate's edge variant (ffx-edge.patch)
         self.dm = dm                                                     # fi_disocclusion_mask's half-vector variant (ffx-dm.patch)
+        self.border = border                                             # the frames' border repaired first (border_repair.comp)
         if self.hud:
             assert hud.shape == (dh, dw, 4) and hud.dtype == np.uint8, (hud.shape, hud.dtype)
             I('hud_layer', 'rgba8', hud)
@@ -274,8 +279,9 @@ class Chain:
         for l in r.levels: l[...] = value
         self.passes.append(dict(name='clear', label='clear ' + name, groups=None, binds=[(name, name)], ms=0, src=src))
 
-    def dispatch(self, kernel, groups, binds, label=None, src=''):
-        """binds: binding name (cb0, cb1 for the constant blocks) -> resource name, (name, level), or bytes."""
+    def dispatch(self, kernel, groups, binds, label=None, src='', push=None):
+        """binds: binding name (cb0, cb1 for the constant blocks) -> resource name, (name, level), or bytes. push: the
+        kernel's push-constant dwords (this directory's own kernels)."""
         label = label or kernel
         meta = json.load(open(os.path.join(ref.FSR_DIR, kernel + '.json')))
         writes = []
@@ -298,11 +304,19 @@ class Chain:
                 elif isinstance(v, tuple): res[k] = (self.res[v[0]], v[1])
                 else: res[k] = self.res[v]
             t = time.time()
-            ref.run(kernel, tuple(groups) + (1,) * (3 - len(groups)), res)
+            ref.run(kernel, tuple(groups) + (1,) * (3 - len(groups)), res, push)
             entry['ms'] = 1000 * (time.time() - t)
         self.passes.append(entry)
         if self.snapshots: self.after[label] = {w: self.get(w) for w in writes}
         self.log('  %-44s groups %-11s %8.0f ms%s' % (label, 'x'.join(map(str, groups)), entry['ms'], '  (given)' if entry.get('given') else ''))
+
+    def repair_border(self):
+        """FSR_BORDER=repair: border_repair.comp on both frames, as the console's list runs it first (tools/fsr/sequence.py):
+        one thread a column or a row, w + h threads in groups of 64, the display size as its two push dwords."""
+        dw, dh = self.g['display']
+        for which in ('prev', 'cur'):
+            self.dispatch('border_repair', (cd(dw + dh, 64), 1), {'rw_frame': which + '_color'}, 'border_repair (%s)' % which,
+                          'tools/fsr/border_repair.comp (FSR_BORDER=repair)', push=[dw, dh])
 
     # the optical flow, ffx_opticalflow.cpp dispatch() :625-940, for an even frame (resourceFrameIndex & 1 == 0)
     def optical_flow(self):
@@ -465,6 +479,9 @@ class Chain:
         self.dispatch(kernel, groups, b, label, src=src)
 
     def run(self):
+        if self.border:
+            self.log('border repair:')
+            self.repair_border()
         self.log('optical flow (%s):' % ref.FSR_DIR)
         self.optical_flow()
         self.log('frame interpolation:')

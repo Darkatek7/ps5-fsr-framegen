@@ -16,6 +16,7 @@
 //     bind <n> sampler                             linear, clamp to edge
 //     out <image> <level> <file>
 //     outbuf <buffer> <file>
+//     push <n> <dword> ...                         n push-constant dwords (decimal or 0x hex), at offset 0
 #include <vulkan/vulkan.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -39,6 +40,7 @@ struct out { int res, isbuf; uint32_t level; char file[512]; VkBuffer buf; void 
 static VkDevice dev; static VkPhysicalDevice phys;
 static struct image images[MAXN]; static struct buffer buffers[MAXN]; static struct bind binds[MAXN]; static struct out outs[MAXN];
 static int nimages, nbuffers, nbinds, nouts;
+static uint32_t push[32], npush;
 
 static VkDeviceMemory alloc(VkMemoryRequirements rq, VkMemoryPropertyFlags want) {
   VkPhysicalDeviceMemoryProperties mp; vkGetPhysicalDeviceMemoryProperties(phys, &mp);
@@ -107,6 +109,9 @@ int main(int argc, char **argv) {
     } else if (!strcmp(word, "outbuf")) {
       struct out *o = &outs[nouts++];
       if (fscanf(job, "%63s %511s", a, o->file) != 2) DIE("outbuf"); o->res = find(a, 1); o->isbuf = 1;
+    } else if (!strcmp(word, "push")) {
+      if (fscanf(job, "%u", &npush) != 1 || npush > 32) DIE("push");
+      for (uint32_t i = 0; i < npush; i++) { if (fscanf(job, "%63s", a) != 1) DIE("push"); push[i] = (uint32_t)strtoul(a, 0, 0); }
     } else DIE("statement %s", word);
   }
   fclose(job);
@@ -166,7 +171,8 @@ int main(int argc, char **argv) {
   }
   VkDescriptorSetLayoutCreateInfo lci = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, 0, 0, nbinds, lb};
   VkDescriptorSetLayout dsl; CHECK(vkCreateDescriptorSetLayout(dev, &lci, 0, &dsl));
-  VkPipelineLayoutCreateInfo pli = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, 0, 0, 1, &dsl};
+  VkPushConstantRange pcr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 4 * npush};
+  VkPipelineLayoutCreateInfo pli = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, 0, 0, 1, &dsl, npush ? 1 : 0, npush ? &pcr : 0};
   VkPipelineLayout pl; CHECK(vkCreatePipelineLayout(dev, &pli, 0, &pl));
   FILE *sf = fopen(spv, "rb"); if (!sf) DIE("cannot read %s", spv);
   fseek(sf, 0, SEEK_END); long slen = ftell(sf); fseek(sf, 0, SEEK_SET);
@@ -195,6 +201,7 @@ int main(int argc, char **argv) {
   }
   vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, 1, &ds, 0, 0);
+  if (npush) vkCmdPushConstants(cmd, pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 4 * npush, push);
   vkCmdDispatch(cmd, gx, gy, gz);
   VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, 0, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT};
   vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, 0, 0, 0);

@@ -730,7 +730,8 @@ int main(void) {
   fprintf(f, "fsr: hook variant FSR_HOOK=marker (k1)\n");
 #elif defined(LPZ_FSR) && defined(FSR_HOOK_COPY) && defined(FSR_CP_FEED)
   /* c7 (tools/fsr/stream-measure.md, step 6): c5 (FSR reads the copy, armed by trigger files) and what c6 added, each
-   * named when it is in the build: FSR_AUTO, FSR_CLEAR, FSR_HUD, FSR_EDGE, FSR_INSET and FSR_DM (only when set), FSR_PROF */
+   * named when it is in the build: FSR_AUTO, FSR_CLEAR, FSR_HUD, FSR_EDGE, FSR_INSET, FSR_DM and FSR_BORDER (only when
+   * set), FSR_PROF */
   fprintf(f, "fsr: hook variant FSR_HOOK=copy (c7: FSR reads the copy, %s, %s%s%s%s)\n",
 #ifdef FSR_CP_SELFARM
           "armed automatically (FSR_AUTO=1)",
@@ -757,6 +758,9 @@ int main(void) {
 #endif
 #ifdef FSR_SEQ_DM                                      /* named only when set, as FSR_INSET */
           ", FSR_DM=1"
+#endif
+#ifdef FSR_SEQ_BORDER                                  /* named only when set, as FSR_INSET */
+          ", FSR_BORDER=repair"
 #endif
           ,
 #ifdef FSR_PROF

@@ -28,6 +28,9 @@
 #   FSR_SEQ=fg ... FSR_DM=1 ...             and fi_disocclusion_mask tests the frames' sample positions with the half
 #                                           vector, as fi_interpolate samples them (ffx-dm.patch; stream-measure.md,
 #                                           "The disocclusion mask's off-screen test")
+#   FSR_SEQ=fg ... FSR_BORDER=repair ...    and the game frames' darker outermost two rows and columns are replaced by the
+#                                           third at the start of every list (border_repair.comp; stream-measure.md, "The
+#                                           frame's border repaired"): FSR's passes as they are see frames without the border
 #   ... FSR_PROF=1 ...                      a GPU clock after every pass and /data/lpz/fsr_prof (step 6; check-prof.py)
 #   With FSR_MV=copy the injector arms the copy by itself (step 6: c6) and the list clears the copy image after use;
 #   FSR_AUTO=0 FSR_CLEAR=0 ...              leave either out: trigger files as in c5, no clear and no fresh records
@@ -79,6 +82,12 @@ case "${FSR_INSET:-}" in
   ''|0) ;;
   *) echo "FSR_INSET: 2 or nothing" >&2; exit 1 ;;
 esac
+case "${FSR_BORDER:-}" in
+  repair) test "${FSR_SEQ:-}" = fg || { echo "FSR_BORDER=repair needs FSR_SEQ=fg" >&2; exit 1; }
+          case "${FSR_EDGE:-}${FSR_INSET:-}" in ''|0|00) ;; *) echo "FSR_BORDER=repair is an alternative to FSR_EDGE=1 and FSR_INSET=2: not built together" >&2; exit 1 ;; esac ;;
+  '') ;;
+  *) echo "FSR_BORDER: repair or nothing" >&2; exit 1 ;;
+esac
 for v in FSR_AUTO FSR_CLEAR; do
   eval "x=\${$v:-}"
   case "$x" in
@@ -95,7 +104,7 @@ case "${FSR_PROF:-}" in
   ''|0) ;;
   *) echo "FSR_PROF: 1 or nothing" >&2; exit 1 ;;
 esac
-HUD_BINS="fi_interpolate_atlas_hud fi_compute_inpainting_pyramid_atlas_hud fi_interpolate_hud fi_compute_inpainting_pyramid_hud hud_window fi_interpolate_edge fi_interpolate_atlas_edge fi_interpolate_hud_edge fi_interpolate_atlas_hud_edge fi_disocclusion_mask_dm fi_disocclusion_mask_atlas_dm"
+HUD_BINS="fi_interpolate_atlas_hud fi_compute_inpainting_pyramid_atlas_hud fi_interpolate_hud fi_compute_inpainting_pyramid_hud hud_window fi_interpolate_edge fi_interpolate_atlas_edge fi_interpolate_hud_edge fi_interpolate_atlas_hud_edge fi_disocclusion_mask_dm fi_disocclusion_mask_atlas_dm border_repair"
 rm -f "$ROOT/out/fsr/of_prepare_luma.bin" "$ROOT/out/fsr/fi_interpolate.bin" "$ROOT/out/fsr/fi_interpolate_atlas.bin" "$ROOT/out/fsr/lsfg_pipe_ft.h" "$ROOT/out/lpz_framegen_fsrtest.elf"
 for k in $HUD_BINS; do rm -f "$ROOT/out/fsr/$k.bin" "$ROOT/out/fsr/$k.json"; done
 # exits 1: four passes are known not to be accepted (scene change histogram, the mip-chain pyramids: fihm's is for the PC)
@@ -105,7 +114,7 @@ test -s "$ROOT/out/fsr/fi_interpolate.bin"
 test -s "$ROOT/out/fsr/fi_interpolate_atlas.bin"
 for k in $HUD_BINS; do test -s "$ROOT/out/fsr/$k.bin"; done
 docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$ROOT:$ROOT" -w "$ROOT/lpz/source/lsfg" \
-  -e LSFG_FSRT="$ROOT/tools/fsr/sequence.py" -e FSR_SEQ="${FSR_SEQ:-of}" -e FSR_PAD_MIB="${FSR_PAD_MIB:-0}" -e FSR_CAP="${FSR_CAP:-}" -e FSR_WIN="${FSR_WIN:-}" -e FSR_GAME="${FSR_GAME:-}" -e FSR_HOOK="${FSR_HOOK:-}" -e FSR_MV="${FSR_MV:-}" -e FSR_HUD="${FSR_HUD:-}" -e FSR_EDGE="${FSR_EDGE:-}" -e FSR_INSET="${FSR_INSET:-}" -e FSR_DM="${FSR_DM:-}" -e FSR_PROF="${FSR_PROF:-}" -e FSR_CLEAR="${FSR_CLEAR:-}" -e FSR_AUTO="${FSR_AUTO:-}" -e LSFG_NAME=FT -e LSFG_OUT="$ROOT/out/fsr" -e LSFG_FSR_DIR="$ROOT/out/fsr" "$IMAGE" python3 -I -B mklsfg.py
+  -e LSFG_FSRT="$ROOT/tools/fsr/sequence.py" -e FSR_SEQ="${FSR_SEQ:-of}" -e FSR_PAD_MIB="${FSR_PAD_MIB:-0}" -e FSR_CAP="${FSR_CAP:-}" -e FSR_WIN="${FSR_WIN:-}" -e FSR_GAME="${FSR_GAME:-}" -e FSR_HOOK="${FSR_HOOK:-}" -e FSR_MV="${FSR_MV:-}" -e FSR_HUD="${FSR_HUD:-}" -e FSR_EDGE="${FSR_EDGE:-}" -e FSR_INSET="${FSR_INSET:-}" -e FSR_DM="${FSR_DM:-}" -e FSR_PROF="${FSR_PROF:-}" -e FSR_BORDER="${FSR_BORDER:-}" -e FSR_CLEAR="${FSR_CLEAR:-}" -e FSR_AUTO="${FSR_AUTO:-}" -e LSFG_NAME=FT -e LSFG_OUT="$ROOT/out/fsr" -e LSFG_FSR_DIR="$ROOT/out/fsr" "$IMAGE" python3 -I -B mklsfg.py
 # the list lint (tools/fsr/listlint.py): the injector's lists and tables of this sequence, built by its own code, checked
 # packet by packet; a finding stops the build
 docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$ROOT:$ROOT" -w "$ROOT" "$IMAGE" \

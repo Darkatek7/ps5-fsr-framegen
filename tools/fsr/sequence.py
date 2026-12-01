@@ -29,6 +29,11 @@
 #                 FSR_DM=1 runs fi_disocclusion_mask as its half-vector variant (tools/fsr/ffx-dm.patch): its off-screen
 #                 test looks where fi_interpolate samples, uv +- v, not uv +- 2 v (stream-measure.md, "The disocclusion
 #                 mask's off-screen test"). One kernel, nothing else changes. Not with FSR_EDGE=1.
+#                 FSR_BORDER=repair runs tools/fsr/border_repair.comp on the current and the previous game frame at the
+#                 start of every list: their darker outermost two rows and columns are overwritten with the third, in the
+#                 display buffers themselves, so every FSR pass (stock, unpatched) sees frames without the border and the
+#                 real frames on screen lose it too (stream-measure.md, "The frame's border repaired"). Two passes, every
+#                 other pass and constant as without it. Not with FSR_EDGE=1 or FSR_INSET=2 (alternatives to it).
 #                 With FSR_MV=copy the list clears the copy image after its last reader, so a flip without a fresh copy
 #                 gives FSR zero vectors, never an old field (step 6); FSR_CLEAR=0 leaves that clear and the records
 #                 the injector counts fresh copies by out (c5's list); FSR_AUTO=0 makes the injector arm the copy by
@@ -67,6 +72,11 @@ assert os.environ.get('FSR_DM', '') in ('', '0', '1'), 'FSR_DM: 1, 0 or nothing'
 assert not DM or SEQ == 'fg', 'FSR_DM=1 needs FSR_SEQ=fg'
 assert not (DM and EDGE), 'FSR_DM=1 and FSR_EDGE=1: not built together'
 PROF = os.environ.get('FSR_PROF', '') not in ('', '0')    # FSR_PROF=1: a GPU clock after every pass (the injector, -DFSR_PROF)
+BORDER = os.environ.get('FSR_BORDER', '')                  # FSR_BORDER=repair: the frames' outer two rows and columns replaced
+assert BORDER in ('', 'repair'), 'FSR_BORDER: repair or nothing'
+assert not BORDER or SEQ == 'fg', 'FSR_BORDER=repair needs FSR_SEQ=fg'
+assert not (BORDER and EDGE), 'FSR_BORDER=repair and FSR_EDGE=1: alternatives, not built together'
+assert not (BORDER and INSET), 'FSR_BORDER=repair and FSR_INSET=2: alternatives, not built together'
 passes.clear(); del images[3:]; CAP = []
 # formats LPZ has no use for; the numbers are the hardware's (GFX10_FORMAT_* in Mesa's gfx10-rsrc.json)
 FMT_R8UI = 5; BPP[FMT_R8UI] = 1                            # 8_UINT: FSR's luma
@@ -105,6 +115,21 @@ LEVELS = 7
 CB_OF = lambda level=0, tf=0, lo=0.0, hi=1000.0: struct.pack('<iiIIIIff', W, H, level, LEVELS, 100, tf, lo, hi).ljust(48, b'\0')
 
 PB(0, 0, OVX, OVY, OVW_, OVH_, SAVE_OV, GAME_PREV); PB(0, 0, MNX, MNY, MNW_, MNH_, SAVE_MN, GAME_PREV)   # previous frame clean again
+BORDER_PASSES = []
+if BORDER:
+    # FSR_BORDER=repair: before anything reads the frames, both game display buffers get their outer two rows and columns
+    # from the third (tools/fsr/border_repair.comp), in place, through one storage image binding each, as boxcopy above
+    # and LPZ's overlay and menu write these buffers already (the injector's descriptor, g_disp_fmt: RGBA8 in SDR,
+    # 2:10:10:10 in HDR). Both in every list: the previous frame was repaired as the current one of the list before
+    # only when that list was one of these, not after a "game only" list or a menu; repairing a repaired frame changes
+    # nothing. The boxes the two copies above restore lie 48 pixels and more from every edge: no texel in common.
+    # The optical flow's "previous" luma pyramid is made from the list before's current frame, repaired by that list.
+    j = json.load(open(os.path.join(FSR_DIR, 'border_repair.json')))
+    assert not j['rejected'] and j['push_bytes'] == 8 and [b['vk'] for b in j['bindings']] == [3], (j['rejected'], j['push_bytes'])
+    EXTRA['fsr_border_repair'] = (2, [3])                  # two push dwords (w, h): the injector passes them as they are
+    for frame in (GAME_CUR, GAME_PREV):
+        BORDER_PASSES.append(len(passes))
+        passes.append(dict(k=K('fsr_border_repair'), gx=cd(W + H, j['local_size'][0]), gy=1, binds=[S(frame)], mode=2, push=[W, H]))
 if SEQ in ('of', 'luma', 'mv', 'in'): PB(0, 0, 0, 0, W, H, GAME_CUR, GAME_GEN)
 
 if SEQ == 'luma':
@@ -436,6 +461,7 @@ else:
                 if INSET: f.write('/* FSR_INSET=%d: FSR\'s colour and interpolation rects inset by %d texels */\n#define FSR_SEQ_INSET %d\n' % (INSET, INSET, INSET))
                 if DM: f.write('/* FSR_DM=1: fi_disocclusion_mask tests the half vector (ffx-dm.patch) */\n#define FSR_SEQ_DM 1\n')
                 if EDGE: f.write('/* FSR_EDGE=1: fi_interpolate leaves the frames\' outermost %d rows and columns out */\n#define FSR_SEQ_EDGE %d\n' % (2, 2))
+                if BORDER: f.write('/* FSR_BORDER=repair: the game frames\' outermost 2 rows and columns replaced by the third */\n#define FSR_SEQ_BORDER 1\n')
             COPYINFO = dict(images=CP_IMG, control=CP_CTL, passes=CP_PASS, size=[RW, RH])
             if FEED: COPYINFO.update(feed=True, alias=CP_ALIAS, fed='game_vectors', flip='flip_vectors')
         # The capture: FSR_CAP's stages, every item they read or write (tools/fsr/fgcap.py plan), copied into linear
@@ -543,6 +569,7 @@ else:
         INFO['edge'] = 2 if EDGE else 0
         INFO['dm'] = 1 if DM else 0                       # FSR_DM: fi_disocclusion_mask_atlas_dm (check-fg.py runs the _dm kernel)
         INFO['inset'] = G['rect_inset']                   # FSR_INSET (also in game and constants)
+        if BORDER: INFO['border'] = dict(mode=BORDER, passes=BORDER_PASSES, rows=2)   # FSR_BORDER=repair (absent without it)
         if HUD: INFO['hud'] = dict(layer=-22, threshold=0.02, kernels=sorted({fgcap.console_kernel(e['name']) for e in rec.passes if '_hud' in e['name']}),
                                    window=[HX, HY, HW, HH] if HUDCAP else None)
     assert images[-1]['sw'] == 0                          # last in memory: an image only bounded copies write
