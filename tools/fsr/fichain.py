@@ -1,0 +1,472 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""FSR 3's frame interpolation, every pass, on the PC: the optical flow and then the interpolation, as the SDK's host
+code schedules them, each pass the SPIR-V of out/fsr (or LSFG_FSR_DIR) run on lavapipe through tools/fsr/ref.py.
+
+    c = Chain(prev_rgba8, cur_rgba8, game_vectors, game_depth, game=dict(near=0.15))
+    c.run()
+    c.images['output']                       the generated frame, RGBA8
+    c.after['fi_game_motion_vector_field']   copies of what that pass wrote, by resource name
+    c.passes, c.cb_fi_rows, c.cb_of_rows      what was dispatched, bound and put in the constant blocks
+
+Inputs: the two frames as (H, W, 4) uint8 (R, G, B, A, the display buffers' order), or as (H, W) uint32 words of the
+display's 2:10:10:10 format in HDR (R in bits 0..9; the frames and the output are then rgb10a2), the game's motion vectors as
+(h, w, 2) float16 and its depth as (h, w) float32, both at render size. Everything game specific is in GAME (or the
+game= overrides); the defaults are what is known of PPSA38500 (tools/fsr/check-mv.py and the game's own upscaler call).
+
+hud= the game's HUD layer, (H, W, 4) uint8 at display size (RGBA8 in HDR too): fi_interpolate and the colour pyramid
+then run as their *_hud variants (tools/fsr/ffx-hud.patch, built by build.py's group fihm), which leave the HUD alone.
+edge=True: fi_interpolate runs as its *_edge variant (tools/fsr/ffx-edge.patch, build.py's groups fie and fihme), which
+leaves the frames' outermost two rows and columns out of its samples.
+
+given= {pass label: {resource name: array}} stands in for what that pass would write: the pass is not run and the
+resources take the given contents (a list of arrays for an image with mips); every resource the pass writes must be
+there (c.after[label] after a run has exactly that form). Keyed by pass, because several resources are written by more
+than one pass (output and inpainting_mask, the pyramid, the counters, the flow levels). So a console capture of one
+stage can be fed to the next. {'optical_flow': array} skips the whole optical flow. Pass labels: c.passes[i]['label'];
+resource names: RESOURCES below. The clears are not replaceable.
+
+Sources (FidelityFX SDK v2.4.0, MIT): host order, sizes, clears and constants from
+framegeneration/fsr3/internal/ffx_frameinterpolation.cpp, ffx_opticalflow.cpp and ffx_provider_fsr3framegeneration.cpp;
+each value carries the line it comes from (cb_fi_rows, cb_of_rows). Not run: scene change detection (its histogram
+pass needs TG_SIZE on the console; here its result image is zero, so FSR never sees a cut), the debug view.
+The optical flow's search is check-of.py's numpy model, not the kernel: see Chain.search_model.
+
+What lavapipe does differently from the console: f32 -> f16 conversions (the vector fields' packing, the rg16f dilated
+vectors, the rgba16f pyramid) round to the nearest value here and towards zero on the console."""
+import json, math, os, struct, sys, time
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import ref
+
+F32 = np.float32
+FLT_EPSILON = float(np.finfo(np.float32).eps)
+FI_CPP, OF_CPP, PROV_CPP = 'ffx_frameinterpolation.cpp', 'ffx_opticalflow.cpp', 'ffx_provider_fsr3framegeneration.cpp'
+
+# The game. vectors: the texture's units are render pixels pointing from frame k to frame k-1, so FSR's API scale
+# (motionVectorScale, x and y) is 1, 1; -1, -1 flips them. fov in radians, fov_axis 'vertical' (what FSR takes) or
+# 'horizontal' (then converted with the render size's aspect).
+GAME = dict(render=(2304, 1296), display=(3840, 2160), near=0.05, far=10000.0, infinite=True, inverted=True,
+            fov=0.73, fov_axis='vertical', mv_scale=(1.0, 1.0), meters=1.0, frame_time=33.3,
+            frames_since_reset=100, of_frame_index=100, transfer=0, min_max_luminance=(0.0, 1000.0),
+            of_scale_exact=False)
+OF_LEVELS = 7                                           # OpticalFlowMaxPyramidLevels, ffx_opticalflow.cpp:242; advancedAlgorithmIterations :647
+PYR_MIPS = 11                                           # the inpainting pyramid: display / 2 with a full chain (FI .cpp:413, mip count 0)
+
+RESOURCES = '''prev_color cur_color game_vectors game_depth distortion_field scd confidence luma_prev_<l> luma_cur_<l>
+flow_1_<l> flow_2_<l> optical_flow dilated_depth dilated_motion_vectors reconstructed_depth_previous_frame
+reconstructed_depth_interpolated_frame game_motion_vector_field_x game_motion_vector_field_y
+optical_flow_motion_vector_field_x optical_flow_motion_vector_field_y disocclusion_mask inpainting_pyramid
+inpainting_mask output counters hud_layer'''.split()
+
+
+def cd(a, b): return (a + b - 1) // b
+
+
+_check_of = None
+def check_of():                                         # tools/fsr/check-of.py, whose name is no module name
+    global _check_of
+    if _check_of is None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('check_of', os.path.join(HERE, 'check-of.py'))
+        _check_of = importlib.util.module_from_spec(spec); spec.loader.exec_module(_check_of)
+    return _check_of
+
+
+def f32(x): return float(F32(x))
+
+
+def below(x):                                           # the float one step towards zero
+    return struct.unpack('<f', struct.pack('<I', struct.unpack('<I', struct.pack('<f', x))[0] - 1))[0]
+
+
+def spd_setup(w, h, mips=-1):
+    """ffxSpdSetup (include/gpu/spd/ffx_spd.h:38-70) for the rect (0, 0, w, h): groups, offset, numWorkGroups, mips."""
+    gx, gy = (w - 1) // 64 + 1, (h - 1) // 64 + 1
+    return (gx, gy), (0, 0), gx * gy, mips if mips >= 0 else int(min(math.floor(math.log2(max(w, h))), 12))
+
+
+def vertical_fov(g):
+    if g['fov_axis'] == 'vertical': return g['fov']
+    rw, rh = g['render']
+    return 2 * math.atan(math.tan(g['fov'] / 2) / (rw / rh))
+
+
+def device_to_view(g):
+    """setupDeviceDepthToViewSpaceDepthParams, FI .cpp:819-869, in float as the C++ computes it."""
+    lo, hi = F32(min(g['near'], g['far'])), F32(max(g['near'], g['far']))
+    if g['inverted']: lo, hi = hi, lo                                    # :829-833
+    q = F32(hi / (lo - hi))                                              # :840
+    c = [[q, F32(-1.0 - FLT_EPSILON)], [q, F32(0.0 + FLT_EPSILON)]][g['inverted']][g['infinite']]          # :843-848
+    e = [[F32(q * lo), F32(-lo - FLT_EPSILON)], [F32(q * lo), hi]][g['inverted']][g['infinite']]           # :850-855
+    rw, rh = g['render']
+    aspect = F32(rw / F32(rh))                                           # :861
+    fov = F32(vertical_fov(g))
+    cot = F32(math.cos(0.5 * fov) / math.sin(0.5 * fov))                 # :862
+    a, b = F32(cot / aspect), cot
+    return [f32(-1.0 * c), f32(e * F32(g['meters'])), f32(1.0 / a), f32(1.0 / b)]   # :857-858, :866-867
+
+
+def fi_constants(g):
+    """cbFI (FrameInterpolationConstants, ffx_frameinterpolation_private.h:44-86) as Create, Prepare and Dispatch leave
+    it for this frame: (member, values, 'i'|'u'|'f', source). Prepare stages the same block earlier with the camera of
+    the frame before; the passes it runs read only render size, display size and the vector scale."""
+    rw, rh = g['render']; dw, dh = g['display']
+    of_scale = (1.0 / dw, 1.0 / dh) if g['of_scale_exact'] else (below(1.0 / dw), below(1.0 / dh))
+    fov = vertical_fov(g)
+    aspect = rw / rh
+    tan_half = f32(math.tan(math.atan(math.tan(fov / 2) * aspect) * 2 * 0.5))
+    mvs = g['mv_scale']
+    return [
+        ('renderSize', (rw, rh), 'i', FI_CPP + ':1018-1019 params->renderSize (provider :628-629: prepare renderSize)'),
+        ('displaySize', (dw, dh), 'i', FI_CPP + ':1020-1021 params->displaySize (provider :623-624: presentColor size)'),
+        ('displaySizeRcp', (f32(1.0 / dw), f32(1.0 / dh)), 'f', FI_CPP + ':1022-1023 1 / displaySize'),
+        ('cameraNear', (f32(g['near']),), 'f', FI_CPP + ':1034 params->cameraNear'),
+        ('cameraFar', (f32(g['far']),), 'f', FI_CPP + ':1035 params->cameraFar'),
+        ('colorRectSize', (dw, dh), 'i', FI_CPP + ':1044-1045 interpolationRect size (provider :646-649: the whole presentColor)'),
+        ('Mode', (0,), 'i', FI_CPP + ':1024'),
+        ('reset', (0,), 'i', FI_CPP + ':1025 bReset || bDisjointFrameID: a steady frame'),
+        ('fDeviceToViewDepth', tuple(device_to_view(g)), 'f', FI_CPP + ':857-867 setupDeviceDepthToViewSpaceDepthParams (inverted=%d infinite=%d)' % (g['inverted'], g['infinite'])),
+        ('deltaTime', (f32(g['frame_time']),), 'f', FI_CPP + ':1026 params->frameTimeDelta (provider :635)'),
+        ('HUDLessAttachedFactor', (0,), 'i', FI_CPP + ':1027 no HUD-less colour'),
+        ('distortionFieldSize', (1, 1), 'i', FI_CPP + ':1068-1069 no distortion field'),
+        ('opticalFlowScale', tuple(f32(x) for x in of_scale), 'f', PROV_CPP + ':634 1 / displaySize' + ('' if g['of_scale_exact'] else ', one float step smaller (see tools/fsr/sequence.py)')),
+        ('opticalFlowBlockSize', (8,), 'i', PROV_CPP + ':633 via ' + FI_CPP + ':1031'),
+        ('dispatchFlags', (0,), 'u', FI_CPP + ':1032 no debug flags'),
+        ('maxRenderSize', (rw, rh), 'i', FI_CPP + ':484-485 contextDescription->maxRenderSize (= render size here)'),
+        ('opticalFlowHalfResMode', (0,), 'i', FI_CPP + ':467 never written: 0 from the memset'),
+        ('NumInstances', (0,), 'i', FI_CPP + ':467 never written: 0 from the memset'),
+        ('interpolationRectBase', (0, 0), 'i', FI_CPP + ':1037-1038 (provider :646-647)'),
+        ('interpolationRectSize', (dw, dh), 'i', FI_CPP + ':1039-1040 (provider :648-649)'),
+        ('debugBarColor', (0.0, 1.0, 1.0), 'f', FI_CPP + ':1049 first of debugBarColorSequence (unused without debug flags)'),
+        ('backBufferTransferFunction', (g['transfer'],), 'u', FI_CPP + ':1052 0 = sRGB (SDR)'),
+        ('minMaxLuminance', tuple(f32(x) for x in g['min_max_luminance']), 'f', FI_CPP + ':1053-1054 (unused with transfer 0)'),
+        ('fTanHalfFOV', (tan_half,), 'f', FI_CPP + ':1056-1058 tan of half the horizontal angle from the vertical fov %.4f' % fov),
+        ('fJitter', (0.0, 0.0), 'f', FI_CPP + ':917-918 (Prepare) params->jitterOffset: no jitter known'),
+        ('fMotionVectorScale', (f32(mvs[0] / rw), f32(mvs[1] / rh)), 'f', FI_CPP + ':923-924 (Prepare) motionVectorScale / renderSize (low-res vectors)'),
+        ('colorRectBase', (0, 0), 'i', FI_CPP + ':1042-1043 interpolationRect.left, top'),
+    ]
+
+
+def pyramid_constants(g):
+    """The two cbInpaintingPyramid blocks: {'game' | 'color': (groups, rows)}. The game vector field's pyramid covers
+    the render size, the colour pyramid the display size."""
+    rw, rh = g['render']; dw, dh = g['display']
+    out = {}
+    for key, (w, h), src in (('game', (rw, rh), FI_CPP + ':1198-1211 rect = render size'),
+                             ('color', (dw, dh), FI_CPP + ':1268-1281 rect = display size')):
+        groups, off, nwg, mips = spd_setup(w, h)
+        out[key] = (groups, [('mips', (mips,), 'I', src + ', ffxSpdSetup (ffx_spd.h:60-69)'),
+                             ('numWorkGroups', (nwg,), 'I', src + ', ffxSpdSetup (ffx_spd.h:58)'),
+                             ('workGroupOffset', off, 'I', src + ', ffxSpdSetup (ffx_spd.h:46-47)')])
+        assert mips <= PYR_MIPS, mips
+    return out
+
+
+def of_constants(g, level):
+    """cbOF of the optical flow for one pyramid level."""
+    W, H = g['display']
+    lo, hi = g['min_max_luminance']
+    return [('iInputLumaResolution', (W, H), 'i', OF_CPP + ':491-492 contextDescription.resolution (display size)'),
+            ('uOpticalFlowPyramidLevel', (level,), 'I', OF_CPP + ':842'),
+            ('uOpticalFlowPyramidLevelCount', (OF_LEVELS,), 'I', OF_CPP + ':843'),
+            ('iFrameIndex', (g['of_frame_index'],), 'i', OF_CPP + ':665-673 frames since the reset; above 5 (scene change detection is off anyway)'),
+            ('backbufferTransferFunction', (g['transfer'],), 'I', OF_CPP + ':661'),
+            ('minMaxLuminance', (f32(lo), f32(hi)), 'f', OF_CPP + ':662-663')]
+
+
+def of_spd_constants(g):
+    """cbOF_SPD of the luminance pyramid: (groups, rows)."""
+    W, H = g['display']
+    (sx, sy), off, nwg, mips = spd_setup(W, H, 4)                    # :737-744, ffxSpdSetup(..., 4)
+    return (sx, sy), [('mips', (mips,), 'I', OF_CPP + ':744, :747 ffxSpdSetup(..., 4)'), ('numWorkGroups', (nwg,), 'I', OF_CPP + ':746'),
+                      ('workGroupOffset', off, 'I', OF_CPP + ':748-749'), ('numWorkGroupOpticalFlowInputPyramid', (nwg,), 'I', OF_CPP + ':750')]
+
+
+def pack(members, size, rows, pads=('_pad1', '_pad2', 'pad0_', 'pad1_', 'pad2_')):
+    raw = bytearray(size)
+    for name, v, t, _ in rows:
+        struct.pack_into('<%d%s' % (len(v), {'u': 'I'}.get(t, t)), raw, members[name], *v)
+    missing = set(members) - set(r[0] for r in rows) - set(pads)
+    assert not missing, 'constant members not set: %s' % ', '.join(sorted(missing))
+    return bytes(raw)
+
+
+def uniform_members(name, index=0):
+    return [b for b in json.load(open(os.path.join(ref.FSR_DIR, name + '.json')))['bindings'] if b['kind'] == 'uniform'][index]
+
+
+class Chain:
+    def __init__(self, prev, cur, vectors, depth, game=None, given=None, log=print, snapshots=True, search='model', hud=None, edge=False):
+        self.g = dict(GAME, **(game or {}))
+        self.given, self.log, self.snapshots, self.search = dict(given or {}), log, snapshots, search
+        for k, v in self.given.items():
+            if k != 'optical_flow' and not isinstance(v, dict):
+                raise SystemExit('given: %s is no pass label with a dict of resources (see the docstring)' % k)
+        rw, rh = self.g['render']; dw, dh = self.g['display']
+        self.hdr = prev.dtype == np.uint32                                # HDR: the display buffers' 10-bit words
+        cf = 'rgb10a2' if self.hdr else 'rgba8'
+        assert prev.dtype == cur.dtype and prev.shape == cur.shape and prev.shape[:2] == (dh, dw) and \
+            prev.shape[2:] in (((), (1,)) if self.hdr else ((4,),)), (prev.dtype, prev.shape, cur.shape)
+        assert vectors.shape == (rh, rw, 2) and depth.shape == (rh, rw), (vectors.shape, depth.shape)
+        self.res, self.passes, self.after = {}, [], {}
+        I = self.img
+        I('prev_color', cf, prev); I('cur_color', cf, cur)
+        I('game_vectors', 'rg16f', vectors.astype(np.float16)); I('game_depth', 'r32f', depth.astype(F32))
+        I('distortion_field', 'rg8', size=(1, 1))                        # FI .cpp:422-423 default distortion field, 0
+        I('scd', 'r32ui', size=(3, 1))                                   # scene change detection's output, never written here
+        I('confidence', 'r32f', size=(1, 1))                             # r_optical_flow_confidence: never registered (FI .cpp:559)
+        I('dummy', 'rgba16f', size=(1, 1))                               # pyramid bindings 11 and 12: SPD writes 11 levels
+        self.hud = hud is not None                                       # the HUD variants (ffx-hud.patch) of two passes
+        self.edge = edge                                                 # fi_interpolate's edge variant (ffx-edge.patch)
+        if self.hud:
+            assert hud.shape == (dh, dw, 4) and hud.dtype == np.uint8, (hud.shape, hud.dtype)
+            I('hud_layer', 'rgba8', hud)
+        # cbFI and the two cbInpaintingPyramid blocks
+        self.cb_fi_rows = fi_constants(self.g)
+        fi_cb = uniform_members('fi_interpolate')
+        self.cb_fi = pack(fi_cb['members'], fi_cb['bytes'], self.cb_fi_rows)
+        pyr = uniform_members('fi_compute_inpainting_pyramid', 1)
+        self.cb_pyr_rows = pyramid_constants(self.g)
+        # counters: [COUNTER_SPD, COUNTER_FRAME_INDEX_SINCE_LAST_RESET] (callbacks_hlsl.h:38-39). fi_setup zeroes the
+        # first and adds one to the second, so it holds frames_since_reset afterwards. Below 10 fi_interpolate ignores
+        # the optical flow, at 0 it copies the current frame.
+        self.res['counters'] = ref.Buf(struct.pack('<2I', 0, max(0, self.g['frames_since_reset'] - 1)))
+        cw, ch = cd(dw, 8), cd(dh, 8)
+        scale = [F32(x) for x in dict((r[0], r[1]) for r in self.cb_fi_rows)['opticalFlowScale']]
+        self.flow_size = tuple(int((F32(1) / s) / F32(8)) for s in scale)            # how the shaders size the flow
+        if self.flow_size != (cw, ch):
+            self.log('NOTE  the shaders take the flow as %dx%d with this opticalFlowScale, the flow image is %dx%d' % (self.flow_size + (cw, ch)))
+
+    # resources
+    def img(self, name, fmt, data=None, size=None, mips=1):
+        self.res[name] = im = ref.Img(fmt, data, size=size, mips=mips)
+        return im
+
+    def get(self, name):
+        r = self.res[name]
+        if isinstance(r, ref.Buf): return np.frombuffer(r.data, '<u4').copy()
+        return r.data.copy() if r.mips == 1 else [l[..., 0].copy() if l.shape[2] == 1 else l.copy() for l in r.levels]
+
+    @property
+    def images(self): return {k: self.get(k) for k in self.res}
+
+    def _set(self, name, value):
+        r = self.res[name]
+        if isinstance(r, ref.Buf): r.data = np.asarray(value, '<u4').tobytes(); return
+        levels = value if isinstance(value, (list, tuple)) else [value]
+        for l, v in enumerate(levels):
+            v = np.asarray(v, dtype=r.levels[l].dtype)
+            r.levels[l] = v.reshape(r.levels[l].shape)
+
+    def clear(self, name, value=0, src=''):
+        """A clear job of the SDK's: every level to value (a float's bits for the r32ui depth images)."""
+        r = self.res[name]
+        for l in r.levels: l[...] = value
+        self.passes.append(dict(name='clear', label='clear ' + name, groups=None, binds=[(name, name)], ms=0, src=src))
+
+    def dispatch(self, kernel, groups, binds, label=None, src=''):
+        """binds: binding name (cb0, cb1 for the constant blocks) -> resource name, (name, level), or bytes."""
+        label = label or kernel
+        meta = json.load(open(os.path.join(ref.FSR_DIR, kernel + '.json')))
+        writes = []
+        for b in meta['bindings']:
+            if b['kind'] in ('image', 'buffer') and b['name'].startswith('rw_'):
+                r = binds[b['name']]
+                writes.append(r[0] if isinstance(r, tuple) else r)
+        writes = list(dict.fromkeys(w for w in writes if w != 'dummy'))
+        entry = dict(name=kernel, label=label, groups=tuple(groups), src=src,
+                     binds=[(k, v if isinstance(v, (str, tuple)) else '%d-byte block' % len(v)) for k, v in binds.items()])
+        if label in self.given:
+            missing = set(writes) - set(self.given[label])
+            if missing: raise SystemExit('given %s lacks %s' % (label, ', '.join(sorted(missing))))
+            for w in writes: self._set(w, self.given[label][w])
+            entry.update(ms=0, given=True)
+        else:
+            res = {}
+            for k, v in binds.items():
+                if isinstance(v, bytes): res[k] = v
+                elif isinstance(v, tuple): res[k] = (self.res[v[0]], v[1])
+                else: res[k] = self.res[v]
+            t = time.time()
+            ref.run(kernel, tuple(groups) + (1,) * (3 - len(groups)), res)
+            entry['ms'] = 1000 * (time.time() - t)
+        self.passes.append(entry)
+        if self.snapshots: self.after[label] = {w: self.get(w) for w in writes}
+        self.log('  %-44s groups %-11s %8.0f ms%s' % (label, 'x'.join(map(str, groups)), entry['ms'], '  (given)' if entry.get('given') else ''))
+
+    # the optical flow, ffx_opticalflow.cpp dispatch() :625-940, for an even frame (resourceFrameIndex & 1 == 0)
+    def optical_flow(self):
+        g = self.g
+        W, H = g['display']
+        LS = [(W >> l, H >> l) for l in range(OF_LEVELS)]                # luma pyramid: display size halved (getInternalResourceDescriptions :279-)
+        FS = [(cd(W, 8), cd(H, 8))]                                      # GetOpticalFlowTextureSize :247-252
+        for l in range(1, OF_LEVELS): FS.append(((FS[-1][0] + 1) // 2, (FS[-1][1] + 1) // 2))   # :829-836
+        self.img('optical_flow', 'rg16i', size=FS[0])                    # the shared "optical flow vector", provider :147
+        if 'optical_flow' in self.given:
+            self._set('optical_flow', self.given['optical_flow'])
+            self.log('  optical flow                                  (given)')
+            return
+        for l, (w, h) in enumerate(LS):
+            self.img('luma_prev_%d' % l, 'r8ui', size=(w, h)); self.img('luma_cur_%d' % l, 'r8ui', size=(w, h))
+        for l, (w, h) in enumerate(FS):
+            self.img('flow_1_%d' % l, 'rg16i', size=(w, h)); self.img('flow_2_%d' % l, 'rg16i', size=(w, h))
+        cbof = uniform_members('of_prepare_luma')
+        def cb_of(level):
+            rows = of_constants(g, level)
+            return pack(cbof['members'], cbof['bytes'], rows), rows
+        (sx, sy), spd_rows = of_spd_constants(g)
+        spd = uniform_members('of_compute_luminance_pyramid', 1)
+        cb_spd = pack(spd['members'], spd['bytes'], spd_rows)
+        self.cb_of_rows = dict(cbOF=cb_of(0)[1], cbOF_SPD=spd_rows)
+        # the previous frame's luma pyramid is what this frame's dispatch made a frame earlier: the same two passes
+        for which, color in (('prev', 'prev_color'), ('cur', 'cur_color')):
+            self.dispatch('of_prepare_luma', (cd(cd(W, 2), 16), cd(cd(H, 2), 16)),
+                          {'r_input_color': color, 'rw_optical_flow_input': 'luma_%s_0' % which, 'cb0': cb_of(0)[0]},
+                          'of_prepare_luma (%s)' % which, OF_CPP + ':785-793')
+            b = {'rw_optical_flow_input': 'luma_%s_0' % which, 'cb0': cb_of(0)[0], 'cb1': cb_spd}
+            for l in range(1, OF_LEVELS): b['rw_optical_flow_input_level_%d' % l] = 'luma_%s_%d' % (which, l)
+            self.dispatch('of_compute_luminance_pyramid', (sx, sy), b, 'of_compute_luminance_pyramid (%s)' % which, OF_CPP + ':796-803')
+        # :822-825 for an even frame: the pair by the parity of the level being worked on, the image by the level it is
+        # of (the scale pass writes level l - 1 of level l's pair B, which is level l - 1's pair A)
+        A = lambda l, at=None: 'flow_%d_%d' % (1 if l % 2 == 0 else 2, l if at is None else at)
+        B = lambda l, at=None: 'flow_%d_%d' % (2 if l % 2 == 0 else 1, l if at is None else at)
+        for l in range(OF_LEVELS - 1, -1, -1):
+            cb = cb_of(l)[0]
+            lw, lh = LS[l]; fw, fh = FS[l]
+            search = {'r_optical_flow_input': 'luma_cur_%d' % l, 'r_optical_flow_previous_input': 'luma_prev_%d' % l,
+                      'rw_optical_flow': A(l), 'rw_optical_flow_scd_output': 'scd', 'cb0': cb}
+            if self.search == 'model': self.search_model(l, (cd(cd(lw, 4) * 16, 64), cd(lh, 16)), search, FS[l])
+            else: self.dispatch('of_compute_optical_flow_advanced_v5', (cd(cd(lw, 4) * 16, 64), cd(lh, 16)), search,
+                                'of_search (level %d)' % l, OF_CPP + ':853-866')
+            self.dispatch('of_filter_optical_flow_v5', (cd(fw, 16), cd(fh, 4)),
+                          {'r_optical_flow_previous': A(l), 'rw_optical_flow': B(l) if l else 'optical_flow', 'cb0': cb},
+                          'of_filter (level %d)' % l, OF_CPP + ':869-892')
+            if l:
+                self.dispatch('of_scale_optical_flow_advanced_v5', (cd(FS[l - 1][0], 4), cd(FS[l - 1][1], 4)),
+                              {'r_optical_flow_input': 'luma_cur_%d' % l, 'r_optical_flow_previous_input': 'luma_prev_%d' % l,
+                               'r_optical_flow': B(l), 'rw_optical_flow_next_level': B(l, l - 1), 'rw_optical_flow_scd_output': 'scd', 'cb0': cb},
+                              'of_scale (level %d)' % l, OF_CPP + ':899-917')
+
+    def search_model(self, l, groups, binds, fsize):
+        """STAND-IN for of_compute_optical_flow_advanced_v5 on lavapipe: its reductions (ffxWaveMin, ffxWaveSum and the
+        exchange through sWaveMin[waveId ^ 1]) assume waves of 32 or 64 lanes, and lavapipe's subgroups have 8 or 16,
+        so the kernel computes something else there (on this capture 7 to 15% of the blocks equal). check-of.py's model
+        of the search equals what the console's RADV kernel computed in every texel of two captures; it is run in its
+        place, with what the kernel would read: the two luma levels and the vector the scale pass left in its image."""
+        out = binds['rw_optical_flow']
+        label = 'of_search (level %d)' % l
+        if label in self.given: self._set(out, self.given[label][out]); ms = 0
+        else:
+            co = check_of()
+            t = time.time()
+            hint = None if l == OF_LEVELS - 1 else self.res[out].data.astype(np.int32)
+            v = co.search(self.res['luma_cur_%d' % l].data.astype(np.int32), self.res['luma_prev_%d' % l].data.astype(np.int32), hint, fsize, l == 0)
+            self._set(out, v.astype(np.int16))
+            ms = 1000 * (time.time() - t)
+        self.passes.append(dict(name='of_compute_optical_flow_advanced_v5', label=label, groups=tuple(groups), ms=ms, model=True,
+                                src=OF_CPP + ':853-866', binds=[(k, v if isinstance(v, str) else '%d-byte block' % len(v)) for k, v in binds.items()]))
+        if self.snapshots: self.after[label] = {out: self.get(out)}
+        self.log('  %-44s groups %-11s %8.0f ms  (numpy model of check-of.py, not the kernel)' % (label, 'x'.join(map(str, groups)), ms))
+
+    # the interpolation: ffxFrameInterpolationPrepare (FI .cpp:910-993), then ffxFrameInterpolationDispatch (:995-1350)
+    def interpolation(self):
+        g = self.g
+        rw, rh = g['render']; dw, dh = g['display']
+        fw, fh = cd(dw, 8), cd(dh, 8)
+        I = self.img
+        I('dilated_depth', 'r32f', size=(rw, rh)); I('dilated_motion_vectors', 'rg16f', size=(rw, rh))      # FI .cpp:429-432
+        I('reconstructed_depth_previous_frame', 'r32ui', size=(rw, rh))                                     # :433
+        I('reconstructed_depth_interpolated_frame', 'r32ui', size=(rw, rh))                                 # :410
+        I('game_motion_vector_field_x', 'r32ui', size=(rw, rh)); I('game_motion_vector_field_y', 'r32ui', size=(rw, rh))   # :411-412
+        I('optical_flow_motion_vector_field_x', 'r32ui', size=(fw, fh)); I('optical_flow_motion_vector_field_y', 'r32ui', size=(fw, fh))  # :415-416
+        I('inpainting_pyramid', 'rgba16f', size=(dw // 2, dh // 2), mips=PYR_MIPS)                         # :413
+        I('inpainting_mask', 'r8', size=(dw, dh)); I('disocclusion_mask', 'rg8', size=(rw, rh))             # :418-419
+        I('output', 'rgb10a2' if self.hdr else 'rgba8', size=(dw, dh))   # the generated frame: a display buffer here
+        cb = self.cb_fi
+        depth_clear = 0 if g['inverted'] else struct.unpack('<I', struct.pack('<f', 1.0))[0]
+        rgx, rgy = cd(rw, 8), cd(rh, 8)                                  # :974-975, :1155-1156
+        dgx, dgy = cd(dw, 8), cd(dh, 8)                                  # :1152-1153
+        ogx, ogy = int(F32(dw) / F32(8) + 7) // 8, int(F32(dh) / F32(8) + 7) // 8     # :1158-1159
+        # Prepare
+        self.clear('reconstructed_depth_previous_frame', depth_clear, FI_CPP + ':963-972')
+        self.dispatch('fi_reconstruct_and_dilate', (rgx, rgy),
+                      {'r_input_motion_vectors': 'game_vectors', 'r_input_depth': 'game_depth',
+                       'rw_reconstructed_depth_previous_frame': 'reconstructed_depth_previous_frame',
+                       'rw_dilated_motion_vectors': 'dilated_motion_vectors', 'rw_dilated_depth': 'dilated_depth', 'cb0': cb},
+                      src=FI_CPP + ':977')
+        # Dispatch
+        self.dispatch('fi_setup', (rgx, rgy),
+                      {'r_optical_flow_scd': 'scd', 'rw_game_motion_vector_field_x': 'game_motion_vector_field_x',
+                       'rw_game_motion_vector_field_y': 'game_motion_vector_field_y',
+                       'rw_optical_flow_motion_vector_field_x': 'optical_flow_motion_vector_field_x',
+                       'rw_optical_flow_motion_vector_field_y': 'optical_flow_motion_vector_field_y',
+                       'rw_disocclusion_mask': 'disocclusion_mask', 'cb0': cb, 'rw_counters': 'counters'}, src=FI_CPP + ':1190')
+        for n in ('game_motion_vector_field_x', 'game_motion_vector_field_y', 'optical_flow_motion_vector_field_x', 'optical_flow_motion_vector_field_y'):
+            self.clear(n, 0, FI_CPP + ':1220-1233')
+        self.clear('reconstructed_depth_interpolated_frame', depth_clear, FI_CPP + ':1236-1248')
+        self.dispatch('fi_reconstruct_previous_depth', (rgx, rgy),
+                      {'r_dilated_motion_vectors': 'dilated_motion_vectors', 'r_dilated_depth': 'dilated_depth',
+                       'r_current_interpolation_source': 'cur_color', 'r_input_distortion_field': 'distortion_field',
+                       'rw_reconstructed_depth_interpolated_frame': 'reconstructed_depth_interpolated_frame', 'cb0': cb}, src=FI_CPP + ':1250')
+        self.dispatch('fi_game_motion_vector_field', (rgx, rgy),
+                      {'r_dilated_motion_vectors': 'dilated_motion_vectors', 'r_dilated_depth': 'dilated_depth',
+                       'r_previous_interpolation_source': 'prev_color', 'r_current_interpolation_source': 'cur_color',
+                       'r_input_distortion_field': 'distortion_field', 'rw_game_motion_vector_field_x': 'game_motion_vector_field_x',
+                       'rw_game_motion_vector_field_y': 'game_motion_vector_field_y', 'cb0': cb}, src=FI_CPP + ':1251')
+        self.pyramid('fi_compute_game_vector_field_inpainting_pyramid', 'game',
+                     {'r_game_motion_vector_field_x': 'game_motion_vector_field_x', 'r_game_motion_vector_field_y': 'game_motion_vector_field_y'},
+                     FI_CPP + ':1193-1215, :1253')
+        self.dispatch('fi_optical_flow_vector_field', (ogx, ogy),
+                      {'r_optical_flow': 'optical_flow', 'r_optical_flow_confidence': 'confidence', 'r_dilated_depth': 'dilated_depth',
+                       'r_previous_interpolation_source': 'prev_color', 'r_current_interpolation_source': 'cur_color',
+                       'rw_optical_flow_motion_vector_field_x': 'optical_flow_motion_vector_field_x',
+                       'rw_optical_flow_motion_vector_field_y': 'optical_flow_motion_vector_field_y', 'cb0': cb}, src=FI_CPP + ':1255')
+        self.dispatch('fi_disocclusion_mask', (rgx, rgy),
+                      {'r_game_motion_vector_field_x': 'game_motion_vector_field_x', 'r_game_motion_vector_field_y': 'game_motion_vector_field_y',
+                       'r_reconstructed_depth_previous_frame': 'reconstructed_depth_previous_frame', 'r_dilated_depth': 'dilated_depth',
+                       'r_reconstructed_depth_interpolated_frame': 'reconstructed_depth_interpolated_frame',
+                       'r_inpainting_pyramid': 'inpainting_pyramid', 'r_input_distortion_field': 'distortion_field',
+                       'rw_disocclusion_mask': 'disocclusion_mask', 'cb0': cb}, src=FI_CPP + ':1257')
+        hud, hb = ('_hud', {'r_hud_layer': 'hud_layer'}) if self.hud else ('', {})
+        self.dispatch('fi_interpolate' + hud + ('_edge' if self.edge else ''), (dgx, dgy),
+                      dict({'r_game_motion_vector_field_x': 'game_motion_vector_field_x', 'r_game_motion_vector_field_y': 'game_motion_vector_field_y',
+                            'r_optical_flow_motion_vector_field_x': 'optical_flow_motion_vector_field_x',
+                            'r_optical_flow_motion_vector_field_y': 'optical_flow_motion_vector_field_y',
+                            'r_previous_interpolation_source': 'prev_color', 'r_current_interpolation_source': 'cur_color',
+                            'r_disocclusion_mask': 'disocclusion_mask', 'r_inpainting_pyramid': 'inpainting_pyramid',
+                            'rw_output': 'output', 'rw_inpainting_mask': 'inpainting_mask', 'cb0': cb, 'r_counters': 'counters'}, **hb),
+                      'fi_interpolate', src=FI_CPP + ':1260' + (' (HUD variant)' if hud else '') + (' (edge variant)' if self.edge else ''))
+        self.pyramid('fi_compute_inpainting_pyramid' + hud, 'color', dict({'r_output': 'output', 'r_inpainting_mask': 'inpainting_mask'}, **hb),
+                     FI_CPP + ':1263-1284' + (' (HUD variant)' if hud else ''), 'fi_compute_inpainting_pyramid')
+        self.dispatch('fi_inpainting', (dgx, dgy),
+                      {'r_optical_flow_scd': 'scd', 'r_inpainting_pyramid': 'inpainting_pyramid', 'r_present_backbuffer': 'cur_color',
+                       'r_current_interpolation_source': 'cur_color', 'rw_output': 'output', 'rw_inpainting_mask': 'inpainting_mask', 'cb0': cb},
+                      src=FI_CPP + ':1286 (present backbuffer = current: no HUD-less colour, :1092-1093)')
+
+    def pyramid(self, kernel, key, reads, src, label=None):
+        """One SPD pass into the inpainting pyramid. The SDK has one pyramid resource for both (FI .cpp:413): the game
+        vector field's pyramid lives in it until the colour pyramid overwrites it, as here."""
+        groups, rows = self.cb_pyr_rows[key]
+        pyr = uniform_members(kernel, 1)
+        b = dict(reads)
+        for l in range(13): b['rw_inpainting_pyramid%d' % l] = ('inpainting_pyramid', l) if l < PYR_MIPS else ('dummy', 0)
+        b.update(cb0=self.cb_fi, cb1=pack(pyr['members'], pyr['bytes'], rows), rw_counters='counters')
+        self.dispatch(kernel, groups, b, label, src=src)
+
+    def run(self):
+        self.log('optical flow (%s):' % ref.FSR_DIR)
+        self.optical_flow()
+        self.log('frame interpolation:')
+        self.interpolation()
+        return self
+
+
+# helpers for looking at the results
+def unpack_field(x, y):
+    """The packed vector field (two r32ui images): vector in UV units, high and low priority (0..1), primary, valid."""
+    hi = ((x >> 21) & 1023).astype(F32) / 1023
+    lo = ((x >> 16) & 31).astype(F32) / 31
+    v = np.stack([(x & 0xffff).astype(np.uint16).view(np.float16), (y & 0xffff).astype(np.uint16).view(np.float16)], -1).astype(F32)
+    return dict(vector=v, high=hi, low=lo, primary=(x >> 31) == 1, valid=hi > 0)

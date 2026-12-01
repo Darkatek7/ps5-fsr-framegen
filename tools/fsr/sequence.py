@@ -1,0 +1,540 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The FSR test sequences. This file is not a module: lpz/source/lsfg/mklsfg.py runs it in its own namespace when
+# LSFG_FSRT names it, in place of a sequence of LPZ's (IMG, K, PB, T, S, cd, passes, images, EXTRA, W, H are mklsfg's).
+#
+#   FSR_SEQ=of    (default) FSR 3's optical flow, as ffx_opticalflow.cpp dispatches it, without scene change detection:
+#                 prepare luma, luminance pyramid, then from level 6 down to 0: search, filter, scale to the next level.
+#   FSR_SEQ=fi    the optical flow, then three passes of FSR 3's frame interpolation that need nothing from the game:
+#                 setup, optical flow vector field, interpolation. The result is the generated frame (see FI below).
+#   FSR_SEQ=raw   "fi", and in the capture frame the game's motion vectors and depth as they are and both frames whole:
+#                 what tools/fsr/check-mv.py reads the game's conventions from. Its captures lie behind 256 MiB that
+#                 nothing uses, so it also shows that a sequence of that size is mapped, written and read back.
+#   FSR_SEQ=mv    no FSR pass at all: the game's motion vectors read four ways, its depth and a window of both frames,
+#                 small enough for LPZ's own 128 MiB cut. For finding out how the vectors have to be read (check-mv.py).
+#   FSR_SEQ=in    no FSR pass either: the game's motion vectors and depth and both frames, whole, of one frame: the inputs of
+#                 FSR's frame interpolation, for running its passes on the PC. 96 MiB: just inside LPZ's 128 MiB cut.
+#   FSR_SEQ=luma  only "prepare luma", twice with different constants, next to a copy of its input (check-luma.py).
+#   FSR_SEQ=fg    the optical flow, then FSR 3's frame interpolation complete, in the host's order, with the game's motion
+#                 vectors and depth: FSR's picture in the third display buffer (see FG below; tools/fsr/check-fg.py).
+#                 FSR_HOOK=copy adds the copy of the game's vectors right after its upscaler call (stream-measure.md,
+#                 step 3); FSR_MV=copy with it makes FSR's passes read that copy instead of the texture at the flip (step 4).
+#                 FSR_HUD=layer runs the interpolation and the colour pyramid as their HUD variants (tools/fsr/ffx-hud.patch)
+#                 on the game's HUD layer (-22), and its capture is a window at the display's top right (step 5).
+#                 FSR_EDGE=1 runs fi_interpolate as its edge variant (tools/fsr/ffx-edge.patch): the frames' outermost two
+#                 rows and columns, darker in this game's frames, are left out of its samples (stream-measure.md, step 6).
+#                 With FSR_MV=copy the list clears the copy image after its last reader, so a flip without a fresh copy
+#                 gives FSR zero vectors, never an old field (step 6); FSR_CLEAR=0 leaves that clear and the records
+#                 the injector counts fresh copies by out (c5's list); FSR_AUTO=0 makes the injector arm the copy by
+#                 trigger files only, as c5 (no fsr_copy_tick).
+#                 FSR_CAP names the stages a capture holds (tools/fsr/fgcap.py's STAGES, or "all"), FSR_WIN the window
+#                 of the large images ("640x400", centred in the render size, or "full"), FSR_GAME (JSON) values of
+#                 tools/fsr/fichain.py's GAME other than its defaults.
+#
+# "of" and "luma" leave the picture alone: the third display buffer gets a copy of the current frame, as in LPZ's
+# "none" mode. Creating /data/lpz/capturar runs the passes marked cap=1 for one frame; the injector then writes every
+# linear image and the constants to /data/lpz/fsr/. tools/fsr/check-of.py, check-fi.py and check-luma.py compare
+# those on the PC, with the manifest written here.
+import json
+
+SEQ = os.environ.get('FSR_SEQ', 'of')
+HOOK = os.environ.get('FSR_HOOK', '')                      # FSR_HOOK=copy adds the copy's images and passes (FG only)
+assert HOOK != 'copy' or SEQ == 'fg', 'FSR_HOOK=copy needs FSR_SEQ=fg'
+MV = os.environ.get('FSR_MV', '')                          # FSR_MV=copy: FSR's passes read the copy, not the texture at the flip
+assert MV in ('', 'copy'), 'FSR_MV: copy or nothing'
+FEED = MV == 'copy'
+assert not FEED or HOOK == 'copy', 'FSR_MV=copy needs FSR_SEQ=fg FSR_HOOK=copy'
+CLEAR = FEED and os.environ.get('FSR_CLEAR', '') != '0'   # FSR_CLEAR=0: no clear of the copy image (and no fresh records)
+assert os.environ.get('FSR_CLEAR', '') in ('', '0', '1'), 'FSR_CLEAR: 0, 1 or nothing'
+SELFARM = FEED and os.environ.get('FSR_AUTO', '') != '0'  # FSR_AUTO=0: the injector arms the copy by trigger files only (c5)
+assert os.environ.get('FSR_AUTO', '') in ('', '0', '1'), 'FSR_AUTO: 0, 1 or nothing'
+HUD = os.environ.get('FSR_HUD', '')                        # FSR_HUD=layer: leave the HUD alone, by the game's HUD layer
+assert HUD in ('', 'layer'), 'FSR_HUD: layer or nothing'
+assert not HUD or SEQ == 'fg', 'FSR_HUD=layer needs FSR_SEQ=fg'
+EDGE = os.environ.get('FSR_EDGE', '') not in ('', '0')    # FSR_EDGE=1: fi_interpolate leaves the frames' edge out (ffx-edge.patch)
+assert not EDGE or SEQ == 'fg', 'FSR_EDGE=1 needs FSR_SEQ=fg'
+PROF = os.environ.get('FSR_PROF', '') not in ('', '0')    # FSR_PROF=1: a GPU clock after every pass (the injector, -DFSR_PROF)
+passes.clear(); del images[3:]; CAP = []
+# formats LPZ has no use for; the numbers are the hardware's (GFX10_FORMAT_* in Mesa's gfx10-rsrc.json)
+FMT_R8UI = 5; BPP[FMT_R8UI] = 1                            # 8_UINT: FSR's luma
+FMT_RG16I = 28; BPP[FMT_RG16I] = 4                         # 16_16_SINT: FSR's flow vectors
+FMT_R32UI = 20; BPP[FMT_R32UI] = 4                         # 32_UINT: the interpolation's packed vector fields
+FMT_RG8 = 14; BPP[FMT_RG8] = 2; BLK[2] = (256, 128)        # 8_8_UNORM: its disocclusion mask
+MANIFEST, INFO = [], {}
+def named(img, name, w=None, h=None, **more):              # a linear image the PC reads: its name and its true size
+    MANIFEST.append(dict(index=img, name=name, w=w or images[img]['w'], h=h or images[img]['h'],
+                         stored_w=images[img]['w'], stored_h=images[img]['h'], fmt=images[img]['fmt'], **more))
+    return img
+def FP(name, gx, gy, binds, mode=2, cap=0):                # a pass of FSR's: kernel from out/fsr, types from its json
+    sid = 'fsr_' + name
+    if sid not in EXTRA:
+        j = json.load(open(os.path.join(FSR_DIR, name + '.json')))
+        assert j['push_bytes'] == 0, name
+        assert not j['rejected'], '%s was not accepted by tools/fsr/build.py: %s' % (name, '; '.join(j['rejected']))
+        EXTRA[sid] = (0, [b['vk'] for b in j['bindings']])
+    passes.append(dict(k=K(sid), gx=gx, gy=gy, binds=binds, mode=mode, cap=cap))
+def COPY(src, dst, w, h, mode=2):                          # capture: LPZ's boxcopy only moves texels, whatever the format
+    PB(0, 0, 0, 0, w, h, src, dst, mode); passes[-1]['cap'] = 1
+U = lambda slot: ('U', -100 - slot)
+BUF = lambda slot: ('B', -100 - slot)                      # a storage buffer in a constant slot (the injector: LPZ_FSR)
+ONES = -40                                                 # a texture that reads 1 in every channel (the injector: LPZ_FSR)
+def block(name, values):                                   # a constant buffer of FSR's, by its members' offsets in the SPIR-V
+    b = [x for x in json.load(open(os.path.join(FSR_DIR, name + '.json')))['bindings'] if x['kind'] == 'uniform'][0]
+    raw = bytearray(cd(b['bytes'], 48) * 48)
+    for k, v in values.items():
+        v = v if isinstance(v, (tuple, list)) else (v,)
+        struct.pack_into('<%d%s' % (len(v), 'f' if isinstance(v[0], float) else 'i'), raw, b['members'][k], *v)
+    return bytes(raw)
+# cbOF, 32 bytes in a 48-byte slot: iInputLumaResolution, uOpticalFlowPyramidLevel, uOpticalFlowPyramidLevelCount,
+# iFrameIndex, backbufferTransferFunction, minMaxLuminance. The frame index is fixed: up to 5 FSR treats every frame as
+# a scene change and writes no flow.
+LEVELS = 7
+CB_OF = lambda level=0, tf=0, lo=0.0, hi=1000.0: struct.pack('<iiIIIIff', W, H, level, LEVELS, 100, tf, lo, hi).ljust(48, b'\0')
+
+PB(0, 0, OVX, OVY, OVW_, OVH_, SAVE_OV, GAME_PREV); PB(0, 0, MNX, MNY, MNW_, MNH_, SAVE_MN, GAME_PREV)   # previous frame clean again
+if SEQ in ('of', 'luma', 'mv', 'in'): PB(0, 0, 0, 0, W, H, GAME_CUR, GAME_GEN)
+
+if SEQ == 'luma':
+    LW, LH = W, 2176                                       # 68 groups of 32 rows: nothing is written outside the image
+    LUMA_LIVE, LUMA_CAP = named(IMG(LW, LH, FMT_R8UI, lin=True), 'luma_live'), named(IMG(LW, LH, FMT_R8UI, lin=True), 'luma_tf0')
+    INPUT_COPY = named(IMG(W, H, lin=True), 'input')       # not a capture image: in HDR it keeps the display's 10-bit words
+    LUMA_CAP2 = named(IMG(LW, LH, FMT_R8UI, lin=True), 'luma_tf2')
+    # Slot 0: transfer function 0, the stored values as they are. A buffer of zeros would give the same picture, so
+    # slot 1 selects the scRGB path with a white level of 160: its result differs and depends on both fields.
+    CONSTS_RAW = CB_OF() + CB_OF(0, 2, 0.0, 160.0)
+    FL = lambda dst, cap, slot=0: FP('of_prepare_luma', cd(LW, 32), cd(LH, 32), [T(GAME_CUR), S(dst), U(slot)], 2, cap)
+    FL(LUMA_LIVE, 0)
+    COPY(GAME_CUR, INPUT_COPY, W, H)
+    FL(LUMA_CAP, 1)
+    FL(LUMA_CAP2, 1, 1)
+    CAP = [LUMA_CAP]
+    CAPW, CAPH = LW, LH
+elif SEQ == 'mv':
+    # The game's own textures through the game's descriptors (the injector looks for them when the pipe says need_ext).
+    # LPZ's rawmvf and rawdpf store the bits of what the texture unit returns in RGBA8, which as capture images (CAP)
+    # stay 8-bit in HDR; their push is the texture's size, which the injector fills in for -20 and -21.
+    #   -20  the motion vectors with the first descriptor the injector's scan met (what LPZ's Guard reads)
+    #   -44, -46, -47  the motion vector descriptors the game gave its upscaler in the frames before the capture
+    #        (tools/fsr/upinject.h), the one seen most first; the zero image where there is none
+    # (-41, the scan's with the descriptor's compression switched off, and -42, -43, the two most referenced other
+    # descriptors of the scan's texture, were captured before and are no vector field either.)
+    RW, RH = 2304, 1296
+    NEED_EXT = 1
+    for nm, kern, ref in (('game_vectors', 'rawmvf', -20), ('game_vectors_up0', 'rawmvf', -44), ('game_vectors_up1', 'rawmvf', -46),
+                          ('game_vectors_up2', 'rawmvf', -47), ('game_depth', 'rawdpf', -21)):
+        CAP.append(named(IMG(RW, RH, lin=True), nm))
+        passes.append(dict(k=K(kern), gx=cd(RW, 8), gy=cd(RH, 8), binds=[T(ref), S(CAP[-1])], mode=2, push=[RW, RH], cap=1))
+    CX, CY, CW, CH = (W - 2048) // 2, (H - 1152) // 2, 2048, 1152          # the two frames: not capture images, so 10-bit in HDR
+    for src, nm in ((GAME_PREV, 'previous'), (GAME_CUR, 'current')):
+        PB(CX, CY, 0, 0, CW, CH, src, named(IMG(CW, CH, lin=True), nm, x=CX, y=CY)); passes[-1]['cap'] = 1
+    CAPW, CAPH = RW, RH
+    assert sum(im['size'] for im in images) < 90 << 20     # LPZ's 128 MiB cut leaves 96 MiB after the third display buffer
+elif SEQ == 'in':
+    # Everything FSR's frame interpolation takes from the game, of one frame, whole: its motion vectors and depth as the
+    # scan finds them (-20, -21; a vector field at the flip in SDR only) and the two frames. For FSR's passes on the PC.
+    RW, RH = 2304, 1296
+    NEED_EXT = 1
+    # FSR_PAD_MIB: that much memory nothing uses, before the captures, to try a larger cut from the game's pool by itself
+    [IMG(8192, 8192, FMT_R8) for _ in range(int(os.environ.get('FSR_PAD_MIB', '0')) // 64)]
+    for nm, kern, ref in (('game_vectors', 'rawmvf', -20), ('game_depth', 'rawdpf', -21)):
+        CAP.append(named(IMG(RW, RH, lin=True), nm))
+        passes.append(dict(k=K(kern), gx=cd(RW, 8), gy=cd(RH, 8), binds=[T(ref), S(CAP[-1])], mode=2, push=[RW, RH], cap=1))
+    for src, nm in ((GAME_PREV, 'previous_full'), (GAME_CUR, 'current_full')):
+        PB(0, 0, 0, 0, W, H, src, named(IMG(W, H, lin=True), nm)); passes[-1]['cap'] = 1
+    CAPW, CAPH = RW, RH
+else:
+    assert SEQ in ('of', 'fi', 'raw', 'fg'), SEQ
+    # FSR's own sizes (getInternalResourceDescriptions): luma at display size and six halvings, flow in 8x8 blocks.
+    # Some passes address texels outside these; FSR relies on such stores being dropped and such loads giving 0.
+    # check-of.py's model assumes that and agrees with the console to the last texel, with these (tiled) images.
+    LS = [(W >> l, H >> l) for l in range(LEVELS)]
+    FS = [(cd(W, 8), cd(H, 8))]
+    for l in range(1, LEVELS): FS.append(((FS[-1][0] + 1) // 2, (FS[-1][1] + 1) // 2))
+    images[NULL].update(w=4, h=1)                          # the scene change result: texel (1, 0) is read, and is zero
+    SCD = NULL
+    PYR = [[IMG(w, h, FMT_R8UI) for w, h in LS] for _ in range(3)]          # one pyramid per history variant
+    F1 = [IMG(w, h, FMT_RG16I) for w, h in FS]; F2 = [IMG(w, h, FMT_RG16I) for w, h in FS]
+    OUT = IMG(FS[0][0], FS[0][1], FMT_RG16I)                                 # FSR's shared "optical flow vector"
+    # constants: slots 0..6 are cbOF for each level, slot 7 is cbOF_SPD (mips, numWorkGroups, workGroupOffset,
+    # numWorkGroupOpticalFlowInputPyramid), as ffxSpdSetup gives them for the whole picture
+    SPD_X, SPD_Y = cd(W, 64), cd(H, 64)
+    CONSTS_RAW = b''.join(CB_OF(l) for l in range(LEVELS)) + struct.pack('<8I', 4, SPD_X * SPD_Y, 0, 0, SPD_X * SPD_Y, 0, 0, 0).ljust(48, b'\0')
+    A = lambda l: F1 if l % 2 == 0 else F2                 # ffx_opticalflow.cpp's resource pair, for an even frame
+    B = lambda l: F2 if l % 2 == 0 else F1
+    for h in range(3):                                     # "current" is this variant's pyramid, "previous" the one before
+        cur, prv, m = PYR[h], PYR[(h + 2) % 3], 5 + h
+        FP('of_prepare_luma', cd(cd(W, 2), 16), cd(cd(H, 2), 16), [T(GAME_CUR), S(cur[0]), U(0)], m)
+        FP('of_compute_luminance_pyramid', SPD_X, SPD_Y, [S(x) for x in cur] + [U(0), U(7)], m)
+        for l in range(LEVELS - 1, -1, -1):
+            lw, lh = LS[l]; fw, fh = FS[l]
+            FP('of_compute_optical_flow_advanced_v5', cd(cd(lw, 4) * 16, 64), cd(lh, 16),
+               [T(cur[l]), T(prv[l]), S(A(l)[l]), S(SCD), U(l)], m)
+            FP('of_filter_optical_flow_v5', cd(fw, 16), cd(fh, 4), [T(A(l)[l]), S(B(l)[l] if l else OUT), U(l)], m)
+            if l:
+                FP('of_scale_optical_flow_advanced_v5', cd(FS[l - 1][0], 4), cd(FS[l - 1][1], 4),
+                   [T(cur[l]), T(prv[l]), T(B(l)[l]), S(B(l)[l - 1]), S(SCD), U(l)], m)
+    # capture: copies of this frame's state into linear images. A linear image needs a row of a multiple of 256 bytes,
+    # so most are wider than what they hold; the manifest has the true sizes.
+    LIN = lambda w, h, fmt: IMG(cd(w * BPP[fmt], 256) * 256 // BPP[fmt], h, fmt, lin=True)
+    if SEQ == 'of':
+        PREV_LUMA = named(IMG(W, 2176, FMT_R8UI, lin=True), 'prev_luma_again', W, H)   # 2176: prepare luma's 68 groups of 32 rows
+        C_CUR = [named(LIN(w, h, FMT_R8UI), 'cur_%d' % l, w, h) for l, (w, h) in enumerate(LS)]
+        C_PRV = [named(LIN(w, h, FMT_R8UI), 'prev_%d' % l, w, h) for l, (w, h) in enumerate(LS)]
+        C_A = [named(LIN(w, h, FMT_RG16I), 'search_%d' % l, w, h) for l, (w, h) in enumerate(FS)]
+        C_B = [named(LIN(w, h, FMT_RG16I), 'filter_%d' % l, w, h) for l, (w, h) in enumerate(FS)]
+        for h in range(3):
+            for l, (w, h_) in enumerate(LS):
+                COPY(PYR[h][l], C_CUR[l], w, h_, 5 + h); COPY(PYR[(h + 2) % 3][l], C_PRV[l], w, h_, 5 + h)
+        for l, (w, h_) in enumerate(FS):
+            COPY(A(l)[l], C_A[l], w, h_); COPY(B(l)[l] if l else OUT, C_B[l], w, h_)
+        # the previous frame's luma once more, from the game's previous buffer: it must equal the "previous" pyramid's level 0
+        FP('of_prepare_luma', cd(cd(W, 2), 16), cd(cd(H, 2), 16), [T(GAME_PREV), S(PREV_LUMA), U(0)], 2, 1)
+        CAP = [PREV_LUMA]
+        CAPW, CAPH = W, 2176
+    elif SEQ in ('fi', 'raw'):
+        # FI. FSR 3's frame interpolation is built on the game's motion vectors and depth; the optical flow only corrects
+        # it. This sequence runs the three of its passes that need nothing from the game, as ffxFrameInterpolationDispatch
+        # does, to prove what every pass of it needs here: the 192-byte constant buffer across four slots, the counters
+        # (a storage buffer), 32-bit integer images written with atomics, a clear, and a display buffer as the output.
+        # What stands in for the passes that are missing:
+        #   game vector field   the zero image: no valid vector anywhere, which the interpolation reads as "no motion"
+        #   inpainting pyramid  the zero image: nothing to fill the invalid vectors from
+        #   disocclusion mask   reads 1, "nothing disoccluded". FSR's own setup pass clears it to 0, "everything
+        #                       disoccluded", and then the interpolation ignores the optical flow altogether and blends
+        #                       the two frames; the pass still runs here and clears an image of its own.
+        # So a pixel is the blend of the two frames, pulled toward the flow-compensated colour by 1 - (how alike the two
+        # frames are at this pixel) / (how alike they are along the flow). Not FSR's picture: the first FSR pixels on screen.
+        RW, RH = 2304, 1296                                # the game's render size, as tools/fsr/build.py assumes it
+        OFX, OFY = IMG(FS[0][0], FS[0][1], FMT_R32UI), IMG(FS[0][0], FS[0][1], FMT_R32UI)
+        DUMMY = IMG(64, 64, FMT_R32UI)                     # for bindings a pass has and never touches
+        DISOCC = IMG(RW, RH, FMT_RG8)
+        INPAINT = IMG(W, H, FMT_R8)                        # the interpolation's second output, the inpainting weight
+        # cbFI as ffxFrameInterpolationContextCreate, Prepare and Dispatch fill it. Not set: the camera (near, far,
+        # field of view, depth conversion), jitter, motion vector scale and the frame time, which these passes do not
+        # read. opticalFlowScale is FSR's 1 / display size made one step smaller: the shaders take the flow's size as
+        # int((1 / scale) / block size), and with the rounded 1 / 3840 that is 479.99997 in exact float arithmetic
+        # (not tried on the console; with the smaller scale check-fi.py's model of 480x270 agrees with it).
+        down = lambda x: struct.unpack('<f', struct.pack('<I', struct.unpack('<I', struct.pack('<f', x))[0] - 1))[0]
+        FI = dict(renderSize=(RW, RH), displaySize=(W, H), displaySizeRcp=(1.0 / W, 1.0 / H), colorRectSize=(W, H),
+                  Mode=0, reset=0, HUDLessAttachedFactor=0, distortionFieldSize=(1, 1),
+                  opticalFlowScale=(down(1.0 / W), down(1.0 / H)), opticalFlowBlockSize=8, dispatchFlags=0,
+                  maxRenderSize=(RW, RH), opticalFlowHalfResMode=0, NumInstances=0,
+                  interpolationRectBase=(0, 0), interpolationRectSize=(W, H), backBufferTransferFunction=0,
+                  minMaxLuminance=(0.0, 1000.0), colorRectBase=(0, 0))
+        CB_FI = len(CONSTS_RAW) // 48
+        CONSTS_RAW += block('fi_interpolate', FI)
+        COUNTERS = len(CONSTS_RAW) // 48                   # FSR's two counters, zero at upload: SPD, frames since the last reset
+        CONSTS_RAW += bytes(48)
+        n = images[OFX]['size'] // 4                       # the clear FSR schedules: LPZ's vg_clear zeroes two buffers of EW x EH words
+        assert n % 512 == 0 and images[OFY]['size'] == images[OFX]['size']
+        passes.append(dict(k=K('vg_clear'), gx=cd(512, 8), gy=cd(n // 512, 8), binds=[('B', OFX), ('B', OFY), ('B', DUMMY)],
+                           mode=2, push=[512, n // 512]))
+        FP('fi_setup', cd(RW, 8), cd(RH, 8), [T(SCD), S(DUMMY), S(DUMMY), S(OFX), S(OFY), S(DISOCC), U(CB_FI), SAMP_EDGE, BUF(COUNTERS)])
+        FP('fi_optical_flow_vector_field', cd(FS[0][0], 8), cd(FS[0][1], 8),
+           [T(OUT), T(NULL), T(NULL), T(GAME_PREV), T(GAME_CUR), S(OFX), S(OFY), U(CB_FI), SAMP_EDGE])
+        FP('fi_interpolate', cd(W, 8), cd(H, 8),
+           [T(NULL), T(NULL), T(OFX), T(OFY), T(GAME_PREV), T(GAME_CUR), T(ONES), T(NULL), S(GAME_GEN), S(INPAINT),
+            U(CB_FI), SAMP_EDGE, BUF(COUNTERS)])
+        # capture: the flow, the vector field, and a window of the three frames at full resolution. Not capture images
+        # in LPZ's sense, so in HDR the windows keep the display's 10-bit words.
+        CX, CY, CW, CH = (W - 1536) // 2, (H - 1024) // 2, 1536, 1024
+        if SEQ == 'raw': [IMG(8192, 8192, FMT_R8) for _ in range(4)]     # 256 MiB nothing uses, before every capture
+        C_FLOW = named(LIN(FS[0][0], FS[0][1], FMT_RG16I), 'flow', *FS[0])
+        C_OFX = named(LIN(FS[0][0], FS[0][1], FMT_R32UI), 'field_x', *FS[0])
+        C_OFY = named(LIN(FS[0][0], FS[0][1], FMT_R32UI), 'field_y', *FS[0])
+        C_DIS = named(IMG(1024, 512, FMT_RG8, lin=True), 'disocclusion')
+        C_INP = named(IMG(CW, CH, FMT_R8, lin=True), 'inpainting', x=CX, y=CY)
+        C_WIN = [named(IMG(CW, CH, lin=True), nm, x=CX, y=CY) for nm in ('previous', 'current', 'generated')]
+        COPY(OUT, C_FLOW, *FS[0]); COPY(OFX, C_OFX, *FS[0]); COPY(OFY, C_OFY, *FS[0])
+        COPY(DISOCC, C_DIS, 1024, 512)
+        for src, dst in zip((INPAINT, GAME_PREV, GAME_CUR, GAME_GEN), [C_INP] + C_WIN):
+            PB(CX, CY, 0, 0, CW, CH, src, dst); passes[-1]['cap'] = 1
+        CAP = [C_INP]
+        CAPW, CAPH = CW, CH
+        if SEQ == 'raw':
+            # The game's own textures, read through the game's descriptors (-20 motion vectors, -21 depth; the injector
+            # looks for them when the pipe says need_ext). LPZ's rawmvf and rawdpf store their bits in RGBA8, which as
+            # capture images (CAP) stay 8-bit in HDR. Their push is the texture's size, which the injector fills in.
+            NEED_EXT = 1
+            C_MV, C_DP = named(IMG(RW, RH, lin=True), 'game_vectors'), named(IMG(RW, RH, lin=True), 'game_depth')
+            C_MVU = named(IMG(RW, RH, lin=True), 'game_vectors_plain')      # -41: the same texture without its compression
+            CAP += [C_MVU]
+            for kern, ref, dst in (('rawmvf', -20, C_MV), ('rawdpf', -21, C_DP), ('rawmvf', -41, C_MVU)):
+                passes.append(dict(k=K(kern), gx=cd(RW, 8), gy=cd(RH, 8), binds=[T(ref), S(dst)], mode=2, push=[RW, RH], cap=1))
+            CAP += [C_MV, C_DP]
+            for src, nm in ((GAME_PREV, 'previous_full'), (GAME_CUR, 'current_full')):
+                COPY(src, named(IMG(W, H, lin=True), nm), W, H)
+        INFO = dict(render=[RW, RH], const_slot=CB_FI, counter_slot=COUNTERS,
+                    constants={k: list(v) if isinstance(v, tuple) else v for k, v in FI.items()})
+    else:
+        # FG. FSR 3's frame interpolation, every pass, as tools/fsr/fichain.py runs it on the PC: the pass list is made
+        # from fichain's own (tools/fsr/fgcap.py record()), so order, dispatch sizes, bindings and constant blocks are its
+        # and the SDK's (ffx_frameinterpolation.cpp: Prepare, then Dispatch). What the console does differently:
+        #   the inpainting pyramid is one image without mips (the *_atlas passes of tools/fsr/ffx-atlas.patch, equal to
+        #     the mip chain by tools/fsr/check-atlas.py); like the SDK's pyramid it holds the game vector field's pyramid
+        #     until the colour pyramid overwrites it
+        #   FSR's "output" is the third display buffer (-3): fi_interpolate writes the picture there, the colour pyramid
+        #     reads it as a texture, fi_inpainting changes it in place (it loads and stores the same texel, and writes only
+        #     where the inpainting mask is above FSR's epsilon); its alpha is 1 (tools/fsr/ffx-glslang.patch)
+        #   the clears are LPZ's vg_clear (zeroes, which is what FSR clears to with reversed depth), two images at a time
+        #   where the SDK clears two of the same size one after the other
+        #   the scene change result, the confidence and the distortion field are the zero image; the counters a storage
+        #     buffer in a constant slot, zero at upload, as after FSR's reset (its first ten frames ignore the flow, its
+        #     very first copies the current frame)
+        # The game's motion vectors and depth are read through the game's descriptors (-20, -21): a vector field at the
+        # flip in SDR only (tools/fsr/check-mv.py). The constants are fichain's for fichain.GAME (FSR_GAME overrides) and
+        # static: render size, near, far, field of view and frame time as measured once.
+        import sys
+        sys.path.insert(0, os.path.dirname(os.path.abspath(FSRT)))
+        import fichain, fgcap
+        assert os.path.realpath(fichain.ref.FSR_DIR) == os.path.realpath(FSR_DIR), (fichain.ref.FSR_DIR, FSR_DIR)
+        GSET = {k: tuple(v) if isinstance(v, list) else v for k, v in json.loads(os.environ.get('FSR_GAME') or '{}').items()}
+        G = dict(fichain.GAME, **GSET)
+        assert tuple(G['display']) == (W, H), G['display']
+        RW, RH = G['render']
+        FMT_RG16F = 29; BPP[FMT_RG16F] = 4                 # 16_16_FLOAT: the dilated motion vectors
+        FMT = dict(rgba8=FMT_RGBA8, r8=FMT_R8, rg8=FMT_RG8, rg16f=FMT_RG16F, rgba16f=FMT_RGBA16F, r32f=FMT_R32F, r32ui=FMT_R32UI,
+                   rg16i=FMT_RG16I, raw_mv=FMT_RGBA8, raw_depth=FMT_RGBA8)
+        rec = fgcap.record(G, hud=bool(HUD), edge=EDGE)
+        # constants: cbOF per level and cbOF_SPD (the optical flow above reads slots 0..7), cbFI, the two
+        # cbInpaintingPyramid, the counters. Every block packed by fichain; with fichain's defaults its cbOF are this
+        # file's CB_OF, which the console has run.
+        um = fichain.uniform_members
+        slot = lambda raw: raw.ljust(cd(len(raw), 48) * 48, b'\0')
+        packed = lambda kernel, i, rows: slot(fichain.pack(um(kernel, i)['members'], um(kernel, i)['bytes'], rows))
+        ofc = b''.join(packed('of_prepare_luma', 0, fichain.of_constants(G, l)) for l in range(LEVELS))
+        ofc += packed('of_compute_luminance_pyramid', 1, fichain.of_spd_constants(G)[1])
+        assert fichain.of_spd_constants(G)[0] == (SPD_X, SPD_Y)
+        if not GSET: assert ofc == CONSTS_RAW, 'fichain\'s cbOF are not the ones of CB_OF'
+        CONSTS_RAW = ofc
+        SLOT = {}                                          # a block's bytes -> its slot
+        def put(raw):
+            global CONSTS_RAW
+            SLOT[bytes(raw)] = len(CONSTS_RAW) // 48; CONSTS_RAW += slot(raw)
+            return SLOT[bytes(raw)]
+        CB_FI = put(rec.cb_fi)
+        PYR_SLOT = {}
+        for key in ('game', 'color'):                      # fichain packs with the original pass' members, the console's are the atlas pass'
+            rows = rec.cb_pyr_rows[key][1]
+            a = fichain.pack(um('fi_compute_inpainting_pyramid_atlas', 1)['members'], um('fi_compute_inpainting_pyramid_atlas', 1)['bytes'], rows)
+            assert a == fichain.pack(um('fi_compute_inpainting_pyramid', 1)['members'], um('fi_compute_inpainting_pyramid', 1)['bytes'], rows)
+            PYR_SLOT[key] = put(a)
+        COUNTERS = len(CONSTS_RAW) // 48                   # [SPD's counter, frames since the last reset], zero at upload
+        CONSTS_RAW += bytes(48)
+        def copy_images():
+            """FSR_HOOK=copy's images: the copy images (the bits of the RG16F texels in RGBA8, like rawmvf's captures, which
+            stay 8-bit in HDR) and the control area. With FSR_MV=copy one copy image, and over the same memory a second
+            entry that describes it as what it holds, RG16F (linear, no size of its own): the texture FSR's passes read."""
+            imgs = [named(IMG(RW, RH, lin=True), 'early_vectors.%d' % s, slot=s) for s in range(1 if FEED else 2)]
+            ctl = named(IMG(1024, 16, lin=True), 'copy_control')
+            alias = None
+            if FEED:
+                images.append(dict(images[imgs[0]], fmt=FMT_RG16F, size=0)); alias = len(images) - 1
+                named(alias, 'early_vectors.0.rg16f', alias_of=imgs[0])
+            return imgs, ctl, alias
+        if FEED: CP_IMG, CP_CTL, CP_ALIAS = copy_images()   # before FSR's passes: they read the alias
+        # FSR's resources (FI .cpp:405-433), as fichain makes them
+        RES = dict(prev_color=GAME_PREV, cur_color=GAME_CUR, game_vectors=CP_ALIAS if FEED else -20, game_depth=-21, output=GAME_GEN,
+                   optical_flow=OUT, scd=SCD, confidence=NULL, distortion_field=NULL)
+        if HUD:
+            # the game's HUD layer, LPZ's first "scene without HUD" candidate (the injector's ext_scan: a 4K RGBA8 texture
+            # that is not a display buffer), through the game's descriptor. When the scan found none, the injector binds
+            # the zero image there with every channel select 0 (lp_image_desc with -DFSR_HUD_LAYER, which build-test.sh
+            # passes for FSR_HUD=layer): "no HUD" everywhere.
+            RES['hud_layer'] = -22
+        RFMT = dict(r32f=FMT_R32F, rg16f=FMT_RG16F, r32ui=FMT_R32UI, rg8=FMT_RG8, r8=FMT_R8)
+        for n, r in rec.res.items():
+            if n in RES or n in ('dummy', 'counters', 'inpainting_pyramid') or n.startswith(('luma_', 'flow_')): continue
+            assert r.fmt in RFMT and r.mips == 1, (n, r.fmt, r.mips)
+            RES[n] = IMG(r.w, r.h, RFMT[r.fmt])
+        assert (rec.res['output'].w, rec.res['output'].h) == (W, H) and rec.res['optical_flow'].w == FS[0][0]
+        (AW, AH), ARECTS = fgcap.atlas_layout(W, H)
+        pyr = rec.res['inpainting_pyramid']
+        assert pyr.mips == fichain.PYR_MIPS and [(l.shape[1], l.shape[0]) for l in pyr.levels] == [r[2:] for r in ARECTS], 'atlas layout'
+        RES['inpainting_pyramid'] = ATLAS = IMG(AW, AH, FMT_RGBA16F)
+        DUMMY = IMG(64, 64, FMT_R32UI)                     # vg_clear's third buffer (it zeroes 8 words of it)
+        def console(e, cap=0):
+            """fichain's dispatch e as a pass of the console: the kernel (its *_atlas variant where the pyramid is bound)
+            with the bindings in the order of its json, each the console's image of fichain's resource."""
+            kern = fgcap.console_kernel(e['name'])
+            j = json.load(open(os.path.join(FSR_DIR, kern + '.json')))
+            assert j['bindings'][[b['kind'] for b in j['bindings']].index('uniform')]['bytes'] == 192 and \
+                um(kern)['members'] == um('fi_interpolate')['members'], kern     # cbFI as fichain packs it
+            used, b_, ncb = set(), [], 0
+            for b in j['bindings']:
+                if b['kind'] == 'sampler': b_.append(SAMP_EDGE); continue
+                if b['kind'] == 'uniform':
+                    k = 'cb%d' % ncb; ncb += 1; used.add(k); b_.append(U(SLOT[bytes(e['binds'][k])])); continue
+                if b['name'] == 'rw_inpainting_pyramid_atlas':                   # in place of rw_inpainting_pyramid0..12
+                    used |= {k for k in e['binds'] if k.startswith('rw_inpainting_pyramid')}; b_.append(S(ATLAS)); continue
+                r = e['binds'][b['name']]; used.add(b['name'])
+                if r == 'counters': assert b['kind'] == 'buffer'; b_.append(BUF(COUNTERS)); continue
+                assert b['kind'] in ('texture', 'image') and isinstance(r, str), (kern, b['name'], r)
+                b_.append(T(RES[r]) if b['kind'] == 'texture' else S(RES[r]))
+            assert used == set(e['binds']), (kern, set(e['binds']) - used)
+            FP(kern, e['groups'][0], e['groups'][1], b_, 2, cap)
+            return passes[-1]
+        def clears(names):                                 # vg_clear zeroes two buffers of n words, n a multiple of 512
+            while names:
+                a = names.pop(0); b = names.pop(0) if names and images[RES[names[0]]]['size'] == images[RES[a]]['size'] else a
+                n = images[RES[a]]['size'] // 4
+                assert n % 512 == 0
+                passes.append(dict(k=K('vg_clear'), gx=cd(512, 8), gy=cd(n // 512, 8), binds=[('B', RES[a]), ('B', RES[b]), ('B', DUMMY)],
+                                   mode=2, push=[512, n // 512]))
+        NEED_EXT = 1
+        pending, BY_LABEL = [], {}
+        for e in rec.passes:
+            if e['name'] == 'clear':
+                assert e['value'] == 0, 'vg_clear clears to 0; %s is cleared to %#x' % (e['resource'], e['value'])
+                pending.append(e['resource']); continue
+            clears(pending)
+            BY_LABEL[e['label']] = (e, console(e))
+        assert not pending
+        CHAIN = [dict(kernel=kernels[q['k']]['sid'], groups=[q['gx'], q['gy']]) for q in passes if q['mode'] == 2]
+        COPYINFO = None
+        if HOOK == 'copy':
+            # FSR_HOOK=copy (tools/fsr/stream-measure.md, step 3): the game's motion vectors copied right after its
+            # upscaler call, in the worker's command buffer, by words the injector prepares (tools/fsr/upinject.h). They
+            # need the copy images (copy_images: append n writes n % 2), a control area (records, clocks, tags, saved
+            # registers, the prepared words: the FSR_CP_* layout of uphook.h) and the copy pass for each image: mode 11,
+            # never in LPZ's lists, only there for its descriptor table (the game's texture as handed to the upscaler, -44,
+            # into the image).
+            # FSR_MV=copy (step 4): one copy image, which every append writes (the records, tags and saves stay per slot
+            # n % 2; both slots' blocks use the one pass and its table), and FSR's passes read it through its RG16F alias.
+            # Zero at upload (the injector writes it: lsfg_upload), so FSR sees no game motion until the first copy.
+            if not FEED: CP_IMG, CP_CTL, CP_ALIAS = copy_images()
+            CP_PASS = []
+            for img in CP_IMG:
+                CP_PASS.append(len(passes))
+                passes.append(dict(k=K('rawmvf'), gx=cd(RW, 8), gy=cd(RH, 8), binds=[T(-44), S(img)], mode=11, push=[RW, RH]))
+            slots = (CP_IMG * 2)[:2], (CP_PASS * 2)[:2]
+            with open(os.path.join(OUT_DIR, 'fsr_copy.h'), 'w') as f:
+                f.write('/* written by tools/fsr/sequence.py for FSR_HOOK=copy: where the copy lives in the FT sequence */\n#pragma once\n'
+                        '#define FSR_CP_IMG0 %d\n#define FSR_CP_IMG1 %d\n#define FSR_CP_CTL_IMG %d\n#define FSR_CP_PASS0 %d\n#define FSR_CP_PASS1 %d\n'
+                        '#define FSR_CP_W %d\n#define FSR_CP_H %d\n' % (slots[0][0], slots[0][1], CP_CTL, slots[1][0], slots[1][1], RW, RH))
+                if FEED: f.write('/* FSR_MV=copy: FSR\'s passes read copy image 0 through its RG16F alias, image %d */\n'
+                                 '#define FSR_CP_FEED 1\n#define FSR_CP_ALIAS %d\n' % (CP_ALIAS, CP_ALIAS))
+                if CLEAR: f.write('/* the list clears the copy image after its last reader and records the tags around the clear */\n'
+                                  '#define FSR_CP_CLEAR 1\n')
+                if SELFARM: f.write('/* the injector arms the copy by itself (fsr_copy_tick in upinject.h) */\n#define FSR_CP_SELFARM 1\n')
+                if EDGE: f.write('/* FSR_EDGE=1: fi_interpolate leaves the frames\' outermost %d rows and columns out */\n#define FSR_SEQ_EDGE %d\n' % (2, 2))
+            COPYINFO = dict(images=CP_IMG, control=CP_CTL, passes=CP_PASS, size=[RW, RH])
+            if FEED: COPYINFO.update(feed=True, alias=CP_ALIAS, fed='game_vectors', flip='flip_vectors')
+        # The capture: FSR_CAP's stages, every item they read or write (tools/fsr/fgcap.py plan), copied into linear
+        # images at the end of the frame's FSR passes; the section runs in the capture frame only.
+        # FSR_HUD=layer: FSR_CAP=hud (its default), the HUD capture below and no stage of fgcap's
+        stages = os.environ.get('FSR_CAP') or ('hud' if HUD else 'dilate,gfield' if HOOK == 'copy' else 'all')   # copy: the vectors and frames, little else
+        HUDCAP = stages == 'hud'
+        assert not HUDCAP or HUD, 'FSR_CAP=hud needs FSR_HUD=layer'
+        stages = [] if HUDCAP else [s for s, *_ in fgcap.STAGES] if stages == 'all' else stages.split(',')
+        assert set(stages) <= set(fgcap.STAGE), 'FSR_CAP: unknown stage %s' % ', '.join(set(stages) - set(fgcap.STAGE))
+        win = os.environ.get('FSR_WIN') or '640x400'
+        window = None if win == 'full' else tuple(int(x) for x in win.split('x'))
+        items = fgcap.plan(W, H, RW, RH, stages, window)
+        before = sum(im['size'] for im in images)
+        CAP, CAPS = [], {}
+        for it in items:
+            for part, x, y, w, h in it['parts']:
+                fmt = FMT[it['fmt']]
+                img = IMG(w, h, lin=True) if it['fmt'].startswith('raw') else LIN(w, h, fmt)
+                CAPS[(it['name'], part)] = named(img, it['name'] if part == 'all' else '%s.%s' % (it['name'], part), w, h, x=x, y=y,
+                                                 item=it['name'], part=part, resource=it['resource'], space=it['space'], kind=it['fmt'],
+                                                 producer=it['producer'], consumers=it['consumers'])
+                if it['fmt'].startswith('raw'): CAP.append(img)     # bit containers: they stay 8-bit in HDR
+        def copy(name, src):
+            for part, x, y, w, h in [p for it in items if it['name'] == name for p in it['parts']]:
+                PB(x, y, 0, 0, w, h, src, CAPS[(name, part)]); passes[-1]['cap'] = 1
+        have = [it['name'] for it in items]
+        if HUDCAP:
+            # The HUD capture (tools/fsr/check-hud.py): the game's vectors as FSR read them and its depth, whole, as fgcap's
+            # items; and a window flush with the display's top right edge (where this game's money display is) of the
+            # previous and the current frame, the generated frame as written (after inpainting) and the HUD layer. The
+            # three frames are copies of display buffers, not capture images, so in HDR they keep the display's 10-bit
+            # words; the HUD layer is read by hud_window (tools/fsr/hud_window.comp: texelFetch through the game's
+            # descriptor, alpha included) into a capture image, which stays RGBA8 in HDR. The window is as high as the
+            # 220 MiB below allows, at most 1024 rows, in steps of 64. No flip_vectors (check-copy.py cannot judge this).
+            items = [dict(name=n, resource=r, space='render', fmt=k, how='full', parts=[('all', 0, 0, RW, RH)], producer='game', consumers=[])
+                     for n, r, k in (('game_vectors', 'game_vectors', 'raw_mv'), ('game_depth', 'game_depth', 'raw_depth'))]
+            for it in items:
+                img = IMG(RW, RH, lin=True)
+                CAPS[(it['name'], 'all')] = named(img, it['name'], RW, RH, x=0, y=0, item=it['name'], part='all', resource=it['resource'],
+                                                  space='render', kind=it['fmt'], producer='game', consumers=[])
+                CAP.append(img)
+            have = [it['name'] for it in items]
+            HW = 1536
+            room = (220 << 20) - sum(im['size'] for im in images)
+            HH = min(1024, room // (4 * HW * 4) // 64 * 64)
+            assert HH >= 512, 'FSR_HUD=layer: no room for the capture window (%d rows)' % HH
+            HX, HY = W - HW, 0
+            for src, nm in ((GAME_PREV, 'previous'), (GAME_CUR, 'current'), (GAME_GEN, 'output')):
+                PB(HX, HY, 0, 0, HW, HH, src, named(IMG(HW, HH, lin=True), nm, x=HX, y=HY, space='display', kind='frame')); passes[-1]['cap'] = 1
+            C_HUD = named(IMG(HW, HH, lin=True), 'hud_layer', x=HX, y=HY, space='display', kind='rgba8', resource=-22)
+            hw = json.load(open(os.path.join(FSR_DIR, 'hud_window.json')))
+            # boxcopy's six push dwords (hud_window.comp says why six)
+            assert not hw['rejected'] and hw['push_bytes'] == 24, (hw['rejected'], hw['push_bytes'])
+            EXTRA['fsr_hud_window'] = (6, [b['vk'] for b in hw['bindings']])
+            passes.append(dict(k=K('fsr_hud_window'), gx=cd(HW, 8), gy=cd(HH, 8), binds=[T(-22), S(C_HUD)], mode=2, push=[HX, HY, 0, 0, HW, HH], cap=1))
+            CAP.append(C_HUD)
+        # game_vectors as FSR's passes read it (the texture at the flip, or with FSR_MV=copy the copy through its alias)
+        for nm, kern, ref in (('game_vectors', 'rawmvf', RES['game_vectors']), ('game_depth', 'rawdpf', -21)):
+            if nm in have:
+                passes.append(dict(k=K(kern), gx=cd(RW, 8), gy=cd(RH, 8), binds=[T(ref), S(CAPS[(nm, 'all')])], mode=2, push=[RW, RH], cap=1))
+        if FEED and not HUDCAP:                            # and the texture as read at the flip, for check-copy.py (in HDR: garbage)
+            FLIPV = named(IMG(RW, RH, lin=True), 'flip_vectors', kind='raw_mv')
+            passes.append(dict(k=K('rawmvf'), gx=cd(RW, 8), gy=cd(RH, 8), binds=[T(-20), S(FLIPV)], mode=2, push=[RW, RH], cap=1))
+        for nm in have:                                    # what the frame's passes left
+            if nm in ('game_vectors', 'game_depth', 'pyramid_game', 'interpolated'): continue
+            copy(nm, RES[fgcap.ITEMS[nm][0]])                # the colour pyramid: the atlas
+        if 'pyramid_game' in have or 'interpolated' in have:                    # computed again (fgcap.py says why)
+            console(BY_LABEL['fi_compute_game_vector_field_inpainting_pyramid'][0], 1)
+            if 'pyramid_game' in have: copy('pyramid_game', ATLAS)
+            if 'interpolated' in have:
+                console(BY_LABEL['fi_interpolate'][0], 1)
+                copy('interpolated', GAME_GEN)
+        if not CAP: CAP = [CAPS[(items[0]['name'], items[0]['parts'][0][0])]]
+        CAPW, CAPH = images[CAP[0]]['w'], images[CAP[0]]['h']
+        if COPYINFO: CAP += COPYINFO['images']               # bit containers too (LPZ's cap_img: they stay 8-bit in HDR)
+        if FEED and not HUDCAP: CAP.append(FLIPV)
+        assert len(CAP) <= 8, CAP
+        if CLEAR:
+            # FSR_MV=copy (step 6): the copy image is cleared after its last reader (fi_reconstruct_and_dilate, and in the
+            # capture frame the capture section's read of the alias), in every list: a flip that finds no fresh copy then
+            # gives FSR zero vectors (no game motion), never the field of an older frame. The next copy lands 1.3 to 7 ms
+            # before the next list (stream-measure.md, step 3). Not a capture pass: it runs after the capture section.
+            # The injector counts the flips without a fresh copy from the tags each list records (uphook.h, FSR_CP_FRESH).
+            n = images[CP_IMG[0]]['size'] // 4
+            assert n % 512 == 0
+            passes.append(dict(k=K('vg_clear'), gx=cd(512, 8), gy=cd(n // 512, 8), binds=[('B', CP_IMG[0]), ('B', CP_IMG[0]), ('B', DUMMY)],
+                               mode=2, push=[512, n // 512]))
+        chain_bytes, cap_bytes = before, sum(im['size'] for im in images) - before
+        nfi = sum(1 for q in CHAIN if q['kernel'].startswith('fsr_'))
+        print('fg: a frame runs the optical flow\'s %d passes, the interpolation\'s %d and %d clears; images %.1f MiB, captures of %s: '
+              '%.1f MiB in %d copies and passes' % (sum(1 for q in passes if q['mode'] == 5), nfi, sum(1 for q in CHAIN if q['kernel'] == 'vg_clear'),
+                                                   chain_bytes / 2 ** 20, 'hud (window %dx%d at %d,%d)' % (HW, HH, HX, HY) if HUDCAP else ','.join(stages),
+                                                   cap_bytes / 2 ** 20, sum(1 for q in passes if q.get('cap'))))
+        # The test build cuts 32 MiB more than the sequence from the game's pool (build-test.sh); 256 MiB is proven.
+        assert chain_bytes + cap_bytes <= 220 << 20, 'fg with FSR_CAP=%s needs %.1f MiB of images: more than a 256 MiB cut holds' \
+            % (','.join(stages), (chain_bytes + cap_bytes) / 2 ** 20)
+        INFO = dict(render=[RW, RH], const_slot=CB_FI, counter_slot=COUNTERS, pyramid_slots=PYR_SLOT, stages=stages,
+                    window=dict(zip(('render', 'display'), fgcap.windows(W, H, RW, RH, window))), atlas=dict(size=[AW, AH], levels=ARECTS),
+                    game={k: list(v) if isinstance(v, tuple) else v for k, v in G.items()},
+                    constants={r[0]: list(r[1]) for r in rec.cb_fi_rows}, chain=CHAIN)
+        if COPYINFO: INFO['copy'] = COPYINFO
+        if CLEAR: INFO['copy']['clear_pass'] = len(passes) - 1
+        if COPYINFO: INFO['copy'].update(clear=CLEAR, auto=SELFARM)
+        INFO['edge'] = 2 if EDGE else 0
+        if HUD: INFO['hud'] = dict(layer=-22, threshold=0.02, kernels=sorted({fgcap.console_kernel(e['name']) for e in rec.passes if '_hud' in e['name']}),
+                                   window=[HX, HY, HW, HH] if HUDCAP else None)
+    assert images[-1]['sw'] == 0                          # last in memory: an image only bounded copies write
+    per_list = max(sum(1 for q in passes if q['mode'] in (2, 5 + h)) for h in range(3)) + 12   # LPZ adds its overlay and menu
+    assert per_list * 48 < 0x8000 // 4, per_list           # a list's slot holds 8192 words; a pass takes about 37
+    # LPZ cuts 128 MiB from the game's pool, which leaves 96 MiB after the third display buffer. The FSR test build cuts
+    # what its sequence needs (tools/fsr/build-test.sh, FSR_POOL_CUT in boot3); 1 GiB is what ps5-mvfg took without harm.
+    assert sum(im['size'] for im in images) < 900 << 20
+
+# every pass by its index in the sequence (lp_pass i in the injector): what tools/fsr/check-prof.py labels a profile with.
+# mode 2 runs in every list, 5 + h only in history variant h, 11 never (the copy's tables); cap: the capture section.
+PASSES = [dict(index=i, kernel=kernels[q['k']]['sid'], mode=q['mode'], cap=q.get('cap', 0), groups=[q['gx'], q['gy']]) for i, q in enumerate(passes)]
+if PROF:
+    assert len(passes) <= 0xc00 // 8, 'FSR_PROF: %d passes, the mark page holds clocks for 384' % len(passes)
+with open(os.path.join(OUT_DIR, 'fsr_manifest.json'), 'w') as f:
+    json.dump(dict(seq=SEQ, width=W, height=H, images=MANIFEST, passes=PASSES, prof=PROF, **INFO), f, indent=1)

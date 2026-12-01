@@ -1,0 +1,777 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Check FSR 3's frame interpolation as the console ran it (FSR_SEQ=fg) against the same passes on the PC.
+
+  tools/fsr/check-fg.py [--hdr] <folder with the /data/lpz/fsr/* of one capture> [out/fsr/fsr_manifest.json]
+  tools/fsr/check-fg.py --selftest [--hdr] [<folder of an FSR_SEQ=in capture> <its manifest> [<manifest of an FSR_SEQ=fg build>]]
+      FG_TEST=<folder for its output>  FG_FAULTS=<comma list of FAULTS, or none>
+
+Needs the kernels the console ran (LSFG_FSR_DIR, as for tools/fsr/ref.py: the build of "fi of fia" the payload was
+made from) and runs in the container of tools/fsr/Dockerfile (lavapipe, numpy).
+
+Per stage (tools/fsr/fgcap.py STAGES; the manifest says which ones the capture holds), the pass runs on the PC
+(fichain's dispatch of it: kernel, groups, bindings, constants) on the console's captured inputs of that stage, and
+its outputs are compared with the console's. So a difference stays in the stage that made it: each stage starts from
+what the console had, not from what the PC computed before.
+
+Most images are captured as a window (FSR_WIN). Outside it an input is unknown: the pass runs twice, with the unknown
+texels 0 and with noise, and only output texels equal in both runs are compared ("determined"); the share is printed.
+The pyramids' upper levels depend on the whole picture and are mostly undetermined unless FSR_WIN=full.
+
+What "equal" means, per output (RULES, limits in LIMITS, fixed before any console run; gfield_model below is not):
+  exact   bit for bit. Dilated depth is a copy of one input texel; the reconstructed depths are atomic maxima of such
+          copies at positions computed in float, so a texel can move where a position sits on a texel edge (limit 99.5%).
+  f16     16-bit floats computed in 32 bits: the console converts towards zero (pack_half_2x16_rtz in RADV's dump of
+          FSR's kernels; for image stores the hardware's conversion, not looked up), lavapipe to the nearest. Accepted:
+          the PC's value, or the one a step nearer to zero (what truncation gives where rounding went up). The share
+          within 4 steps is printed and limited too: averages (the pyramids) may differ in the last bit of 32.
+  field   the packed vector fields (two r32ui images): priorities in the high 16 bits exact, the 16-bit float of the
+          vector in the low 16 bits by the f16 rule. The optical flow's field is also judged by check-fi.py's
+          field_bounds, the test the console's field of FSR_SEQ=fi passed: where a block's position or priority sits
+          on a cut, the last bit decides, and that test gives such blocks both outcomes.
+  unorm   8-bit outputs (the picture, the masks): within 1 code for 99.5% and within 2 for 99.9% (check-fi.py's limits;
+          the texture unit filters with weights of its own precision).
+The game vector field has a second test, gfield_model, and passes if either holds. It was written AFTER the first
+console capture (run27, a camera turn, 2026-11-30), whose game vector field failed the rule above: priorities equal in
+74% (x) and 70% (y) of the cells. Why: the low priority of an entry is round(31 * the luma ratio of two colours the
+pass samples with the texture unit's bilinear filter), and lavapipe filters RGBA8 in 8.8 fixed point, rounding each
+lerp to 8 bits (texture_filter 'lavapipe': equal to lavapipe's field of run27 in every determined cell), where the
+console filters in float with weights on a 1/256 grid (texture_filter 'console'). The low priority then differs by 1
+in 21% of the cells, and the atomic maximum picks another block's vector in many of them. gfield_model is the pass in
+numpy with the console's filter; on run27 it agrees with the console's field in 99.97% of 118096 cells (36 of the 37
+others are cells where a low priority sits within 0.05 of a cut), with lavapipe's field in 69.80%. Deliberately wrong
+fields on run27: 3% of high priorities +1 (the self-test's fault) 94.71%, 3% of low priorities +1 96.86%, moved by one
+cell 37.56%, x and y swapped 13.38%, vectors x1.01 13.38%; the model with previous and current swapped 15.09%, with near
+x3 13.38%, with the dilated vectors x1.05 13.01% (13% are cells where neither field has a primary entry). The console
+filter was picked from about twenty variants on that one capture (x entries equal to the model's with truncated
+16-bit vectors: weights rounded to 1/256 99.97%, exact float weights 99.47%, rounded to 1/512 99.24%, cut to 1/256
+99.00%, rounded to 1/128 98.43%, 1/64 97.79%), so it is fitted to run27. On run27's optical flow field (check-fi.py's
+model, not fitted) it gives the console's priorities in 97.4% of the cells against 60% for lavapipe's filter, and
+lavapipe's filter gives lavapipe's priorities in 99.98%. The self-test judges its captures (made on lavapipe) with
+gfield_model on lavapipe's filter (FILTER): on the synthetic scene clean 100%, fault gfield 94.65%, stale 9.46%; from run20 (4K) 99.99%, 93.99%, 0.01%.
+A stage is inconclusive when it is not exercised: too little motion, too few determined texels, no inpainting.
+Also checked: the constant slots are fichain's for the manifest's game, the counters run, the picture's alpha is 1,
+and the second run of fi_interpolate in the capture section gives the frame's picture where fi_inpainting writes
+nothing (fgcap.py: the capture computes two images again).
+
+--hdr: a capture taken with the console in HDR. The two frames, the interpolated picture and the output are then the
+display's packed 10-bit words (2:10:10:10, R in bits 0..9), not RGBA8: the passes on the PC get them as such (fichain
+with rgb10a2 images), the numpy models get the decoded values (code / 1023), and "unorm" compares within one and two
+10-bit codes. What is not validated in HDR: gfield_model's console filter was fitted to an 8-bit capture, so a game
+vector field that passes only by gfield_model is reported inconclusive, with a note. A capture of FSR_MV=copy (c4) reads
+the game's vectors from the copy taken right after the game's upscaler call; its 'game_vectors' is that copy as FSR's
+passes read it, so the stages are fed with what the console had in HDR too (the texture at the flip, garbage in HDR, is
+'flip_vectors', which only tools/fsr/check-copy.py reads).
+
+--selftest: the whole chain on the PC (fichain) makes a capture as the console would write it, from a synthetic scene
+(two layers moving differently over a textured background: disocclusion, inpainting) or from an FSR_SEQ=in capture,
+with a console-like truncation of every 16-bit float the chain stores (a random 30% of them a step nearer to zero,
+before the next pass reads them). The check must accept it. Then one fault at a time, put into the chain at its pass so
+that everything after it is consistent with it, as a broken kernel on the console would be, and the check must reject
+that stage and only that one. Output under the folder given by FG_TEST (default ./fgtest). With --hdr the synthetic
+scene's frames are 10-bit words (8-bit values scaled, with a code of noise) and the capture is written as the console
+writes an HDR one."""
+import importlib.util, json, os, struct, sys, time
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import fichain, fgcap, ref
+
+HDR = False                                                # --hdr (set by check and selftest)
+NUM = dict(rgba8=56, r8=1, rg8=14, rg16f=29, rgba16f=71, r32f=22, r32ui=20, rg16i=28, raw_mv=56, raw_depth=56)   # hardware format numbers
+RULES = dict(dilated_depth='exact', dilated_motion_vectors='f16', reconstructed_depth_previous_frame='exact',
+             reconstructed_depth_interpolated_frame='exact', game_motion_vector_field_x='field', game_motion_vector_field_y='field',
+             pyramid_game='f16', optical_flow_motion_vector_field_x='field', optical_flow_motion_vector_field_y='field',
+             disocclusion_mask='unorm', interpolated='unorm', inpainting_mask='unorm', pyramid_color='f16', output='unorm')
+LIMITS = dict(exact=0.999, exact_reprojected=0.995, f16=0.99, f16_within4=0.999, field=0.99, unorm1=0.995, unorm2=0.999,
+              rerun=0.9999, min_texels=1000, min_moving=200)
+FILLS = 3                                                  # runs of a stage whose inputs have unknown texels
+MARGIN = 2              # texels next to an undetermined one are not compared either: three fills do not catch every
+                        # dependence on the unknown texels (in the self-tests a few masks' texels of 0.02% did differ)
+
+
+def grow(mask, r):
+    """mask, and every texel within r (Chebyshev) of it."""
+    out = mask.copy()
+    for dy in range(-r, r + 1):
+        for dx in range(-r, r + 1):
+            if dy or dx:
+                s = np.zeros_like(mask)
+                s[max(0, dy):mask.shape[0] + min(0, dy), max(0, dx):mask.shape[1] + min(0, dx)] = \
+                    mask[max(0, -dy):mask.shape[0] + min(0, -dy), max(0, -dx):mask.shape[1] + min(0, -dx)]
+                out |= s
+    return out
+REPROJECTED = ('reconstructed_depth_previous_frame', 'reconstructed_depth_interpolated_frame')
+
+
+def rgb(a):
+    """Colour channels as int32 (..., 3) and the full-scale code: RGBA8 (..., 4) uint8, or HDR words (..., 1) uint32."""
+    if a.dtype == np.uint32:
+        w = a[..., 0] if a.shape[-1:] == (1,) else a
+        return np.stack([(w >> s) & 1023 for s in (0, 10, 20)], -1).astype(np.int32), 1023
+    return a[..., :3].astype(np.int32), 255
+
+
+def opaque(a):
+    """Whether alpha is full: 255, or 3 in the words' two top bits."""
+    if a.dtype == np.uint32: return ((a[..., 0] if a.shape[-1:] == (1,) else a) >> 30) == 3
+    return a[..., 3] == 255
+
+
+def module(name, file):
+    spec = importlib.util.spec_from_file_location(name, os.path.join(HERE, file))
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+
+
+class Item:
+    """An item of the capture in its resource's layout (fichain's), with the texels the capture has."""
+    def __init__(self, name, proto):
+        self.name, self.proto = name, proto                # proto: an array of the resource's shape and type
+        self.a = np.zeros_like(proto); self.known = np.zeros(proto.shape[:2], bool)
+
+    def put(self, x, y, v):
+        if v.ndim == 2: v = v[..., None]
+        h, w = v.shape[:2]
+        self.a[y:y + h, x:x + w] = v; self.known[y:y + h, x:x + w] = True
+
+    def filled(self, fill, seed, rects=None):
+        """The texels, the unknown ones 0 (fill 0), noise of the item's kind (fill 1), or the nearest known texel's
+        (fill 2: what a picture or a vector field that goes on past the window looks like; without it a pan that carries
+        texels from outside into the window goes unseen). rects: the regions the edge is taken in (pyramid levels)."""
+        if fill == 0 or self.known.all(): return self.a.copy()
+        if fill == 2:
+            a = self.a.copy()
+            for x, y, w, h in rects or [(0, 0, a.shape[1], a.shape[0])]:
+                k = self.known[y:y + h, x:x + w]
+                if not k.any() or k.all(): continue
+                ys, xs = np.nonzero(k)
+                y0, y1, x0, x1 = ys.min(), ys.max(), xs.min(), xs.max()
+                assert k[y0:y1 + 1, x0:x1 + 1].all(), 'the known texels of %s are no rectangle' % self.name
+                iy, ix = np.clip(np.arange(h), y0, y1), np.clip(np.arange(w), x0, x1)
+                a[y:y + h, x:x + w] = a[y:y + h, x:x + w][iy][:, ix]
+            return a
+        rng = np.random.default_rng(seed)
+        a, dt, sh = self.a.copy(), self.a.dtype, self.a.shape
+        if dt == np.uint8: n = rng.integers(0, 256, sh, dtype=np.uint8)
+        elif dt == np.uint32: n = rng.integers(0, 2 ** 32, sh, dtype=np.uint64).astype(np.uint32)
+        elif dt == np.int16: n = rng.integers(-64, 64, sh).astype(np.int16)
+        elif dt == np.float32: n = rng.uniform(0, 0.05, sh).astype(np.float32)
+        else:
+            n = rng.uniform(-0.05, 0.05, sh)
+            if sh[-1] == 4: n[..., 2:] = rng.uniform(0, 1, sh[:-1] + (2,))    # the pyramids: priority/weight, low priority
+            n = n.astype(dt)
+        if self.name in ('previous', 'current', 'interpolated', 'output'):
+            if n.dtype == np.uint32: n |= np.uint32(3 << 30)
+            else: n[..., 3] = 255
+        a[~self.known] = n[~self.known]
+        return a
+
+
+def f16_steps(a, b):
+    """Per component, for 16-bit float bits a (console) and b (PC): equal (or both NaN), a the step of b nearer to
+    zero, and the distance in steps."""
+    a, b = a.astype(np.int32), b.astype(np.int32)
+    nan = lambda x: ((x & 0x7c00) == 0x7c00) & ((x & 0x3ff) != 0)
+    eq = (a == b) | (nan(a) & nan(b)) | (((a | b) & 0x7fff) == 0)
+    toward = ((b & 0x7fff) != 0) & (a == b - 1) & ~nan(b)
+    o = lambda x: np.where(x & 0x8000, -(x & 0x7fff), x & 0x7fff)
+    return eq, toward, np.abs(o(a) - o(b))
+
+
+def compare(rule, con, pc):
+    """con, pc: arrays (n, c) of the compared texels. Returns the shares the rule's limits are on, and whether it holds."""
+    s = {}
+    if rule in ('exact',):
+        s['equal'] = (con == pc).reshape(len(con), -1).all(1).mean()
+        return s
+    if rule == 'f16':
+        eq, tw, d = f16_steps(con.view(np.uint16).reshape(len(con), -1), pc.view(np.uint16).reshape(len(pc), -1))
+        s['equal'] = eq.all(1).mean(); s['rule'] = (eq | tw).all(1).mean(); s['within4'] = (d <= 4).all(1).mean()
+        return s
+    if rule == 'field':
+        con, pc = con.reshape(-1).astype(np.uint32), pc.reshape(-1).astype(np.uint32)
+        eq, tw, _ = f16_steps((con & 0xffff).astype(np.uint16), (pc & 0xffff).astype(np.uint16))
+        s['equal'] = (con == pc).mean(); s['rule'] = (((con >> 16) == (pc >> 16)) & (eq | tw)).mean()
+        return s
+    if con.dtype == np.uint32: con, pc = rgb(con)[0], rgb(pc)[0]      # HDR words: per channel, in 10-bit codes
+    d = np.abs(con.astype(np.int32) - pc.astype(np.int32)).reshape(len(con), -1)[:, :3].max(1)
+    s['equal'] = (d == 0).mean(); s['within1'] = (d <= 1).mean(); s['within2'] = (d <= 2).mean(); s['worst'] = int(d.max()) if len(d) else 0
+    return s
+
+
+def holds(rule, s, name):
+    if rule == 'exact': return s['equal'] >= LIMITS['exact_reprojected' if name in REPROJECTED else 'exact']
+    if rule == 'f16': return s['rule'] >= LIMITS['f16'] and s['within4'] >= LIMITS['f16_within4']
+    if rule == 'field': return s['rule'] >= LIMITS['field']
+    return s['within1'] >= LIMITS['unorm1'] and s['within2'] >= LIMITS['unorm2']
+
+
+class Capture:
+    """A capture as the manifest describes it, in fichain's layouts."""
+    def __init__(self, folder, M, rec):
+        self.M, self.rec = M, rec
+        W, H = M['width'], M['height']
+        (aw, ah), self.rects = fgcap.atlas_layout(W, H)
+        self.items, self.ok = {}, True
+        for e in M['images']:
+            if 'item' not in e: continue                  # not of the chain: the copy's images, the flip read (check-copy.py)
+            n = e['item']
+            if n not in self.items:
+                proto = np.zeros((ah, aw, 4), np.float16) if n.startswith('pyramid_') else rec.res[e['resource']].levels[0]
+                self.items[n] = Item(n, proto)
+            v = self.read(folder, e)
+            self.items[n].put(e['x'], e['y'], v)
+
+    @staticmethod
+    def read(folder, e):
+        img = ref.console(folder, e)
+        fmt = img.fmt
+        v = img.levels[0]
+        if e['kind'] == 'raw_mv': return np.ascontiguousarray(v).view('<f2').reshape(e['h'], e['w'], 2)
+        if e['kind'] == 'raw_depth': return np.ascontiguousarray(v).view('<f4').reshape(e['h'], e['w'], 1)
+        if fmt == 'rgb10a2':
+            if not HDR: raise SystemExit('%s is 10-bit: an HDR capture; check it with --hdr (and FSR_MV=copy, or the game\'s vectors are garbage)' % e['name'])
+            if e['kind'] != 'rgba8': raise SystemExit('%s: 10-bit, but the manifest says %s' % (e['name'], e['kind']))
+            return v
+        if HDR and e['kind'] == 'rgba8': raise SystemExit('%s is 8-bit: an SDR capture, but --hdr was given' % e['name'])
+        if fmt != e['kind']: raise SystemExit('%s: format %s, the manifest says %s' % (e['name'], fmt, e['kind']))
+        return v
+
+    def levels(self, name, a=None, missing=0.0):
+        """A pyramid item as fichain's mip chain, and per level the texels the capture has. fichain's chain has
+        fichain.PYR_MIPS levels; an atlas of a display below 2048 wide has fewer (the shaders' chain of ffx-atlas.patch
+        stops at 1x1), and the levels it lacks are unknown here (at 3840x2160 both have 11)."""
+        it = self.items[name]
+        a = it.a if a is None else a
+        lv = [a[y:y + h, x:x + w] for x, y, w, h in self.rects]
+        kn = [it.known[y:y + h, x:x + w] for x, y, w, h in self.rects]
+        for l in range(len(lv), fichain.PYR_MIPS):
+            lv.append(np.full((1, 1, 4), missing, np.float16)); kn.append(np.zeros((1, 1), bool))
+        return lv, kn
+
+
+def run_stage(rec, stage, cap, counters, fill):
+    """The stage's pass on the PC with the capture's inputs (the unknown texels by fill). Returns its outputs by item."""
+    d = fgcap.STAGE[stage]
+    e = [p for p in rec.recorded if p['label'] == d['label']]
+    assert len(e) == 1, d['label']
+    e = e[0]
+    bound = set()
+    for k, v in e['binds'].items():
+        if isinstance(v, tuple): bound.add(v[0])
+        elif isinstance(v, str): bound.add(v)
+    for n in bound:                                       # what the pass reads and the capture does not have: 0 (the
+        r = rec.res[n]                                    # zero image, cleared images, images every texel of which is written)
+        if isinstance(r, ref.Buf): continue
+        for l in r.levels: l[...] = 0
+    rec.res['counters'] = ref.Buf(struct.pack('<2I', *counters))
+    for i, n in enumerate(d['inputs']):
+        it = cap.items[n]
+        pyr = n.startswith('pyramid_')
+        a = it.filled(fill, 1000 * list(fgcap.STAGE).index(stage) + i, cap.rects if pyr else None)
+        res = fgcap.ITEMS[n][0]
+        if pyr: rec._set(res, cap.levels(n, a, (0.0, 0.5, 0.25)[fill])[0])
+        else: rec._set(res, a)
+    t = time.time()
+    fichain.Chain.dispatch(rec, e['name'], e['groups'], e['binds'], e['label'], e['src'])
+    out = {n: rec.get(fgcap.ITEMS[n][0]) for n in d['outputs']}
+    return out, time.time() - t
+
+
+def judge(rec, cap, stage, counters, log):
+    """Runs a stage and compares. Returns 'ok', 'FAIL' or 'inconclusive'."""
+    d = fgcap.STAGE[stage]
+    needs_fill = any(not cap.items[n].known.all() for n in d['inputs'])
+    runs = [run_stage(rec, stage, cap, counters, f) for f in (range(FILLS) if needs_fill else [0])]
+    r0 = runs[0][0]
+    log('%s (%s): ran in %.1f s%s' % (stage, d['label'], sum(r[1] for r in runs),
+                                       ', %d times (unknown inputs 0, noise, the nearest known texel)' % FILLS if needs_fill else ''))
+    verdict, notes, masks = 'ok', [], {}
+    for n in d['outputs']:
+        rule = RULES[n]
+        if n.startswith('pyramid_'):
+            cl, kl = cap.levels(n)
+            con, pc, per = [], [], []
+            RW, RH = cap.M['render']
+            for l, (c, k, p) in enumerate(zip(cl, kl, r0[n])):
+                m = k.copy()
+                if n == 'pyramid_game':                    # its readers address RenderSize() >> (level + 1) (LoadInpaintedGameFieldMv);
+                    m[RH >> (l + 1):] = False; m[:, RW >> (l + 1):] = False    # the rest of the shared atlas is the colour pyramid
+                for r, _ in runs[1:]: m &= (p.view(np.uint16) == r[n][l].view(np.uint16)).all(-1)
+                con.append(c[m]); pc.append(p[m]); per.append('%d:%d/%d' % (l, m.sum(), k.sum()))
+            con, pc = np.concatenate(con), np.concatenate(pc)
+            extra = ' per level (compared/captured) ' + ' '.join(per)
+            if n == 'pyramid_game': extra += ' (captured: the whole part; compared: what its readers address)'
+            moving = int((con[:, 2] > 0).sum()) if n == 'pyramid_game' else len(con)
+        else:
+            it = cap.items[n]
+            flat = lambda x: x.reshape(x.shape[:2] + (-1,))
+            p = flat(r0[n])
+            same = np.ones(p.shape[:2], bool)
+            for r, _ in runs[1:]: same &= (p.view(np.uint8) == flat(r[n]).view(np.uint8)).all(-1)
+            m = it.known & ~grow(~same, MARGIN) if len(runs) > 1 else it.known.copy()
+            con, pc = it.a[m], p[m]
+            masks[n] = m
+            extra = ''
+            moving = len(con)
+            if rule == 'field': moving = int((con != 0).sum())
+            if n == 'disocclusion_mask' and len(con):
+                vals, cnt = np.unique(con.reshape(len(con), -1), axis=0, return_counts=True); moving = len(con) - int(cnt.max())
+            if n == 'output' and 'inpainting_mask' in cap.items:
+                mk = cap.items['inpainting_mask']; moving = int((m & mk.known & (mk.a[..., 0] > 0)).sum())
+        s = compare(rule, con, pc) if len(con) else {}
+        ok = bool(s) and holds(rule, s, n)
+        log('   %-40s %-5s compared %8d texels (%5.1f%% of the captured)  %s%s' % (
+            n, rule, len(con), 100.0 * len(con) / max(1, sum(k.sum() for k in (cap.levels(n)[1] if n.startswith('pyramid_') else [cap.items[n].known]))),
+            '  '.join('%s %s' % (k, ('%.4f%%' % (100 * v)) if isinstance(v, float) else v) for k, v in s.items()), extra))
+        if len(con) < LIMITS['min_texels']: notes.append('%s: %d texels compared' % (n, len(con)))
+        elif moving < LIMITS['min_moving']: notes.append('%s: only %d texels where the stage does something' % (n, moving))
+        if s and not ok: verdict = 'FAIL'
+    if stage == 'dilate':
+        mv = cap.items['game_vectors'].a
+        if (np.abs(mv.astype(np.float32)) > 0.25).any(-1).mean() < 0.01: notes.append('the game\'s vectors are below a quarter pixel nearly everywhere')
+    if stage == 'interp':
+        p, c = cap.items['previous'], cap.items['current']
+        k = p.known & c.known
+        (pa, top), ca = rgb(p.a[k]), rgb(c.a[k])[0]
+        if (np.abs(pa - ca).max(-1) > 2 * top / 255).mean() < 0.05: notes.append('the two frames are nearly equal')
+    if stage == 'ofield':                                  # either its rule against lavapipe or check-fi.py's test
+        verdict = ofield_bounds(cap, log, verdict, notes)
+    if stage == 'gfield':                                  # either its rule against lavapipe or the model with the console's filter
+        nx, ny = d['outputs']
+        share, n, empty = gfield_test(cap, masks[nx] & masks[ny], cap.items[nx].a[..., 0].astype(np.uint32),
+                                      cap.items[ny].a[..., 0].astype(np.uint32))
+        log('   gfield_model (%s filter): %d cells the inputs determine (%d of them without a primary entry), %.4f%% agree (limit %.0f%%)'
+            % (FILTER, n, empty, 100 * share, 100 * LIMITS['field']))
+        if n < LIMITS['min_texels']: notes.append('gfield_model: %d cells compared' % n)
+        elif share >= LIMITS['field']:
+            if HDR and verdict != 'ok':
+                notes.append('the field passes only by gfield_model, whose console filter was fitted to an 8-bit capture: not validated on 10-bit frames')
+            verdict = 'ok'
+
+    if verdict == 'ok' and notes: verdict = 'inconclusive'
+    for t in notes: log('   NOTE  ' + t)
+    log('   -> %s' % verdict)
+    return verdict
+
+
+def ofield_bounds(cap, log, verdict, notes):
+    """check-fi.py's test of the optical flow's vector field (its numpy model with both outcomes of every cut)."""
+    fi = module('check_fi', 'check-fi.py')
+    M, C = cap.M, cap.M['constants']
+    W, H = M['width'], M['height']
+    flow = cap.items['optical_flow'].a
+    cfx, cfy = cap.items['optical_flow_motion_vector_field_x'].a[..., 0], cap.items['optical_flow_motion_vector_field_y'].a[..., 0]
+    def win(n):
+        it = cap.items[n]
+        ys, xs = np.nonzero(it.known)
+        y0, x0 = ys.min(), xs.min()
+        c, top = rgb(it.a[y0:ys.max() + 1, x0:xs.max() + 1])
+        return fi.Window(c.astype(np.float32) / np.float32(top), int(x0), int(y0), W, H)
+    prev, cur = win('previous'), win('current')
+    mfx, mfy, taint, n = fi.vector_field(flow, prev, cur, C)
+    good, cmp_ = fi.field_bounds(flow, prev, cur, C, cfx, cfy)
+    cmp_ = cmp_ & ~taint
+    have = cmp_ & ((cfx != 0) | (cfy != 0) | (mfx != 0) | (mfy != 0))
+    nh = int(have.sum())
+    share = (have & good).sum() / max(1, nh)
+    log('   check-fi.py field_bounds: %d comparable cells with a vector, %.2f%% hold an entry its model allows (limit %.0f%%)'
+        % (nh, 100 * share, 100 * fi.LIMITS['field']))
+    if nh < LIMITS['min_moving']: notes.append('field_bounds: %d comparable cells with a vector' % nh); return verdict
+    return 'ok' if share >= fi.LIMITS['field'] else verdict
+
+
+F = np.float32
+FILTER = 'console'          # the texture unit gfield_model assumes; the self-test's captures are lavapipe's
+
+
+def texture_filter(img, known, u, v, how, top=255):
+    """SampleLevel(s_LinearClamp, uv) of a UNORM texture (img: its colour channels as integer codes, top the full
+    code: 255, or 1023 for the 10-bit display buffers of HDR): the colour (0..1) and whether its four texels are known.
+    Both kinds cut the coordinate to 1/256 of a texel (rounded); then
+      console   the four weights in float (a 1/256 grid of weights; checked on run27 only, see gfield_model)
+      lavapipe  llvmpipe's 8.8 fixed point: a lerp in x, then in y, each rounded to 8 bits (equal to lavapipe's
+                fi_game_motion_vector_field on run27 in every determined cell)"""
+    H, W = img.shape[:2]
+    px = np.rint(u * F(W) * F(256)).astype(np.int64) - 128
+    py = np.rint(v * F(H) * F(256)).astype(np.int64) - 128
+    bx, by, wx, wy = px >> 8, py >> 8, px & 255, py & 255
+    t, kn = {}, True
+    for ox, oy in TAPS:
+        tx, ty = np.clip(bx + ox, 0, W - 1), np.clip(by + oy, 0, H - 1)
+        kn = kn & known[ty, tx]
+        t[ox, oy] = img[ty, tx, :3].astype(np.int64)
+    if how == 'lavapipe':
+        L = lambda a, b, w: a + (((b - a) * w[..., None] + 128) >> 8)
+        return (L(L(t[0, 0], t[1, 0], wx), L(t[0, 1], t[1, 1], wx), wy).astype(F) / F(top)), kn
+    fx, fy = wx.astype(F) / F(256), wy.astype(F) / F(256)
+    w = [(1 - fx) * (1 - fy), fx * (1 - fy), (1 - fx) * fy, fx * fy]
+    return sum((t[o].astype(F) / F(top)) * w[i][..., None] for i, o in enumerate(TAPS)).astype(F), kn
+
+
+TAPS = ((0, 0), (1, 0), (0, 1), (1, 1))
+
+
+def gfield_model(cap, how):
+    """fi_game_motion_vector_field's primary entries in numpy (ffx_frameinterpolation_game_motion_vector_field.h,
+    computeGameFieldMvs; the distortion field is zero): per render texel of the window of the dilated inputs a block
+    with its depth's high priority, the luma ratio of the two frames' filtered colours as low priority, and its half
+    vector (16-bit float, to the nearest), atomically maxed into the four cells around where it lands.
+    Returns the two fields, the cells it cannot know (a block with unknown colours lands there, or a block from outside
+    the window could: within the largest half vector of the window, plus 2, of a window edge inside the image)."""
+    fi = module('check_fi', 'check-fi.py')
+    C = cap.M['constants']
+    RW, RH = C['renderSize']; W, H = C['displaySize']
+    base, size = np.array(C['colorRectBase'], F) / F([W, H]), np.array(C['colorRectSize'], F) / F([W, H])
+    dmv, dd = cap.items['dilated_motion_vectors'], cap.items['dilated_depth']
+    ys, xs = np.nonzero(dmv.known)
+    y0, y1, x0, x1 = ys.min(), ys.max() + 1, xs.min(), xs.max() + 1
+    gy, gx = np.mgrid[y0:y1, x0:x1]
+    u, v = (gx.astype(F) + F(0.5)) / F(RW), (gy.astype(F) + F(0.5)) / F(RH)
+    mv = dmv.a[y0:y1, x0:x1].astype(F)
+    half = mv * F(0.5)
+    f = C['fDeviceToViewDepth']
+    view = (F(f[1]) / (dd.a[y0:y1, x0:x1].reshape(y1 - y0, x1 - x0).astype(F) - F(f[0]))).astype(F)
+    p = np.power(view, F(0.33)).astype(F)
+    high = np.maximum(1, np.floor((F(1) - p * (F(1) / (F(1) + p))) * F(1023))).astype(np.uint32)
+    cu, cv = base[0] + u * size[0], base[1] + v * size[1]
+    pu, pv = cu + mv[..., 0] * size[0], cv + mv[..., 1] * size[1]
+    prev, cur = cap.items['previous'], cap.items['current']
+    (pc_, top), cc_ = rgb(prev.a), rgb(cur.a)[0]
+    cp, kp = texture_filter(pc_, prev.known, pu, pv, how, top)
+    cc, kc = texture_filter(cc_, cur.known, cu, cv, how, top)
+    lp, lc = F(0.001) + fi.luma(cp), F(0.001) + fi.luma(cc)
+    mx = np.maximum(lp, lc)
+    ratio = np.where(mx != 0, np.minimum(lp, lc) / np.where(mx != 0, mx, 1), 0).astype(F)
+    low = np.rint(ratio * F(31)).astype(np.uint32) * ((pu > 0) & (pu < 1) & (pv > 0) & (pv < 1))
+    prio = np.uint32(0x80000000) | ((high & 1023) << 21) | ((low & 31) << 16)
+    ex = prio | half[..., 0].astype(np.float16).view(np.uint16).astype(np.uint32)
+    ey = prio | half[..., 1].astype(np.float16).view(np.uint16).astype(np.uint32)
+    known = kp & kc
+    bx = np.floor((u + half[..., 0]) * F(RW) - F(0.5)).astype(np.int32)
+    by = np.floor((v + half[..., 1]) * F(RH) - F(0.5)).astype(np.int32)
+    fx, fy, unknown = np.zeros((RH, RW), np.uint32), np.zeros((RH, RW), np.uint32), np.zeros((RH, RW), bool)
+    for ox, oy in TAPS:
+        tx, ty = bx + ox, by + oy
+        on = (tx >= 0) & (tx < RW) & (ty >= 0) & (ty < RH)
+        a, b = on & known, on & ~known
+        np.maximum.at(fx, (ty[a], tx[a]), ex[a]); np.maximum.at(fy, (ty[a], tx[a]), ey[a])
+        unknown[ty[b], tx[b]] = True
+    r = int(np.ceil(np.abs(half * F([RW, RH])).max())) + 2
+    inner = np.zeros((RH, RW), bool)
+    inner[y0 + (r if y0 > 0 else 0):y1 - (r if y1 < RH else 0), x0 + (r if x0 > 0 else 0):x1 - (r if x1 < RW else 0)] = True
+    return fx, fy, unknown | ~inner
+
+
+def gfield_test(cap, determined, cx, cy, how=None):
+    """The game vector field against gfield_model: in every cell the inputs determine (determined: the PC's runs with
+    every fill agree there; and gfield_model knows every block that may land there), where the model has a primary
+    entry the console's x and y entries have its priority bits and, in the low 16 bits, its 16-bit vector or the one
+    a step nearer to zero (f16_steps); where it has none, the console holds no primary entry either (the secondary
+    entries' walk stops on what the atomics return, so they are not modelled). The mask depends on the inputs alone.
+    Returns (share of agreeing cells, cells compared, of those without a primary entry in the model)."""
+    mx, my, unknown = gfield_model(cap, how or FILTER)
+    k = determined & ~unknown
+    prim = mx >= 0x80000000
+    def ok(c, m):
+        eq, tw, _ = f16_steps((c & 0xffff).astype(np.uint16), (m & 0xffff).astype(np.uint16))
+        return np.where(prim, ((c >> 16) == (m >> 16)) & (eq | tw), c < 0x80000000)
+    good = ok(cx, mx) & ok(cy, my) & k
+    n = int(k.sum())
+    return good.sum() / max(1, n), n, int((k & ~prim).sum())
+
+
+def check(folder, manifest, log=print, hdr=False):
+    global HDR
+    HDR = hdr
+    M = json.load(open(manifest)) if isinstance(manifest, str) else manifest
+    if M.get('seq') != 'fg': raise SystemExit('the manifest is of FSR_SEQ=%s, not fg' % M.get('seq'))
+    game = {k: tuple(v) if isinstance(v, list) else v for k, v in M['game'].items()}
+    rec = fgcap.record(game, hdr=hdr)
+    if M.get('copy', {}).get('feed'): log('FSR_MV=copy: FSR\'s passes read the copy of the game\'s vectors; game_vectors is that copy as they read it')
+    elif hdr: log('NOTE  HDR without FSR_MV=copy: FSR\'s passes read the game\'s vectors at the flip, which hold no vector field in HDR')
+    if hdr: log('HDR: the frames, the interpolated picture and the output are 10-bit words; unorm compares 10-bit codes')
+    cap = Capture(folder, M, rec)
+    results, ok = {}, True
+    consts = open(os.path.join(folder, 'consts.bin'), 'rb').read()
+    word = lambda s, n: struct.unpack_from('<%dI' % n, consts, s * 48)
+    want = rec.cb_fi
+    same = consts[M['const_slot'] * 48:M['const_slot'] * 48 + len(want)] == want
+    for key, s in M.get('pyramid_slots', {}).items():
+        m = fichain.uniform_members('fi_compute_inpainting_pyramid_atlas', 1)
+        same = same and consts[s * 48:s * 48 + m['bytes']] == fichain.pack(m['members'], m['bytes'], rec.cb_pyr_rows[key][1])
+    log('constants: cbFI and cbInpaintingPyramid in slots %d, %s %s fichain\'s for the manifest\'s game'
+        % (M['const_slot'], M.get('pyramid_slots'), 'equal' if same else 'DIFFER FROM'))
+    counters = word(M['counter_slot'], 2)
+    log('counters: SPD %d, frames since the last reset %d' % counters)
+    gen = [('constants', same), ('SPD counter back at 0', counters[0] == 0),
+           ('past FSR\'s first ten frames (in them the flow is ignored)', counters[1] >= 10)]
+    if 'output' in cap.items:
+        o = cap.items['output']; a = opaque(o.a[o.known])
+        gen.append(('alpha of the picture is 1 everywhere (%d texels not)' % int((~a).sum()), bool(a.all())))
+    if {'output', 'interpolated', 'inpainting_mask'} <= set(cap.items):
+        o, i, mk = cap.items['output'], cap.items['interpolated'], cap.items['inpainting_mask']
+        m = o.known & i.known & mk.known & (mk.a[..., 0] == 0)
+        share = (o.a[m] == i.a[m]).all(-1).mean() if m.any() else 0.0
+        log('second run of fi_interpolate: equal to the frame\'s picture in %.4f%% of %d pixels outside the inpainting mask' % (100 * share, m.sum()))
+        gen.append(('the capture\'s second run of fi_interpolate reproduces the frame\'s', share >= LIMITS['rerun']))
+    for what, good in gen:
+        log(('   ok    ' if good else '   FAIL  ') + what); ok = ok and good
+    for stage in M['stages']:
+        results[stage] = judge(rec, cap, stage, counters, log)
+    log('RESULT: ' + ', '.join('%s %s' % kv for kv in results.items()))
+    fails = [s for s, v in results.items() if v == 'FAIL']
+    overall = 'MISMATCH' if fails or not ok else 'inconclusive' if any(v != 'ok' for v in results.values()) else 'every stage is what the PC computes from the console\'s inputs'
+    log('OVERALL: ' + overall)
+    return results, ok
+
+
+# ---- self-test
+class Sim(fichain.Chain):
+    """fichain with what happens after a pass on the console: hooks by pass label change what it wrote, in place,
+    before the next pass reads it."""
+    hooks = {}
+
+    def dispatch(self, kernel, groups, binds, label=None, src=''):
+        super().dispatch(kernel, groups, binds, label, src)
+        for h in self.hooks.get(label or kernel, ()): h(self)
+        if self.snapshots and (label or kernel) in self.after:
+            self.after[label or kernel] = {w: self.get(w) for w in self.after[label or kernel]}
+
+
+def truncate(c, name, rng, share=0.3):
+    """A random share of the 16-bit floats of a resource (the low halves of a packed field) a step nearer to zero."""
+    r = c.res[name]
+    for l in r.levels:
+        if l.dtype == np.uint32:
+            lo = (l & 0xffff).astype(np.int64)
+            pick = (rng.random(l.shape) < share) & ((lo & 0x7fff) != 0) & ((lo & 0x7c00) != 0x7c00) & (l != 0)
+            l[pick] -= np.uint32(1)
+        else:
+            b = l.view(np.uint16)
+            pick = (rng.random(b.shape) < share) & ((b & 0x7fff) != 0) & ((b & 0x7c00) != 0x7c00)
+            b[pick] -= np.uint16(1)
+
+
+def scene(W, H, RW, RH, seed=5):
+    """Two frames, the game's vectors and depth: a textured background panning, a near textured block moving the other
+    way (it uncovers background: disocclusion, inpainting), a sky band of depth 0."""
+    rng = np.random.default_rng(seed)
+    def tex(h, w):
+        t = rng.random((h, w, 3))
+        for _ in range(4): t = (t + np.roll(t, 1, 0) + np.roll(t, 1, 1) + np.roll(t, (1, 1), (0, 1))) / 4
+        t = (t - t.min()) / (t.max() - t.min())
+        return (t * 255).astype(np.uint8)
+    M = 96
+    bg = tex(H + 2 * M, W + 2 * M)
+    b, m = (14, -6), (-40, 18)                              # display pixels a frame: background, block
+    ow, oh = W // 4, H // 3
+    o0 = (W // 3, H // 3)
+    obj = tex(oh, ow)
+    def frame(t):
+        f = bg[M - b[1] * t:M - b[1] * t + H, M - b[0] * t:M - b[0] * t + W].copy()
+        x, y = o0[0] + m[0] * t, o0[1] + m[1] * t
+        f[y:y + oh, x:x + ow] = obj
+        return np.concatenate([f, np.full((H, W, 1), 255, np.uint8)], -1)
+    prev, cur = frame(0), frame(1)
+    qx, qy = np.meshgrid((np.arange(RW) + 0.5) * W / RW, (np.arange(RH) + 0.5) * H / RH)
+    x1, y1 = o0[0] + m[0], o0[1] + m[1]
+    inobj = (qx >= x1) & (qx < x1 + ow) & (qy >= y1) & (qy < y1 + oh)
+    mv = np.zeros((RH, RW, 2), np.float32)
+    mv[..., 0] = np.where(inobj, -m[0], -b[0]) * RW / W; mv[..., 1] = np.where(inobj, -m[1], -b[1]) * RH / H
+    depth = np.where(inobj, 0.03, 0.004 + 0.002 * qy / H).astype(np.float32)
+    depth[qy < H * 0.12] = 0.0
+    return prev, cur, mv.astype(np.float16), depth
+
+
+FAULTS = {                                                  # name: (stage that must fail, pass label, hook) or a game
+    'dilate': ('dilate', 'fi_reconstruct_and_dilate', 'away'),
+    'constant': ('dilate', None, dict(mv_scale=(-1.0, -1.0))),        # also in the constant slots: that check fails too
+    'recon': ('recon', 'fi_reconstruct_previous_depth', 'plus1'),
+    'gfield': ('gfield', 'fi_game_motion_vector_field', 'priority'),
+    'stale': ('gfield', 'fi_game_motion_vector_field', 'stale'),
+    'gpyr': ('gpyr', 'fi_compute_game_vector_field_inpainting_pyramid', 'level2'),
+    'ofield': ('ofield', 'fi_optical_flow_vector_field', 'shift'),
+    'disocc': ('disocc', 'fi_disocclusion_mask', 'codes'),
+    'interp': ('interp', 'fi_interpolate', 'codes'),
+    'cpyr': ('cpyr', 'fi_compute_inpainting_pyramid', 'level1'),
+    'inpaint': ('inpaint', 'fi_inpainting', 'skip'),
+}
+
+
+def simulate(inputs, game, fault, rng, log):
+    """The chain on the PC with the console's truncation and the fault. Returns the Chain."""
+    prev, cur, mv, dp = inputs
+    T = {'fi_reconstruct_and_dilate': ['dilated_motion_vectors'], 'fi_game_motion_vector_field': ['game_motion_vector_field_x', 'game_motion_vector_field_y'],
+         'fi_optical_flow_vector_field': ['optical_flow_motion_vector_field_x', 'optical_flow_motion_vector_field_y'],
+         'fi_compute_game_vector_field_inpainting_pyramid': ['inpainting_pyramid'], 'fi_compute_inpainting_pyramid': ['inpainting_pyramid']}
+    hooks = {k: [lambda c, v=v: [truncate(c, n, rng) for n in v]] for k, v in T.items()}
+    g = dict(game)
+    stale = None
+    if fault:
+        stage, label, how = FAULTS[fault]
+        if isinstance(how, dict): g.update(how)
+        else:
+            def hurt(c, how=how):
+                pick = lambda shape, share: rng.random(shape) < share
+                if how == 'away':                           # one step away from zero: what neither rounding gives
+                    b = c.res['dilated_motion_vectors'].levels[0].view(np.uint16)
+                    p = pick(b.shape, 0.03) & ((b & 0x7fff) != 0); b[p] += np.uint16(1)
+                elif how == 'plus1':
+                    a = c.res['reconstructed_depth_interpolated_frame'].levels[0]; a[pick(a.shape, 0.03) & (a != 0)] += np.uint32(1)
+                elif how == 'priority':
+                    for n in ('game_motion_vector_field_x', 'game_motion_vector_field_y'):
+                        a = c.res[n].levels[0]; a[(a != 0) & pick(a.shape, 0.03) & ((a >> 21) & 1023 < 1023)] += np.uint32(1 << 21)
+                elif how == 'stale':
+                    for n in ('game_motion_vector_field_x', 'game_motion_vector_field_y'): c._set(n, stale.get(n))
+                elif how in ('level1', 'level2'):
+                    l = c.res['inpainting_pyramid'].levels[int(how[-1])]
+                    l[...] = (l.astype(np.float32) * np.float32(1.02) + np.float32(0.002)).astype(np.float16)
+                elif how == 'shift':
+                    for n in ('optical_flow_motion_vector_field_x', 'optical_flow_motion_vector_field_y'):
+                        c._set(n, np.roll(c.get(n), 1, 1))
+                elif how == 'codes':
+                    n = 'disocclusion_mask' if label == 'fi_disocclusion_mask' else 'output'
+                    a = c.res[n].levels[0]; h, w = a.shape[:2]
+                    p = np.zeros((h, w), bool); p[h // 3:h // 3 + h // 8, w // 3:w // 3 + w // 8] = True
+                    if a.dtype == np.uint32:                # HDR words: three codes more in each channel
+                        ch = np.clip(rgb(a[p])[0] + 3, 0, 1023).astype(np.uint32)
+                        a[p, 0] = (a[p, 0] & np.uint32(3 << 30)) | ch[:, 0] | (ch[:, 1] << 10) | (ch[:, 2] << 20)
+                    else: a[p, :min(3, a.shape[2])] = np.clip(a[p, :min(3, a.shape[2])].astype(np.int32) + 3, 0, 255).astype(np.uint8)
+                elif how == 'skip':
+                    c._set('output', c.after['fi_interpolate']['output'])
+            hooks.setdefault(label, []).append(hurt)
+            if how == 'stale':                              # another frame pair's fields: the background moved differently
+                sp, sc = np.roll(prev, 9, 1), np.roll(cur, -5, 0)
+                s = Sim(sp, sc, mv[::-1].copy(), dp, game=g, log=lambda *a: None); s.hooks = {}
+                s.run(); stale = s
+    c = Sim(prev, cur, mv, dp, game=g, log=lambda *a: None)
+    c.hooks = hooks
+    return c.run()
+
+
+def synthetic(c, M, folder):
+    """Writes what the console's capture of chain c would hold into folder, as the injector writes it
+    (img<index>_<stored w>x<stored h>_f<format>.bin, rows padded as the linear images are, and consts.bin)."""
+    def shared():                                           # the console's atlas after the capture's second game pyramid
+        RW, RH = M['render']                                # pass: its levels where it writes, the colour pyramid elsewhere
+        out = [l.copy() for l in c.get('inpainting_pyramid')]
+        for l, g in enumerate(c.after['fi_compute_game_vector_field_inpainting_pyramid']['inpainting_pyramid']):
+            out[l][:RH >> (l + 1), :RW >> (l + 1)] = g[:RH >> (l + 1), :RW >> (l + 1)]
+        return out
+    res = lambda n: shared() if n == 'pyramid_game' else {'interpolated': c.after['fi_interpolate']['output']}.get(n)
+    (aw, ah), rects = fgcap.atlas_layout(M['width'], M['height'])
+    def read(e):
+        n = e['item']
+        v = res(n)
+        if v is None: v = c.get(fgcap.ITEMS[n][0])
+        if n.startswith('pyramid_'):
+            a = np.zeros((ah, aw, 4), np.float16)
+            for (x, y, w, h), l in zip(rects, v): a[y:y + h, x:x + w] = l
+            v = a
+        v = v[e['y']:e['y'] + e['h'], e['x']:e['x'] + e['w']]
+        return v
+    os.makedirs(folder, exist_ok=True)
+    for f in os.listdir(folder): os.remove(os.path.join(folder, f))
+    for e in M['images']:
+        v = np.ascontiguousarray(read(e))
+        v = v.reshape(e['h'], e['w'], -1).view(np.uint8).reshape(e['h'], e['w'] * (v.size // (e['h'] * e['w'])) * v.itemsize)
+        raw = np.zeros((e['stored_h'], v.shape[1] // e['w'] * e['stored_w']), np.uint8)
+        raw[:e['h'], :v.shape[1]] = v
+        fmt = 50 if HDR and e['kind'] == 'rgba8' else e['fmt']   # in HDR the injector names the display copies' files by 2_10_10_10
+        raw.tofile(os.path.join(folder, 'img%d_%dx%d_f%d.bin' % (e['index'], e['stored_w'], e['stored_h'], fmt)))
+    consts = bytearray(48 * (M['counter_slot'] + 1))
+    consts[48 * M['const_slot']:48 * M['const_slot'] + len(c.cb_fi)] = c.cb_fi
+    for key, s in M.get('pyramid_slots', {}).items():
+        rows = c.cb_pyr_rows[key][1]; m = fichain.uniform_members('fi_compute_inpainting_pyramid_atlas', 1)
+        consts[48 * s:48 * s + m['bytes']] = fichain.pack(m['members'], m['bytes'], rows)
+    struct.pack_into('<2I', consts, 48 * M['counter_slot'], *np.frombuffer(c.res['counters'].data, '<u4')[:2])
+    open(os.path.join(folder, 'consts.bin'), 'wb').write(bytes(consts))
+
+
+def manifest(W, H, RW, RH, stages, window, game):
+    """A manifest as tools/fsr/sequence.py writes it for FSR_SEQ=fg (the console's image numbers aside)."""
+    imgs, i = [], 0
+    for it in fgcap.plan(W, H, RW, RH, stages, window):
+        for part, x, y, w, h in it['parts']:
+            i += 1
+            imgs.append(dict(index=i, name=it['name'] if part == 'all' else '%s.%s' % (it['name'], part), w=w, h=h, stored_w=w, stored_h=h,
+                             fmt=NUM[it['fmt']],
+                             x=x, y=y, item=it['name'], part=part, resource=it['resource'], space=it['space'], kind=it['fmt'],
+                             producer=it['producer'], consumers=it['consumers']))
+    rows = fichain.fi_constants(dict(fichain.GAME, **game))
+    return dict(seq='fg', width=W, height=H, images=imgs, render=[RW, RH], const_slot=8, counter_slot=14, stages=stages,
+                pyramid_slots=dict(game=12, color=13),
+                game={k: list(v) if isinstance(v, tuple) else v for k, v in dict(fichain.GAME, **game).items()},
+                constants={r[0]: list(r[1]) for r in rows})
+
+
+def to10(a, rng):
+    """RGBA8 frames as the display's 10-bit words (2:10:10:10, R low): the 8-bit values scaled, with a code of noise."""
+    ch = np.clip(np.rint(a[..., :3].astype(np.float64) * 1023 / 255) + rng.integers(-1, 2, a.shape[:2] + (3,)), 0, 1023).astype(np.uint32)
+    return ch[..., 0] | (ch[..., 1] << 10) | (ch[..., 2] << 20) | np.uint32(3 << 30)
+
+
+def selftest(args, hdr=False):
+    """args: none (a synthetic scene, 640x360), or an FSR_SEQ=in capture folder and its manifest (4K: minutes on
+    lavapipe), optionally followed by the manifest of an FSR_SEQ=fg build, whose images the capture then has.
+    FG_FAULTS: the faults to try (comma list; "none" for the clean capture alone)."""
+    global FILTER, HDR
+    FILTER = 'lavapipe'                                     # the captures here are lavapipe's (texture_filter)
+    HDR = hdr
+    out = os.environ.get('FG_TEST', 'fgtest')
+    os.makedirs(out, exist_ok=True)
+    if args:
+        prev, cur, mv, dp = module('proto_fi', 'proto-fi.py').load_capture(args[0], args[1])
+        H, W = prev.shape[:2]; RH, RW = dp.shape
+        window = (640, 400)
+    else:
+        W, H, RW, RH = 640, 360, 384, 216
+        prev, cur, mv, dp = scene(W, H, RW, RH)
+        window = (256, 160)
+    if hdr:
+        r10 = np.random.default_rng(7)
+        prev, cur = to10(prev, r10), to10(cur, r10)
+    game = dict(render=(RW, RH), display=(W, H))
+    if len(args) > 2:
+        M = json.load(open(args[2]))
+        assert M['seq'] == 'fg' and (M['width'], M['height'], tuple(M['render'])) == (W, H, (RW, RH)), 'the fg manifest is of other sizes'
+        game = {k: tuple(v) if isinstance(v, list) else v for k, v in M['game'].items()}
+    else:
+        M = manifest(W, H, RW, RH, [s[0] for s in fgcap.STAGES], window, game)
+        json.dump(M, open(os.path.join(out, 'manifest.json'), 'w'), indent=1)
+    rng = np.random.default_rng(11)
+    bad = []
+    faults = os.environ.get('FG_FAULTS')
+    faults = list(FAULTS) if faults is None else [] if faults == 'none' else faults.split(',')
+    for fault in [None] + faults:
+        t = time.time()
+        c = simulate((prev, cur, mv, dp), game, fault, rng, print)
+        folder = os.path.join(out, 'capture-%s' % (fault or 'clean'))
+        synthetic(c, M, folder)
+        lines = []
+        results, gen_ok = check(folder, M, log=lines.append, hdr=hdr)
+        open(os.path.join(out, 'check-%s.txt' % (fault or 'clean')), 'w').write('\n'.join(lines) + '\n')
+        failed = sorted(s for s, v in results.items() if v == 'FAIL')
+        want = [] if fault is None else [FAULTS[fault][0]]
+        others = sorted(s for s, v in results.items() if v == 'inconclusive')
+        good = failed == want and gen_ok == (fault != 'constant') and not others
+        print('%-9s %-5s failed: %-18s inconclusive: %-10s (%.0f s)%s' % (fault or 'clean', 'ok' if good else 'WRONG', ','.join(failed) or '-',
+                                                                        ','.join(others) or '-', time.time() - t,
+                                                                        '' if good else '  see ' + os.path.join(out, 'check-%s.txt' % (fault or 'clean'))))
+        if fault is None:
+            print('\n'.join('    ' + l for l in lines if l.lstrip().startswith(('ok', 'FAIL', 'NOTE', '->', 'dilate', 'recon', 'gfield', 'gpyr', 'ofield', 'disocc', 'interp', 'cpyr', 'inpaint', 'check-fi', 'gfield_model', 'second', 'constants', 'counters')) or 'compared' in l))
+        if not good: bad.append(fault or 'clean')
+    print('selftest%s %s' % (' (HDR)' if hdr else '', 'ok: the clean capture passes every stage, each fault fails its stage and only that' if not bad else 'FAILED: ' + ', '.join(bad)))
+    return 1 if bad else 0
+
+
+if __name__ == '__main__':
+    args = sys.argv[1:]
+    hdr = '--hdr' in args
+    args = [a for a in args if a != '--hdr']
+    if args and args[0] == '--selftest': sys.exit(selftest(args[1:], hdr))
+    folder = args[0] if args else '.'
+    results, ok = check(folder, args[1] if len(args) > 1 else os.path.join(HERE, '..', '..', 'out', 'fsr', 'fsr_manifest.json'), hdr=hdr)
+    sys.exit(0 if ok and all(v == 'ok' for v in results.values()) else 1)

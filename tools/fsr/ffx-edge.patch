@@ -1,0 +1,104 @@
+Changes to AMD FidelityFX SDK v2.4.0's FSR shader sources (MIT, see the SDK's docs/license.md), on top of
+ffx-glslang.patch, ffx-atlas.patch and ffx-hud.patch. tools/fsr/build.py applies this to the SDK only when a group
+with "edge" in its name is asked for (fie, fihe, fihme).
+
+The frame's edge, for a game whose final frames are darker in their outermost two rows and columns (PPSA38500: 15 to
+18% darker in the outermost, 8 to 9% in the next, in every capture of 2026-11-30 and 2026-12-01, SDR and HDR, less in
+some scenes; the picture there is the game's, nothing of FSR's). fi_interpolate samples the previous frame at
+p + v / 2 and the current one at p - v / 2; where that lands on those texels it carries them into the picture, as a
+thin darker line half the frame-to-frame motion inside the edge the scene comes in from (the console's capture of a
+camera turn: a vertical line 228 pixels inside the right edge, exactly where the previous frame's sample of the game
+vector field's entry falls on columns 3838 and 3839). Stock FSR treats only what lies beyond the picture as outside it.
+Everything is behind FFX_FRAMEINTERPOLATION_EDGE_TEXELS (the number of such rows and columns, 2 here); without it the
+shaders preprocess to the same text. Only fi_interpolate changes:
+- SampleTextureBilinear: a bilinear tap on the edge is left out like a tap outside the picture (the other taps are
+  renormalized, as the SDK does at the picture's border).
+- a frame whose game-vector sample position lies on its edge counts as outside it (bPosOutside / bNegOutside, the
+  SDK's own rule for a position beyond the picture): the pixel comes from the other frame, from inpainting when both
+  are gone. A frame whose taps were all left out is rejected the same way, so it is never compared as black (stock
+  FSR cannot have a sample inside the picture with no tap; the HUD patch rejects such a frame for the same reason).
+- an output pixel on the edge is the current frame's pixel, as a pixel outside the interpolation rect is.
+
+diff --git a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h
+index 41253b7..d58677d 100644
+--- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h
++++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h
+@@ -45,6 +45,24 @@ InterpolationSourceColor NewInterpolationSourceColor()
+     return c;
+ }
+ 
++#if defined(FFX_FRAMEINTERPOLATION_EDGE_TEXELS)
++// The frame's outermost FFX_FRAMEINTERPOLATION_EDGE_TEXELS rows and columns, which the game's own rendering leaves
++// darker than the picture next to them, count as outside the picture.
++FfxBoolean IsInEdgeRect(FfxInt32x2 iPxPos)
++{
++    return IsInRect(iPxPos, ColorRectBase() + FFX_FRAMEINTERPOLATION_EDGE_TEXELS,
++                    ColorRectSize() - 2 * FFX_FRAMEINTERPOLATION_EDGE_TEXELS);
++}
++
++FfxBoolean IsUvInsideEdge(FfxFloat32x2 fUv)
++{
++    const FfxFloat32x2 fPx = fUv * FfxFloat32x2(DisplaySize());
++    const FfxFloat32x2 fLo = FfxFloat32x2(ColorRectBase() + FFX_FRAMEINTERPOLATION_EDGE_TEXELS);
++    const FfxFloat32x2 fHi = FfxFloat32x2(ColorRectBase() + ColorRectSize() - FFX_FRAMEINTERPOLATION_EDGE_TEXELS);
++    return (fPx.x > fLo.x && fPx.x < fHi.x) && (fPx.y > fLo.y && fPx.y < fHi.y);
++}
++#endif
++
+ InterpolationSourceColor SampleTextureBilinear(FfxBoolean isCurrent, FfxFloat32x2 fUv, FfxFloat32x2 fMotionVector, FfxInt32x2 texSize)
+ {
+     InterpolationSourceColor result = NewInterpolationSourceColor();
+@@ -59,6 +77,14 @@ InterpolationSourceColor SampleTextureBilinear(FfxBoolean isCurrent, FfxFloat32x
+         const FfxInt32x2 iOffset = bilinearInfo.iOffsets[iSampleIndex];
+         const FfxInt32x2 iSamplePos = bilinearInfo.iBasePos + iOffset;
+ 
++#if defined(FFX_FRAMEINTERPOLATION_EDGE_TEXELS)
++        // a tap on the frame's edge is left out like a tap outside the picture
++        if (!IsInEdgeRect(iSamplePos))
++        {
++            continue;
++        }
++#endif
++
+ #if defined(FFX_FRAMEINTERPOLATION_BIND_SRV_HUD_LAYER)
+         // a tap on the HUD is not the scene there: left out like a tap outside the picture
+         if (IsInRect(iSamplePos, ColorRectBase(), ColorRectSize()) && IsHudPixel(iSamplePos))
+@@ -106,6 +132,11 @@ void computeInterpolatedColor(FfxUInt32x2 iPxPos, out FfxFloat32x3 fInterpolated
+     // game MV are top left aligned, the function scales them to render res UV
+     VectorFieldEntry gameMv;
+     LoadInpaintedGameFieldMv(fUvInUpscalerOutputSpace, gameMv);
++#if defined(FFX_FRAMEINTERPOLATION_EDGE_TEXELS)
++    // a frame whose game-vector sample lies on its edge has nothing of the scene there, as beyond the edge
++    gameMv.bPosOutside = gameMv.bPosOutside || !IsUvInsideEdge(fUvInScreenSpace + gameMv.fMotionVector * fUvLetterBoxScale);
++    gameMv.bNegOutside = gameMv.bNegOutside || !IsUvInsideEdge(fUvInScreenSpace - gameMv.fMotionVector * fUvLetterBoxScale);
++#endif
+ 
+     // OF is done on the back buffers which already have black bars
+     VectorFieldEntry ofMv;
+@@ -126,6 +157,12 @@ void computeInterpolatedColor(FfxUInt32x2 iPxPos, out FfxFloat32x3 fInterpolated
+     {
+         fDisocclusionFactor.x *= FfxFloat32(!gameMv.bPosOutside); // fDisocclusionFactor.x of 1 means the pos of interpolated pixel is within bounds of previous frame.
+         fDisocclusionFactor.y *= FfxFloat32(!gameMv.bNegOutside); // fDisocclusionFactor.y of 1 means the pos of interpolated pixel is within bounds of current frame
++#if defined(FFX_FRAMEINTERPOLATION_EDGE_TEXELS)
++        // and one whose taps were all left out (a sample just inside the edge rule above): rejected as well, never
++        // compared as black
++        fDisocclusionFactor.x *= FfxFloat32(fPrevColorGame.fBilinearWeightSum > 0.0f);
++        fDisocclusionFactor.y *= FfxFloat32(fCurrColorGame.fBilinearWeightSum > 0.0f);
++#endif
+ #if defined(FFX_FRAMEINTERPOLATION_BIND_SRV_HUD_LAYER)
+         // a frame whose every tap lies on the HUD has nothing of the scene here: as if the mask had rejected it
+         fDisocclusionFactor.x *= FfxFloat32(!(fPrevColorGame.fBilinearWeightSum == 0.0f && fPrevColorGame.fHudWeightSum > 0.0f));
+@@ -210,6 +247,13 @@ void computeFrameinterpolation(FfxInt32x2 iPxPos)
+         // if we just reset copy the current back buffer and don't interpolate
+         fColor = LoadCurrentBackbuffer(iPxPos);
+     }
++#if defined(FFX_FRAMEINTERPOLATION_EDGE_TEXELS)
++    else if (!IsInEdgeRect(iPxPos))
++    {
++        // the edge itself: the current frame's pixel, as outside the interpolation rect
++        fColor = LoadCurrentBackbuffer(iPxPos);
++    }
++#endif
+ #if defined(FFX_FRAMEINTERPOLATION_BIND_SRV_HUD_LAYER)
+     else if (IsHudPixel(iPxPos))
+     {

@@ -1,0 +1,767 @@
+# Worker command stream measurement
+
+The upscaler records into one of four observed worker contexts. The flip hook sees a separate context. The CPU
+observations so far leave open how the workers' command chunks reach the GPU and when their commands execute
+relative to later writes to the motion-vector texture.
+
+## Run m2 in SDR
+
+1. Use the same game and render settings as m1, with console HDR off. Set `preset=3`, `modo=fsrteste`,
+   `frame_gen=1`, `res_pct=60` and `lista_ib=0` in `/data/lpz/config.txt`. Clear any leftover
+   `/data/lpz/modo_em_teste` and `/data/lpz/fsr_stream`. With the game closed, stop the old LPZ residents and
+   send `lpz_framegen_fsrtest_m2.elf`, then start the game.
+2. Load into gameplay, close the LPZ menu, and wait for `protecao: modo 10 ok` in `/data/lpz/mihawk.txt`.
+   The first line should be `fsr: hook variant FSR_HOOK=measure (m2)` and the hook should report
+   `582 bytes` and `installed`.
+3. While standing still, create the empty file `/data/lpz/fsr_stream`. The trigger is consumed automatically.
+   The same request learns raw TLS addresses for one second, verifies and publishes up to eight workers,
+   then samples for another second and dumps PM4. Wait for the next new `fsr: stream: done` line before
+   triggering again. Allow several seconds for polling, the two windows, and log output.
+4. Repeat while turning right, then while turning left. Start the turn just before creating the trigger and
+   hold it through the measurement window. Wait for `done` after each request. Up to three distinct workers
+   get PM4 dumps per request. Later requests prioritize workers without a previous dump.
+5. Send the full `mihawk.txt` from this run. Keep the startup lines and all three blocks, including
+   `flip context`, `discovery`, verified or refused TLS addresses, `worker ring`, `flip IB scan`,
+   `measurement`, the before/after call rows, the raw dwords and PM4 decode, and each `done` line. If the
+   game exits early, send the available log and the kernel log for that window.
+
+Each trigger rebuilds the verified set from its own discovery window. A candidate needs readable context fields,
+the flip's expected grow routine, its own address as the grow argument, and ordered, aligned command-buffer
+pointers with room for its reserved dwords. The first eight that pass are published. Additional candidates
+are logged as refused. A worker first seen in the measurement window can be learned by the next trigger. Outside
+measurement the hook records only raw TLS for the command stream. Verification assumes the context pages remain
+mapped and readable during the one-second window.
+
+Each sampled call reports the span in dwords when the before and after cursors are comparable. A kick or chunk
+change can make the count unknown. The injector samples the ring header and one chunk entry for one worker.
+It scans at most 128 KiB from the live flip chunk's bottom toward its `up` at the next observed CPU flip
+after a worker sample. The log shows both CPU flip counters, how far the packet walk got, and whether a direct
+INDIRECT_BUFFER target falls in the recorded worker chunk or covers the apply span. The live chunk can change
+during the read or already belong to another frame by the time it is sampled. This scan does not walk nested
+IBs, drain the worker ring, follow submission queues, or establish GPU execution order.
+
+## Step 2 — Prove execution with a marker (`FSR_HOOK=marker`, k1)
+
+### What the variant does
+
+Unarmed (or with the kill switch set) the routine is the default's: it publishes the input block and jumps to
+apply. Armed, it calls apply, and after apply has returned, on the same thread, it reads the context apply has just
+used (`[fs:0 - 0x28]`; before the call it only compares the slot's raw value and never follows it) and appends 24
+dwords to that context's command buffer at `up`: three RELEASE_MEM packets in the form the game itself writes in
+this stream (`c0064900`, `00000528`: BOTTOM_OF_PIPE_TS, end of pipe, no cache actions). When apply's dispatches are
+done, the GPU writes its clock and then a tag into slot `n % 32` of the marker area, and the tag once more as the
+newest. The tag is `"MK" << 48 | (LPZ's hist & 0xffff) << 32 | n`. The marker area is the FSR sequence's mark page
+from +0x400 (CPU records +0x000, GPU slots +0x400, newest tag +0x600, flip records +0x640; `uphook.h`); LPZ's lists
+and the injector use only +0, +0x40, +0x100 and +0x200..0x217 of that page. In this variant LPZ's flip list (FSR
+sequence only, `lsfg_build.h`) begins, right after its barrier, by copying the newest tag into its own record
+(list `k * 3 + h`) and writing the clock beside it. A marker that ran before the list began is in that record.
+The first list to hold marker n, and LPZ's `hist` at the append, give the order. The two clocks give the time
+between them.
+
+What is checked before anything is written, all after the call: the slot holds the same context as before the
+call; its command buffer is recording (grow routine 0x5399a0, grow argument the context itself, flags bit 0;
+a kicked buffer has 0x6546c0 and zero pointers); `bottom <= up <= down <= top`, `up` aligned; free dwords between
+`up` and `down` at least 24 + 1024 + the buffer's reserved words (+0x30); LPZ is in stage 5, no stop request,
+`pipe_kind` 10 (the FSR test), and its allocation is the one the injector armed for; arming not used up meanwhile
+(compare-and-swap). The packets are written, then `up` is advanced by 96 bytes in one store, then the record.
+The routine never calls the grow routine. What the game does with `up` afterwards includes the packets: the
+kick at 0x15f7180 writes its tail at `up` and records `{bottom, (up - bottom) / 4}` (0x15f73f5..0x15f742f), and the
+dispatch writer appends at `up` after checking space itself.
+
+Build: `FSR_SEQ=fg FSR_HOOK=marker tools/fsr/build-test.sh` (a routine of 978 bytes in the 1024 at 0x936B800).
+Host test: `tools/fsr/test-mkhook.c` (header comment).
+
+### Console procedure (SDR)
+
+1. Console HDR off. In `/data/lpz/config.txt`: `preset=3`, `modo=fsrteste`, `frame_gen=1`, `res_pct=60`,
+   `lista_ib=0`. Delete `/data/lpz/modo_em_teste` and any leftover `/data/lpz/fsr_marker*`. With the game closed,
+   kill the old LPZ residents, send `lpz_framegen_fsrtest_k1.elf`, start the game. Restart the game first if an
+   earlier build's hook was in it this session (the hook areas must be zero or this build's).
+2. Load into gameplay, close LPZ's menu, wait for `protecao: modo 10 ok` in `/data/lpz/mihawk.txt`. Expected
+   before that: first line `fsr: hook variant FSR_HOOK=marker (k1)`, and `fsr: upscaler hook: 978 bytes at
+   0x936b800, entry rc=0, now 0x936b800: installed`. Take a screenshot: the picture as with `fg2`.
+3. Standing still: create the empty file `/data/lpz/fsr_marker1`. The injector looks once a second, arms one
+   append and watches for 3 s. Wait for `fsr: marker: done (disarmed)`. Screenshot.
+4. Turning (right stick held): `/data/lpz/fsr_marker10`. 4 s. Wait for `done (disarmed)`. Screenshot.
+5. `/data/lpz/fsr_marker_run`: armed without limit, watched for 10 s, then stays armed. Play on for a minute
+   or two (screenshots now and then; fast turns), then `/data/lpz/fsr_marker_run` again: another 10 s window
+   on the same arming.
+6. `/data/lpz/fsr_marker_off`: the kill switch. Expected: `fsr: marker: kill switch set (requested)` and
+   `fsr: marker: off: kill 1, armed 0, appends N -> N in the second after`. After that every request is
+   refused until the payload is sent again. Closing the game or LPZ's end sets it too (`(LPZ ends)`).
+7. Send the whole `mihawk.txt`. If the game dies, the kernel log in 10-second slices from the arming on.
+
+One request at a time: a second one while armed is refused (`still armed`), except `fsr_marker_run` on a running
+continuous arming, which only watches. Do not switch LPZ modes while armed (the routine refuses, `STATE`, but the
+request's statistics then mean little).
+
+### The log
+
+Per request:
+
+    fsr: marker: armed 1 at CPU flip F; appends so far N; area A (LPZ va V, mark page +0x400)
+    fsr: marker: 3000 ms, P polls (0 failed), 90 CPU flips; appends n N+1..N+1 (1); 90 flip list records
+    fsr: marker n=..: context C, packets at dword D of the chunk, flags 0x8001, hist H, CPU flip F at the append
+    fsr: marker n=..:   executed (GPU clock T), once; seen at CPU flip F2 (+k after the append)
+    fsr: marker n=..:   x ms after the start of the flip list before it (list i, which had n=..)
+    fsr: marker n=..:   first flip list to have it: list i (k, h), y ms after the marker: the list of the next flip after the append
+    fsr: marker: flip list i (k, h) began at GPU clock T with n=.. (CPU flip ..)       (the first 12 records)
+    fsr: marker: summary: 1 appended, 1 executed once, 0 more than once, 0 not seen; first list to have it: next flip 1, ...
+    fsr: marker: apply returns to 0x... in the game (what its caller does next with the buffer)
+    fsr: marker: done (disarmed)
+
+The expectation from the m2 measurement: packets at dword 199 of the chunk (102 before apply plus its 97), flags
+0x8001. "First list to have it" compares the list's `h` with `hist % 3` at the append: `next flip` means the
+marker ran before the list of the first flip after the append, `one later` that it did not. A lag of three or
+more flips would alias to these; the GPU time printed beside it tells. `CLOCK ORDER DISAGREES` means a list held
+the tag although its clock is older than the marker's: the marker ran again later (or the clocks are not
+comparable). `MORE THAN ONCE` means the slot's clock was rewritten with the same tag: the buffer ran again.
+
+Armed calls that appended nothing are counted per reason:
+
+- `the thread's context slot changed during apply or holds no plausible address`: the slot differed after the
+  call; nothing was read through it.
+- `the context's command buffer is not recording (...)`: grow routine or argument not the recording ones, flags
+  bit 0 clear, or pointers out of order or unaligned. A kick inside apply shows here.
+- `too little free space between up and down`: fewer than 24 + 1024 + reserved dwords left; the game's grow was
+  not called.
+- `LPZ's FSR sequence is not live at the published address (...)`: stage not 5, a stop request, another mode,
+  or another allocation than the armed one.
+- `disarmed by another call while this one checked`: two workers raced for the last allowed append.
+
+`appends n` stuck while armed with no refusal counted means apply was not called (menu, loading).
+
+### What it shows and what it does not
+
+It shows whether the game takes the insert (it runs on, the picture is unchanged), whether each marker is
+executed and exactly once, its GPU time after the list before and before the list that first has it, and
+whether that list belongs to the next flip after the append. It does not show that the vector texture still
+holds this frame's vectors when the marker runs (step 2b), nor that a copy dispatch there would see the right
+inputs (step 3). The frame relation is CPU order: "the next flip after the append" is taken to present the
+appended frame.
+
+If anything here is in doubt, read-only dumps that settle it (`tools/recon/peek.c`): the caller of apply from the
+logged return address (0x100 before, 0x200 after), the grow routine at 0x5399a0 and the closed state's 0x6546c0
+(0x400 each), the kick's other paths at 0x15f7ba2 and 0x15f7bc6, and the library's dispatch writer that
+0x9368f30 jumps to (0x80058a370, 0x200).
+
+### Step 2b — the vectors at the marker (not built)
+
+Next to the marker, a DMA_DATA of a few KiB of the vector texture's memory (base from the descriptor apply
+receives, read by the routine before the call) into the marker area, and the same read again by the flip list.
+In SDR both should be equal; in HDR the second should differ (the memory is reused by then) and the first should
+be equal to an SDR-like vector block. The raw memory is tiled and compressed, so it compares bytes, not vectors.
+Left out of k1: it needs the vector address in the routine, a larger area, and an L2-coherent read, and it is
+not needed to answer step 2.
+
+## Step 3 — Copy the vectors right after the upscaler call (`FSR_HOOK=copy`, c1)
+
+Build: `FSR_SEQ=fg FSR_HOOK=copy tools/fsr/build-test.sh` (c3; c1 and c2 were earlier forms of the same). The routine is 1178 bytes at 0x936B750 (right behind LPZ's
+4425-byte routine, up to 0x936BC00 where boot3's routine starts; `upinject.h` asserts both ends), so it does not fit
+where the other variants sit. Host test: `tools/fsr/test-cphook.c` (header comment). Check: `tools/fsr/check-copy.py`.
+
+### Design, and the evidence for it
+
+**Where the work lives.** The injector prepares the complete insert (one block per copy image, up to 1024 dwords) in
+the control area, an image of the FT sequence in LPZ's allocation. After apply has returned, the routine copies the
+block of slot `n % 2` into the worker's chunk at `up`, writes `n` into four prepared positions (two of a sync value,
+two of the tag), moves `up` past it in one store, and keeps a record. No INDIRECT_BUFFER: the marker run shows that
+words placed at that point run once, in order, before the next flip's list; it does not show at which IB level the
+worker's chunk runs (the kick chains chunks with IB `chain`, and how the chunks reach the GPU, through the packet ring at
+ctx + 0x12130, is not read). A nested IB inside an IB2 would hang the GPU. Inline words depend on nothing more than the
+marker proved, cost a 1.7 KiB copy per frame on the game's thread, and need `nwords + 1024 + reserved` free dwords
+(the m2 worker had about 29 000). The routine reads nothing from its own pages: the block, its length and the patch
+positions are in LPZ's allocation and the routine's control block.
+
+**State.** A dispatch of LPZ's changes 25 compute SH registers (as `lp_emit` and the list prologue in `lsfg_build.h`):
+START_X..Z, NUM_THREAD_X..Z, PGM_LO/HI, PGM_RSRC1/2/3, RESOURCE_LIMITS, STATIC_THREAD_MGMT_SE0..3, USER_ACCUM_0..3,
+USER_DATA_0..4. The game relies on such registers persisting across packets it does not repeat: in m2's dump apply's
+second dispatch sets only USER_DATA_2..3 and uses 0..1 from the first, and its dispatch routine (0xd20b80) writes only
+state it marks dirty (notes on `[ctx+0x20]`, `[ctx+0x123b0]`, the callback at `[ctx+0x121a0]`). So the game keeps a CPU
+shadow of what the GPU holds, and the insert must leave every register exactly as it found it; then that shadow is
+still right and nothing needs to be marked dirty. The block saves all 25 and TMPRING_SIZE with COPY_DATA register ->
+memory (LPZ's own TMPRING save, `lsfg_build.h`), sets the copy's values with SET_SH_REG, dispatches, waits for it
+(CS_PARTIAL_FLUSH), waits for its own sync value (RELEASE_MEM end of pipe + WAIT_REG_MEM, as LPZ's barrier, in the
+control area, never LPZ's mark page) and PFP_SYNC_ME, then puts the saved values back with LOAD_SH_REG_INDEX and saves
+them once more (S3). The restore reads a table of (register offset, value) pairs, index 0, format 1: the packet and table
+form the game itself uses before every dispatch. The block fills the table's value words with a second save of the
+game's registers (COPY_DATA register -> memory) before it writes any register; the injector writes the offsets. One
+LOAD_SH_REG_INDEX per register with a count of 2 (whether the count is in dwords or in pairs is not known; either way
+every register gets its own value back: `fsr_cp_restore`). c2 used LOAD_SH_REG and S3 came back wrong: that packet
+loads from address + 4 * register offset, and it makes the address the base of the CP's register shadow, so from then
+on every SH register the game set was written into the control area (seen with `peek.c`). Not restored, because no packet relies on them: COMPUTE_DISPATCH_INITIATOR and
+COMPUTE_DIM_X..Z, which every DISPATCH_* writes itself. TMPRING is saved but not written (rawmvf needs no scratch).
+PFP_SYNC_ME is a graphics-queue packet: the worker's buffers belong to the same command buffer class as the flip's
+(grow routine 0x5399a0), and the library that writes into it also emits draws and SET_CONTEXT_REG (0x69, 0x2d, 0x27 in
+`p_80058a000_6000.dis`), so it is taken to be a graphics queue. Stage s runs it before any register is written.
+What the game's LOAD_SH_REG_INDEX (0x63, offset-and-data pairs, 10 dwords) loads before each dispatch is not known
+from the dumps; stage s reads the pairs from the game's memory and logs them.
+
+**Cache and order.** Before the copy: CS_PARTIAL_FLUSH (apply's dispatches, which read the vectors, are done) and
+ACQUIRE_MEM invalidating K$, L0 and GL1 (LPZ's form). After it: CS_PARTIAL_FLUSH, so nothing of the game that follows
+(in HDR: whatever reuses the texture's memory) can start before the copy has read it. The tag is written by a
+RELEASE_MEM at end of pipe with LPZ's barrier event and GL2 write-back, after the copy and the saves, so a tag in memory
+means the image is in memory. LPZ's flip list copies both images' tags into its record when it begins (after its own
+barrier, before its ACQUIRE_MEM), so a list knows which copy was done before it started; the capture section does the
+same into a record of its own. The marker run's order (worker words before the next flip's list) is CPU order and
+one queue; that the copy's writes are visible to the flip list rests on that order plus the write-back, and is what
+the capture checks.
+
+**Destination.** Two copy images (2304x1296, the RG16F bits in RGBA8 like rawmvf's captures, kept 8-bit in HDR) and
+the control area: +22.9 MiB. With `FSR_CAP=dilate,gfield` (the copy build's default) the sequence stays 222 MiB, a
+256 MiB cut. Append n writes image `n % 2`, tag `"CP" << 48 | slot << 32 | n`. In steady state the copy of frame k
+runs before the list of flip k and copy k + 1 writes the other image, so the image list k reads is not written under
+it. After arming, a copy can come two flips late; a dropped frame means a list finds an older tag. A consumer could
+take the newest tag at its list's start, use that image, and skip FSR when the tag is not newer than the one the list
+before used; c4 (step 4) does not: it has one image, which FSR reads every frame (what that gives up is said there).
+
+**Verification.** Capture in SDR, where the flip still sees the vectors: `fsr_copy_cap` arms one copy that also asks
+LPZ for a capture, so the capture section runs in the list of the next flip after the append; it reads the game's
+texture through the scan's descriptor (`game_vectors`) while the copy read it through the descriptor apply was handed.
+`check-copy.py` compares the two texel by texel and judges the early copy as a vector field (check-mv.py's tests on the
+captured frame windows). Legitimate differences: the game writing the texture again between the upscaler and the flip
+(nothing does in SDR as far as the two reads at the flip showed: equal in every texel), or the copy not being of the
+frame the capture read (the capture record then shows an older tag, and the log says so).
+
+**GPU time.** The copy reads 11.9 MB through the texture unit (DCC decompressed) and writes 11.9 MB: at the PS5's
+448 GB/s about 0.05 ms, realistically 0.1 to 0.2 ms; with the waits (apply's dispatches, ours), 52 confirmed register
+saves and one L2 write-back, 0.2 to 0.5 ms are expected. The block clocks itself before the S1 saves and after the
+dispatch's wait ("GPU time between the clocks"); the game's frame time and LPZ's "GPU nossa lista" show the rest.
+
+### The stages
+
+| request file (`/data/lpz/`) | stage | appends | needs | words per block |
+|---|---|---|---|---|
+| `fsr_copy_s1`, `fsr_copy_s10` | s: save registers, sync, PFP_SYNC_ME, tag; nothing written to a register | 1, 10 | -, s1 | 209 |
+| `fsr_copy_r1`, `fsr_copy_r10` | r: s + the restore's table, set the copy's registers, save (S2), restore, save (S3); no dispatch | 1, 10 | s10, r1 | 841 |
+| `fsr_copy_c1`, `fsr_copy_c10` | c: the copy (S1, the table, set, dispatch, wait, restore, S3) | 1, 10 | r10, c1 | 690 |
+| `fsr_copy_cap` | c, one append, and LPZ's capture in the next flip's list; files to `/data/lpz/fsr/` | 1 | c1 | 690 |
+| `fsr_copy_run` | c, continuous (a second request only watches) | all | c10 | 690 |
+| `fsr_copy_auto` | s1, s10, r1, r10, c1, c10, run in turn, each after the one before passed (below) | | - | |
+| `fsr_copy_off` | kill switch | | | |
+
+A request is refused until the one before it in the ladder has passed in this injector's life. A request that fails a
+check sets the kill switch (`kill switch set (a check failed)`); from then on the routine is the pass-through jump and
+every request is refused until the payload is sent again. A request with fewer appends than asked for and nothing
+wrong (no call of apply: menu, loading) is INCOMPLETE and changes nothing.
+
+`fsr_copy_auto` runs the ladder and then `run` in one request: a stage already passed in this injector's life is skipped
+(`fsr: copy: auto: s1 passed before, skipped`), an incomplete one (or one that saw no call of the upscaler) is asked again
+after 2 s, up to five times, a failed one ends it with the kill switch as above, a refused one ends it too. Every stage
+writes its own lines (`fsr: copy: auto: s1`, its block, `done (s1 passed)`), and the request ends with
+`fsr: copy: done (auto passed; still armed: fsr_copy_off ends it)` or `fsr: copy: done (auto stopped at <stage>:
+incomplete|FAILED|refused)`. It takes about 35 s, in which the injector's main loop does nothing else.
+
+The watch arms the routine itself, after its first read and right before its first poll, and writes nothing to the log
+while it polls (the log is unbuffered, and a chunk is the game's again a few flips after an append: c1 armed first and
+logged, its first poll came 100 ms and more after the append and read the words from a reused chunk). The words at `up`
+are read only in a poll at most one CPU flip after the append; later is "not read", which fails nothing. Every request first watches the upscaler
+for 500 ms, checks that its motion vector texture is 2304x1296 format 29, rebuilds LPZ's tables so that the copy pass'
+table holds that descriptor, compares the table in memory with the one built, and writes and reads back the blocks.
+The routine refuses an append when apply was handed another descriptor.
+
+Checks per append: the inserted words read back from the chunk as built (with n); the tag seen exactly once (the
+second clock rewritten means it ran again; counted only when the same new second clock is seen in two polls while the
+slot's tag and sync are still n. Run 34's continuous request counted two appends as run twice: append n + 2 writes the
+same slot two frames later, c0 and c1 first and its tag last, and a poll between them saw tag n with a new clock. Such an
+append finishes within microseconds and its sync and tag end the comparison; `test-cphook.c` pauses a block there);
+with continuous arming the last three appends of the window are not judged (they may not have run or been seen yet;
+the summary says how many were left out); s: S1 logged, against the registers the 128 words before the first insert
+set (USER_DATA from apply's SET_SH_REG; the LOAD_SH_REG_INDEX pairs read from the game); r: S2 equal to the copy's
+values in all 25 registers (the reads see what was written) and S3 equal to S1 (the restore works); c: S3 equal to S1.
+
+### Console procedure (SDR)
+
+1. Console HDR off. In `/data/lpz/config.txt`: `preset=3`, `modo=fsrteste`, `frame_gen=1`, `res_pct=60`, `lista_ib=0`.
+   Delete `/data/lpz/modo_em_teste`, any leftover `/data/lpz/fsr_copy*`, and `/data/lpz/fsr/`. With the game closed,
+   kill the old LPZ residents, send `lpz_framegen_fsrtest_c3.elf`, start the game. **Restart the game first if another
+   build's hook was in it this session**: the copy routine needs 0x936B750..0x936BC00 zero (otherwise `fsr: the code
+   area at 0x936b750 is not free` and no hook).
+2. Gameplay, LPZ's menu closed, wait for `protecao: modo 10 ok`. Expected before: first line `fsr: hook variant
+   FSR_HOOK=copy (c3)`, then `fsr: upscaler hook: 1178 bytes at 0x936b750, entry rc=0, now 0x936b750: installed`.
+   Screenshot: the picture as with `fg2`.
+3. Standing still: `fsr_copy_s1`. Wait for `fsr: copy: done (s1 passed)` (about 4 s). Then `fsr_copy_s10`.
+   Screenshot after each.
+4. `fsr_copy_r1`, then `fsr_copy_r10` while turning (right stick held). Screenshot after each: an r request writes
+   registers and puts them back; a wrong value would show as a broken picture or a crash.
+5. `fsr_copy_c1`, then `fsr_copy_c10` while turning. Screenshot.
+6. Turning: `fsr_copy_cap`. Wait for `fsr: copy: cap: files written` and `done (cap passed)`. Download
+   `/data/lpz/fsr/` and run `tools/fsr/check-copy.py <folder> c3-manifest.json` in the `ps5fg-shaders` image. Twice
+   more, once standing still. Delete the files on the console afterwards.
+7. `fsr_copy_run`, play a minute or two with fast turns (screenshots now and then), `fsr_copy_run` again (another
+   10 s watch), then `fsr_copy_off`: `fsr: copy: off: kill 1, armed 0, appends N -> N in the second after`.
+8. Send the whole `mihawk.txt`. If the game dies: the kernel log in 10-second slices from the request on, and which
+   request it was.
+
+### The log
+
+    fsr: copy: s1 armed: stage s, 209 words a block (patched at 189 196 206), one append at CPU flip F; appends so far N; control area A, images I0 I1   (c4: I0 twice)
+    fsr: copy: the 128 dwords before the first insert, packets from dword D (opcode and length): 49(8) 79(4) 3c(7) ... 76(4) 15(5)    (s only)
+    fsr: copy:   LOAD_SH_REG_INDEX at dword D: index 0, from 0x..., format 1, offset 0, 10 dwords: ...                          (s only)
+    fsr: copy: registers the game set or loaded in these words that S1 holds: 4 equal, 0 different                               (s only)
+    fsr: copy: 3000 ms, P polls (0 failed), 90 CPU flips; appends n N+1..N+1 (1); 90 flip list records
+    fsr: copy n=..: context C, words at dword 199 of the chunk (read back as built), flags 0x8001, hist H, CPU flip F
+    fsr: copy n=..:   executed once, T ms from the first clock to the second; S1 against the first append's: k different[; S2 against the copy's values: 0 different][; S3 against S1: 0 different]
+    fsr: copy n=..:   first flip list to have it: list i, x ms after its second clock: the list of the next flip after the append
+    fsr: copy: registers of n=.. (S1 the game's after apply, ...):      one line per register: 0xb810 START_X  S1 ...  [S2 ... (set ...)]  [S3 ...]
+    fsr: copy: summary: 1 appended, 1 executed once, 0 more than once, 0 not seen; words read back as built 1, not as built 0; appends with a register check failed 0; first list to have it: next flip 1, ...; GPU time between the clocks a / b / c ms (min / mean / max); ...: PASS
+    fsr: copy: apply returns to 0x3c4295e in the game
+    fsr: copy: done (s1 passed)
+
+Expected: words at dword 199 (as the marker's), S1 equal to what apply's SET_SH_REG set (USER_DATA_0..3: 0x07f39790,
+0x10, a pointer, 0x10 in m2's dump), S1 differing between appends only in registers that hold per-frame pointers (and
+possibly not at all), r: `S2 ... 0 different; S3 ... 0 different`. A register listed `DIFFERENT` in r's S2 column does
+not read back what was written (a masked field, or a register the CP does not read through COPY_DATA): the request
+fails and the kill switch is set; send the log. For `cap`: `fsr: copy: cap: copy n=.. in image s; the capture section
+found the copies n=..: the copy ran before the capture read the texture`.
+
+Armed calls that appended nothing are counted per reason, as the marker's: `context slot changed`, `not recording`,
+`too little free space`, `LPZ's FSR sequence is not live (... or block)`, `apply was handed another motion vector
+descriptor than the one the copy's table holds` (the game switched textures: resolution, a menu with its own view),
+`disarmed by another call`.
+
+### What the run will and will not show
+
+It shows whether the game takes an insert that writes and restores 25 compute registers and dispatches a kernel of
+ours in its worker's command buffer (it runs on, the picture is unchanged, every register reads back as it was), what
+the copy costs on the GPU, and, in SDR, whether the copy equals the texture as the flip reads it. It does not show that
+the copy holds valid vectors in HDR (step 4), that the restore is right for state the CP keeps outside the registers
+read here, that nothing in the game reads COMPUTE_DIM or the initiator after apply, or anything about the frames in
+between the requests. A crash in r or c with S3 equal to S1 in the requests before would point at state outside the 25
+registers.
+
+## Step 4 — FSR reads the copy (`FSR_MV=copy`, c4), then HDR
+
+Build: `FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy tools/fsr/build-test.sh`. The routine in the game is c3's, byte for byte
+(1178 bytes at 0x936B750); the injector is c3's with the watcher of step 3 and `fsr_copy_auto`. Host test:
+`tools/fsr/test-cphook.c` built with `-DTEST_FEED` as well. Checks: `tools/fsr/check-copy.py`, `tools/fsr/check-fg.py`.
+
+### What changes in the sequence (`tools/fsr/sequence.py`)
+
+- **One copy image.** Every append writes copy image 0 through the one copy pass and its table (`fsr_copy.h` has
+  `FSR_CP_IMG1 == FSR_CP_IMG0`, `FSR_CP_PASS1 == FSR_CP_PASS0` and `FSR_CP_FEED 1`). The records, the tags, the clocks and
+  the saved registers stay per slot `n % 2`, so the watcher and its checks are step 3's.
+- **FSR reads it as RG16F.** rawmvf stores the bits of the RG16F texels into an RGBA8 linear image (8-bit in HDR too: it
+  is a capture image in LPZ's sense). A second image entry describes the same memory as what it holds: same offset,
+  linear, format 16_16_FLOAT (29), no size of its own (`FSR_CP_ALIAS`, the manifest's `early_vectors.0.rg16f`), with
+  `lp_image_desc`'s channel selects X, Y, 0, 1 for 16_16 formats. FSR's `game_vectors` is that alias in place of the scan's
+  texture (-20). Every FSR pass that read -20 (`fi_reconstruct_and_dilate`) reads the alias.
+- **Zero at upload.** `lsfg_upload` (main.c, `FSR_CP_FEED` only) writes zeros into image 0 (`envio fsr copy image (zeros)`),
+  so FSR interpolates without game motion until the first copy.
+- **Capture.** `game_vectors` is rawmvf reading the alias in the capture section: the copy as FSR's passes read it, which
+  `check-fg.py` feeds to its stages. `flip_vectors` (new) is rawmvf reading the scan's texture (-20) at the flip, for
+  `check-copy.py` only. Both are bit containers (8-bit in HDR). The capture record (`fsr_cp_tags`) tells which copy the
+  section found. The section also copies the record its own list wrote at its start (`FSR_CP_CAPLIST`; the six list
+  records are overwritten long before the injector writes the files), and `check-copy.py` compares the two: a copy that
+  landed between the list's start, where FSR's passes read the image, and the capture section fails the capture.
+- Size: 222 MiB, as c3 (one copy image less, `flip_vectors` more), a 256 MiB cut.
+
+### What it gives up (not built around)
+
+- **One image is written while it may be read.** Step 3 kept two images so that the image list k reads is never written
+  under it. Here copy k + 1 writes the image the FSR passes of flip k read. That is harmless only if the worker's words of
+  frame k + 1 run after LPZ's list of flip k ends. The marker run showed CPU order and one queue (worker words before the
+  next flip's list, 1.3 to 3.7 ms ahead of it), not that the worker's buffer cannot run while LPZ's list runs. The capture
+  shows a copy that landed while FSR's passes ran: `check-copy.py` says `a copy LANDED while FSR's passes ran` and fails.
+- **Stale vectors.** FSR reads whatever image 0 holds: zeros until the first copy; after `c1`, `c10` or `cap` the last
+  copy's vectors until `run` arms the copy again; after `fsr_copy_off`, the kill switch, LPZ's end, or while the game does
+  not call its upscaler (menus), the last copy's. Expect wrong motion on screen in those times. A consumer that skips FSR
+  when the newest tag is not newer than the last one (step 3, "Destination") is not built.
+- The colour is still the stored signal read as if it were sRGB (transfer function 0), in HDR too.
+
+### Console procedure, SDR first
+
+1. Console HDR off. In `/data/lpz/config.txt`: `preset=3`, `modo=fsrteste`, `frame_gen=1`, `res_pct=60`, `lista_ib=0`.
+   Delete `/data/lpz/modo_em_teste`, any leftover `/data/lpz/fsr_copy*`, and `/data/lpz/fsr/`. With the game closed, kill
+   the old LPZ residents, send `lpz_framegen_fsrtest_c4.elf`, start the game. Restart the game first if another build's
+   hook was in it this session.
+2. Gameplay, LPZ's menu closed, wait for `protecao: modo 10 ok`. Expected before: first line `fsr: hook variant
+   FSR_HOOK=copy (c4, FSR reads the copy)`, `envio fsr copy image (zeros) 11993088 bytes -> ... rc=0`, and `fsr: upscaler
+   hook: 1178 bytes at 0x936b750, entry rc=0, now 0x936b750: installed`. Screenshot: without a copy FSR has no game motion
+   (more double contours in motion than with `fg2`; still no blocks or holes).
+3. `/data/lpz/fsr_copy_auto`, turning (right stick held) for most of it. Wait for `fsr: copy: done (auto passed; still
+   armed: fsr_copy_off ends it)` (about 35 s). Every stage's `summary: ... : PASS`; `run`'s summary ends with `the last 3
+   appends of the window not judged`. Screenshots while turning: the picture as with `fg2` (FSR now has the game's motion).
+4. Turning: create `/data/lpz/capturar` (with `run` armed; `fsr_copy_cap` is refused while armed). Download
+   `/data/lpz/fsr/`, then in the `ps5fg-shaders` image:
+   - `tools/fsr/check-copy.py <folder> c4-manifest.json`: `RESULT: PASS: the early copy equals the texture as read at the
+     flip in every texel; early copy is a vector field; flip read is a vector field`. The alias read equals the flip read
+     in every texel: this also proves the RG16F alias descriptor. The flip list's line must say `the same copy FSR's passes
+     read`; the dumped image holds a later copy (the control).
+   - `tools/fsr/check-fg.py <folder> c4-manifest.json`: `FSR_MV=copy: ...`, then `dilate ok`, `gfield ok`.
+   Twice more, once standing still (then "inconclusive" and "NOT judged a vector field" are expected). Delete the files on
+   the console afterwards.
+5. `fsr_copy_run` again (a 10 s watch), then `fsr_copy_off`.
+
+### Then HDR
+
+6. Close the game, kill the residents, switch the console's HDR on (`hdr=0` must not be in the config), send the same
+   payload, start the game, wait for `protecao: modo 10 ok` (same first lines as in 2). No screenshots in HDR.
+7. `fsr_copy_auto` as in 3; the same lines are expected (the copy does not depend on the display's format).
+8. Turning: `/data/lpz/capturar`, then
+   - `tools/fsr/check-copy.py --hdr <folder> c4-manifest.json`: `RESULT: PASS (HDR): early copy is a vector field, flip
+     read is not: the expected HDR outcome`. If it says the flip read is a vector field too, the console was not in HDR.
+   - `tools/fsr/check-fg.py --hdr <folder> c4-manifest.json` (the frames are 10-bit there: without `--hdr` it stops and
+     says so): `dilate ok`; `gfield` ok, or inconclusive with `the field passes only by gfield_model, whose console filter
+     was fitted to an 8-bit capture: not validated on 10-bit frames`.
+   Twice more. Look at the screen while turning: FSR's picture should no longer show the garbage of the flip-time vectors.
+9. `fsr_copy_off`, then send the whole `mihawk.txt`. If the game dies: the kernel log in 10-second slices from the request
+   on, and which request it was.
+
+## Step 5 — the HUD (`FSR_HUD=layer`, c5)
+
+Build: `FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy FSR_HUD=layer tools/fsr/build-test.sh`. Everything of step 4 stays (the
+routine in the game is c3's, byte for byte); what changes is two of FSR's kernels, one binding, the capture and two
+injector lines behind `-DFSR_HUD_LAYER`. Checks: `tools/fsr/check-hud.py`.
+
+### Why
+
+FSR's interpolation moves every pixel by the game's vectors. The HUD is in the final frames but not in the vectors (they
+are the scene's under it), so on a camera turn the HUD's pixels are carried along with the scene, and the pixels next to
+it take colour from the HUD of the previous or the current frame: the money display doubled and displaced, as seen on
+the screen. FSR's own remedy needs a HUD-less colour in the display's format, which this game does not offer in HDR. It
+does have a HUD layer: a 3840x2160 RGBA8 texture, black and transparent away from the HUD, LPZ's `-22` (the injector's
+first "scene without HUD" candidate, which LPZ's Guard reads with the same test).
+
+### Design (`tools/fsr/ffx-hud.patch`, build.py groups `fih` and `fihm`)
+
+`IsHudPixel(p)`: the layer's texel at the display pixel p, clamped to the display, has a channel above 0.02. The current
+frame's layer stands for both frames: the HUD is assumed not to move between them.
+
+- **`fi_interpolate`** (console: `fi_interpolate_atlas_hud`, 14 bindings): an output pixel on the HUD is the current
+  frame's pixel with inpainting weight 0, so `fi_inpainting` leaves it as it is. Elsewhere, every bilinear tap of a warped
+  sample (`SampleTextureBilinear`, the game-vector and the optical-flow samples of both frames) that lies on the HUD is
+  left out like a tap outside the picture. A frame whose every tap is gone that way counts as rejected by the
+  disocclusion mask for that frame (`fDisocclusionFactor.x` or `.y` 0): the pixel comes from the other frame, and from
+  inpainting when both are gone. When both flow-compensated samples are gone, the flow's colour (black) gets no weight.
+- **`fi_compute_inpainting_pyramid`** (console: `..._atlas_hud`, 8 bindings): a HUD pixel of the output gives the
+  pyramid no weight, so inpainting does not spread the HUD into the holes beside it.
+- Cost: one fetch of the layer per output pixel and one per bilinear tap (16), so up to 17 fetches a pixel more in the
+  interpolation (fewer on the HUD, which returns early), one per source texel in the pyramid. Not measured.
+- Without a layer (`g_ext_addr[2] == 0`) the injector binds the zero image there, as for every missing game texture, and
+  with `-DFSR_HUD_LAYER` (c5 only) with every channel select 0: reads 0, "no HUD". Then the HUD variant is the stock
+  pass: on the PC it gives the stock picture bit for bit with an empty layer.
+
+What is left that can still carry HUD colour: the optical flow sees the HUD in both frames (a static HUD pulls the flow
+near it towards zero; its samples on the HUD are left out, but the flow's vectors next to it are worse); the
+priorities of the game and optical-flow vector fields compare colours sampled from the frames, HUD included (they rank
+vectors, they carry no colour); the layer's soft edge below 0.02, which the frames show faintly; a HUD that moves or
+changes between the frames (the previous frame's HUD is assumed to be where the current one is); and a HUD drawn in the
+frames but not in the layer.
+
+### On the PC (2026-12-01)
+
+`tools/fsr/check-hud.py --pc` on the SDR `in` capture of 2026-11-30 (a camera turn; 8 render pixels of motion in the
+median at the top right), with a synthetic HUD (two rows of glyph blocks with holes, round icons, a black half-transparent
+shadow, soft edges) drawn into both frames and into a layer, the whole chain on lavapipe, judged on the console's window:
+
+| | stock passes | HUD variant |
+|---|---|---|
+| mask pixels equal to the current frame | 15.96% | 100.00% |
+| excess next to the HUD where the warp lands on it (8-bit codes) | 98.08 | 10.72 |
+| the same in the control area | 14.68 | 14.68 |
+| ghost | 6.68 (doubled HUD) | 0.73 |
+
+The pictures show the doubled glyphs and icons of the stock pass and none with the variant. Against the stock picture the
+variant changes pixels on the HUD and within 32 pixels of it only (none farther away by more than 4 codes). With an
+empty layer it gives the stock picture bit for bit, and the console's kernels (`*_atlas_hud`) give what the PC's
+(`*_hud`) give on the same inputs, bit for bit (the interpolation, and every level of the colour pyramid). The
+self-test's synthetic window: ghost 4.5 for the modelled stock pass, 1.0 for the variant's rule (3.6 and 1.0 at 122
+pixels a frame).
+
+### The capture (`FSR_CAP=hud`, the default with `FSR_HUD=layer`)
+
+A window flush with the display's top right (where the money display is), 1536 wide and as high as the 220 MiB allow
+(1024): the previous and the current frame and the generated frame as written (after inpainting), copies of display
+buffers (10-bit words in HDR), and the HUD layer through `hud_window` (`tools/fsr/hud_window.comp`, group `hc`: the
+game's descriptor, alpha included, into a capture image: RGBA8 in HDR too). Plus the game's vectors as FSR read them (the
+copy, through its alias) and the depth, whole. No `flip_vectors` and no stage of `fgcap.py`: `check-copy.py` and
+`check-fg.py` do not judge a c5 capture. 222 MiB, a 256 MiB cut.
+
+### Console procedure
+
+As step 4, with `lpz_framegen_fsrtest_c5.elf`:
+1. Delete `modo_em_teste`, `fsr_copy*` and `/data/lpz/fsr/`; send c5 with the game closed; start the game; first line
+   `fsr: hook variant FSR_HOOK=copy (c5, FSR reads the copy, HUD layer)`. The injector's scan line `cena sem HUD?
+   candidata 0: ... formato 56` names the layer; without it FSR runs as c4.
+2. `/data/lpz/fsr_copy_auto`, turning, until `fsr: copy: done`.
+3. Turning with the money display on screen: `/data/lpz/capturar`, download `/data/lpz/fsr/`, then in the `ps5fg-shaders`
+   image `tools/fsr/check-hud.py [--hdr] <folder> c5-manifest.json --png <dir>`. Expected: `layer: ... -> a HUD`, `inside:
+   ... -> the current frame`, `ghost ... -> no more HUD colour next to the HUD than elsewhere`. "empty" or "not a HUD"
+   means the layer does not hold the HUD when LPZ's list runs: then the variant changes nothing (or the wrong pixels).
+4. Twice more, then the same in HDR. Look at the screen while turning. Delete the files on the console.
+
+## Step 6 — c6: armed without a trigger file, the copy cleared after use, a profile, the edge line
+
+c5 plus four things, all behind `LPZ_FSR` and the copy variant's defines. Build:
+`FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy FSR_HUD=layer FSR_EDGE=1 tools/fsr/build-test.sh` (and `FSR_PROF=1` for the
+profiling build). The upscaler hook is the c5 routine, byte for byte (1178 bytes at 0x936B750).
+
+**c6 stopped the GPU on the console** (runs 39 and 40, below in "Step 6b"); its pieces now come apart with build
+options, and the procedure at the end of this step is superseded by step 6b's.
+
+### Armed automatically (`fsr_copy_tick`, `tools/fsr/upinject.h`)
+
+The injector's main loop calls it once a second. It does nothing until both hold:
+- LPZ's mode guard has passed (`modo_em_teste` gone, the mode's 15 s over);
+- the upscaler is called steadily: for `FSR_CA_STEADY` (3) seconds in a row at least `FSR_CA_RATE` (20) calls a
+  second, and apply's motion vector descriptor is 2304x1296, format 29 (RG16F), the same as the second before. While
+  it waits it logs the calls and the descriptor every 30 s. "No calls" (menus, a pause, loading) means waiting, never
+  the kill switch.
+
+Then it runs the ladder s1, s10, r1, r10, c1, c10 and the continuous window, one stage per tick, so the main loop goes
+on between them (c4's `fsr_copy_auto` blocked it for about 100 s); a stage itself still holds the loop for its window,
+1.5 to 3 s. Before the first block it creates
+`/data/lpz/fsr_copy_em_teste`; once armed and healthy for 20 s with at least 300 appends it removes it. Every stage and
+the arming are logged:
+
+```
+fsr: copy: auto: waiting for LPZ's mode guard and 3 s of steady calls of the upscaler (20 a second, one descriptor of 2304x1296)
+fsr: copy: auto: /data/lpz/fsr_copy_em_teste created
+fsr: copy: auto: s1 (t=..)            ... fsr: copy: auto: s1 passed
+...
+fsr: copy: auto: ARMED (continuous) at t=..; /data/lpz/fsr_copy_em_teste goes when it has run healthy for 20 s
+fsr: copy: auto: armed and healthy for 20 s (.. appends since)
+fsr: copy: auto: /data/lpz/fsr_copy_em_teste removed
+```
+
+- A stage whose window ends with appends that did not run in it (the game paused, or left the upscaler) is
+  "incomplete, not failed": asked again after 3 s of steady calls. Only a check that fails sets the kill switch
+  (`FAILED: off, the kill switch is set; ... kept`); the guard file then stays, so the next start does not arm.
+- A refused stage (the injector's own checks before any write) is asked again in 10 s, five times at most.
+- Found at the start, the guard file stops the arming: `NOT arming: /data/lpz/fsr_copy_em_teste exists (an attempt
+  before did not finish: a crash inside the ladder?)`.
+- `/data/lpz/fsr_copy_off` ends it (the kill switch, as before). `/data/lpz/fsr_copy_auto` forces a new attempt and
+  removes the guard file; it is refused while the kill switch is set (send the payload again). With
+  `/data/lpz/fsr_copy_noauto` present at the start the trigger files work as in c5 and nothing arms by itself.
+- Once armed, a pause changes nothing: the copy goes on when the calls come back. If apply is handed another
+  descriptor (a refusal counted by the routine), the tables are rebuilt and the copy armed again, or it goes off.
+
+### The copy image cleared after its last reader; the fresh count
+
+A `vg_clear` pass at the end of every list zeroes copy image 0 (the one FSR reads through its alias), after the
+capture passes too. A list that runs before the next copy lands reads zero vectors, not the vectors of a frame before:
+FSR then takes the scene as standing (the flow still runs). Around it the list copies, with COPY_DATA, the copy's tags:
+at its start into a record of its own (`FSR_CP_FRESH`, six records: two list slots times three history variants), and
+right after the clear into `FSR_CP_CLEARED`, which the next list carries into its record. The injector reads the
+records 100 times a second; a list read is *fresh* when the newest tag at its start is newer than the newest tag at
+the previous list's clear. Every 10 s:
+
+```
+fsr: copy: in F flips L lists seen: a with a fresh copy, b without (zero vectors), c before any copy; d flips not seen
+```
+
+How exact: the count is of lists seen, and a record is reused every few flips, so a list whose record is written
+again before the next read (more than 10 ms of the loop's sleep) is missed; `d` is the flips not seen. A copy that
+lands while a list runs, after its start, is wiped by that list's clear: the next list counts as "without" unless
+another copy lands before it, which is what FSR then reads.
+
+### The profile (`FSR_PROF=1`)
+
+The list writes the GPU clock (RELEASE_MEM, 100 MHz) after every pass of the FT sequence outside the capture section,
+at the pass's index: mark page + 0x400 + 8 i (LPZ uses up to +0x217; at most 384 passes). Creating `/data/lpz/fsr_prof`
+starts a profile; after 200 lists read whole (their start and end clocks new and consistent) the injector writes
+`/data/lpz/fsr_prof.txt`:
+
+```
+# FSR_PROF: 200 lists; GPU clock at 100 MHz; per pass index of the FT sequence: lists it ran in, mean ms, max ms
+pass <index> <lists> <mean ms> <max ms>
+...
+total <lists> <mean ms> <max ms>
+sum_of_passes_per_list <ms>
+```
+
+and logs `fsr: prof: /data/lpz/fsr_prof.txt: 200 lists, list X ms mean (Y max), the passes' share Z ms`. A pass's
+time is its clock less the latest clock before it in the same list. The manifest has every pass (`passes`: index,
+kernel, mode, capture, groups); `tools/fsr/check-prof.py <fsr_prof.txt> <manifest>` labels the indices and sums them
+by group. The clocks add one RELEASE_MEM per pass; the profiling build is for measuring, c6 has none of it. It cannot
+be built with `FSR_HOOK=marker` (the same mark page).
+
+### The edge line (`FSR_EDGE=1`, `tools/fsr/ffx-edge.patch`)
+
+The thin line about half the motion inside the edge the picture comes in from is FSR's own behaviour on these frames:
+PPSA38500's frames are darker in their two outermost rows and columns (15 to 18% in the outermost, 8 to 9% in the
+second), and `fi_interpolate` samples the previous frame at p + v/2 for a game-field entry: where that sample falls
+on the last two columns, the dark border is pulled inwards by half the motion. The first stage with the line is
+`fi_interpolate` (the game field differs from a border-free run only in priorities, the mask not at all). The patch
+treats a band of `FFX_FRAMEINTERPOLATION_EDGE_TEXELS` (2) texels at the colour rect's edge as outside: bilinear taps
+there are dropped, a reprojection landing there counts as outside the screen (so the disocclusion and the flow decide
+as for any off-screen sample), a side whose taps were all dropped is disoccluded, and the band itself is the current
+frame's pixel. On the PC (lavapipe, SDR `in` captures with a camera turn): the line's pixels against the same frame
+with repaired borders 2.2 off on average (10.1 with the stock pass), and 1.9 against 10.3 on a second capture; outside
+a 40-pixel strip at the edges no pixel changes by more than one code. The console's kernel equals the PC's:
+`check-hud.py --pc --edge` (every run with the edge interpolation) gives `fi_interpolate_atlas_hud_edge equals
+fi_interpolate_hud_edge: bit for bit`, the HUD variant with an empty layer the stock edge picture bit for bit, and the
+HUD judged as in step 5 (inside 100.00% the current frame, ghost 0.78). Not run on the console. `check-hud.py` now
+prints an `edge line` measure for a capture: in the band where the line is expected (a quarter to three quarters of
+the median horizontal motion inside the right edge) the darkest column of the generated frame and the share of its
+rows darker than four pixels to each side, against the current frame's darkest column there. On the c5 captures of
+step 5 (stock): 40% against 9%, 83% against 13% (the line at 228 pixels), 4% against 2% (no motion to the right),
+42% against 35% (a scene edge in the band). The displaced fragments
+(a wire drawn twice) appear with and without the optical flow on the PC: they come from the game-vector path; their
+cause is not found and nothing is changed for them.
+
+### What the host test shows (`tools/fsr/test-cphook.c`, `-DTEST_FEED`)
+
+On the PM4 interpreter, with the c6 routine: the guard file blocks the arming and is named in the log until
+`fsr_copy_auto`, which removes it; nothing happens before the mode guard; menus (no calls) wait; s1 creates the guard
+file; a stage interrupted by a pause is incomplete, asked again, and passes; the ladder arms; healthy after 20 s and 300
+appends, the guard file removed; a five-second pause changes nothing and the copy goes on; the fresh count gives
+exactly the lists with and without a copy and the flips not seen; `fsr_copy_off` ends it and `fsr_copy_auto` is then
+refused; a failed r1 sets the kill switch and keeps the guard file; `fsr_copy_noauto` gives the old behaviour. The
+profile's reader on clocks written by hand at its layout: a pass of another history variant (an older clock) not
+counted, a list read twice counted once, a torn list not counted, the file's lines exact; `check-prof.py` labels that
+file. The interpreter does not run the list's clear or the fresh records' COPY_DATA on a GPU, nor any clock of a real
+list.
+
+### Not run on the console
+
+None of step 6. In particular: that the clear runs after FSR's last read and before the next copy (the captures of
+step 4 say the copy lands 1.3 to 7 ms before the next list), the fresh count against the flips, the profile's numbers,
+the edge kernel on the console (`fi_interpolate_atlas_hud_edge`), and the arming against a real game's menus and
+loading screens.
+
+### Console procedure
+
+1. Delete `/data/lpz/modo_em_teste`, `/data/lpz/fsr_copy*`, `/data/lpz/fsr_prof*` and `/data/lpz/fsr/`. Send
+   `lpz_framegen_fsrtest_c6prof.elf` with the game closed, start the game. First line: `fsr: hook variant
+   FSR_HOOK=copy (c6, FSR reads the copy, armed automatically, the copy image cleared after use, HUD layer,
+   FSR_EDGE=1, FSR_PROF=1)`. Note the list's words from the log (`LSFG listas: ... palavras`): c5 had 2309; c6 adds the
+   clear and the fresh records, c6prof one RELEASE_MEM a pass (a list's slot holds 8192).
+2. Play, create no trigger file. Expected: `waiting ...`, after the mode guard and 3 s of gameplay
+   `fsr_copy_em_teste created`, the stages one by one, `ARMED`, 20 s later `removed`. Open the game's menu once
+   during the ladder: the stage is incomplete and asked again, nothing fails. Closing the game before `removed`
+   leaves the guard file, and the next start says `NOT arming`: expected; `fsr_copy_auto` clears it.
+3. Every 10 s the fresh line: nearly all lists fresh while playing, "without" in menus and pauses.
+4. Turning: create `/data/lpz/fsr_prof`, wait for `fsr: prof:`, download `fsr_prof.txt`, then
+   `tools/fsr/check-prof.py fsr_prof.txt c6prof-manifest.json`. Again in the heavy scene (the house at night).
+5. Turning fast so that the picture comes in from the right, with the money display on screen: `/data/lpz/capturar`,
+   download `/data/lpz/fsr/`, `tools/fsr/check-hud.py [--hdr] <folder> c6prof-manifest.json`. Expected: the HUD as in
+   step 5, and on the `edge line` the generated frame's share near the current frame's (c5: 40% and 83% against 9% and
+   13%). Three captures.
+6. Close the game, kill the residents, send `lpz_framegen_fsrtest_c6.elf` (no profile) and repeat 1 to 3 and 5 with
+   `c6-manifest.json`. Then once more: after step 1's delete and before sending, create `/data/lpz/fsr_copy_noauto`:
+   nothing arms by itself (`off (...noauto): the trigger files only`), `fsr_copy_auto` works as in c5.
+7. Then HDR (the console's setting "On When Supported"): 1 to 5. Afterwards restore the console's HDR setting as it
+   was, and delete the files on the console.
+
+## Step 6b — runs 39 and 40: c6 stops the GPU; c7 takes it apart
+
+### What happened (2026-12-01, HDR, both the first run of their build)
+
+Both builds turned frame generation on at t=5 in the game's start-up screens, as c5 does (run 37), with the hook
+installed and nothing armed: no block was ever appended (the ladder waits for LPZ's mode guard, and the upscaler was
+not being called). Two lists were appended (`gerados=2`), then:
+
+- **c6prof** (list 2739 words), run 39: one second later a GPU page fault, `client:TCP(8) access:Read`, "Unmapped page
+  access", `addr(VA): 0x20000`, exception `0xa0d0c005` (GPU_FAULT_PAGE_FAULT_ASYNC); TA, SPI, CP, CPF, CPG busy,
+  CPC idle. The game died at t=6.
+- **c6** (list 2363 words), run 40: no fault but a GPU hang: flips stop (`1 calls and 0 flips in 700 ms` at t=20),
+  the system kills its UI (`HP3D has timed out`), SPI, CP, CPF, CPG busy and the rest idle, `gs1.gui_active not idle`,
+  a GPU reset, the game dead 30 s later. LPZ's mode guard had passed at t=15 (the guard counts seconds, not flips).
+- Both logs end with `fsr: copy: auto: the kill switch is set` right before `jogo fechou`. Nothing in the injector had
+  set it (no `kill switch set` line): it is what a read of the dying game's memory returned. `fsr_copy_tick` now
+  believes the kill switch only from a block the routine still owns (`fsr_up_read`'s magic) while LPZ's state is
+  readable, and says nothing otherwise.
+
+A TCP read is a shader's vector load (an image or buffer access); a hang with SPI busy and the texture units idle is
+a wave that never finishes or never launches. Both point at a shader of the list or at the memory one reads.
+
+### What the PC shows (`tools/fsr/listlint.py`)
+
+`listlint.c` builds the eight lists and all tables of a build with the injector's own code (`lsfg_build.h`, and
+`tdesc`, `sh`, `barrier` taken out of `main.c` at run time), with the run logs' addresses as stand-ins (allocation
+0x202200000, third buffer 0x200200000, the game's vector and depth descriptors as the log prints them);
+`listlint.py` checks them (its header lists the checks: framing, every address a packet touches, every dispatch's
+code, registers, table and groups, every descriptor of every table against the sequence's images, the display
+buffers and the game's descriptors, the bindings against the kernels' json). `--selftest` injects each fault that
+was suspected (a count one dword short or long, a list one word short, an unknown opcode, a RELEASE_MEM outside the
+allocation, a COPY_DATA source without the allocation's base, another pass' table, other group counts, another
+kernel, an image descriptor at 0x20000, a descriptor of another size, bindings that are not the kernel's, the capture
+section one word long, the overlay words off their payload): every one is caught. `build-test.sh` runs the lint on
+every test build after generating the sequence; a finding stops the build.
+
+- **c6 and c6prof as built pass the lint**, as do c5's inputs and every other sequence (of, fi, luma, raw, mv, in,
+  fg, FSR_HOOK=marker, c3, c4). The generated FT code is byte for byte the code inside the payloads that ran
+  (searched in the ELFs), and the sequences' manifests are the ones of those builds.
+- The diff of c5's list (2277 words) against c6's (2363) is exactly the intended 86 words: at the list's start the
+  fresh record (two COPY_DATA of `FSR_CP_CLEARED`, two of the slots' tags, one RELEASE_MEM clock: 32 words into the
+  control image at +0x6040..+0x6060), the `vg_clear` of copy image 0 after the capture section (42 words: 512 x 5856
+  words, exactly the image's 11993088 bytes, through its own buffer descriptor), and at the end two COPY_DATA of the
+  tags into `FSR_CP_CLEARED` (12); every other difference is a code or table offset moved by the edge kernel (0x500
+  bytes) or the one more pass. c6prof adds one 8-word RELEASE_MEM clock after each of the 47 passes of a list
+  (mark page +0x400 + 8 i). All addresses lie in the control image's records or the mark page.
+- `fi_interpolate_atlas_hud_edge` against `fi_interpolate_atlas_hud` (RADV's dumps): the same bindings in the same
+  order, the same table offsets loaded (`s_load` at 0x0..0x2a0), the same user SGPRs, RSRC1/RSRC2 (48 VGPRs, no
+  scratch, no LDS), wave32, no instruction or encoding form the stock kernel lacks. Its one backward branch is the
+  inpainting walk, also in the stock kernel: a scalar counter `s23` from 0, `s_cmp_lt_i32 s23, 11`, every lane leaves
+  when it reaches 11, so it ends after at most 11 rounds whatever the data. The bilinear taps are unrolled.
+- The copy image's clear writes only inside its buffer (the descriptor's range is the image's size; out-of-range
+  stores are dropped), `vg_clear` is the kernel the list already runs four times, the COPY_DATA and RELEASE_MEM forms
+  are those c5 runs every frame.
+
+So none of the suspected list faults is there: no count off by one, no unrelocated address, no descriptor at
+0x20000, no binding table that differs from the kernel. **The cause is not proven on the PC.** What c6 changes on the
+GPU is the edge kernel (never run on the console), the clear and the records (packet forms and kernel proven, new
+addresses), and in c6prof the clocks; the injector's own additions read only until LPZ's mode guard has passed (run
+39 died before it). An intermittent fault that c5 could have had too is not excluded (c5 ran without it in runs 35
+to 38).
+
+### The options (c7)
+
+The new pieces come apart, each named in the first log line:
+
+| option | default | what it leaves out |
+|---|---|---|
+| `FSR_EDGE=1` | 0 | `fi_interpolate`'s edge variant (`ffx-edge.patch`) |
+| `FSR_CLEAR=0` | 1 | the `vg_clear` of the copy image and the fresh records in the list (`FSR_CP_CLEAR`); the 10-second count says "fresh copies not counted" |
+| `FSR_AUTO=0` | 1 | the automatic arming (`FSR_CP_SELFARM`, `fsr_copy_tick`): trigger files as in c5 |
+| `FSR_PROF=1` | 0 | a clock after every pass |
+
+`fsr: hook variant FSR_HOOK=copy (c7: FSR reads the copy, armed automatically (FSR_AUTO=1), no clear of the copy image
+(FSR_CLEAR=0), HUD layer, FSR_EDGE=0)` is c7b's first line. The four builds:
+
+| build | options | list | what it is |
+|---|---|---|---|
+| c7b | `FSR_CLEAR=0` | 2277 | c5's sequence, kernels, hook and list builder (equal to c5's payload: the FT arrays, the code, the hook and LPZ's routine byte for byte, `lp_build_stream`, `lp_build_table`, `lp_image_desc`, `lsfg_rebuild` instruction for instruction), plus the automatic arming |
+| c7a | `FSR_CLEAR=0 FSR_EDGE=1` | 2277 | c7b with the edge kernel |
+| c7prof | `FSR_EDGE=1 FSR_PROF=1` | 2739 | c6prof's GPU work (data and list builder equal to c6prof's) |
+| c7 | `FSR_EDGE=1` | 2363 | c6's GPU work (equal to c6's) |
+
+All four: `FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy FSR_HUD=layer` plus the options.
+
+### Console procedure
+
+One build per game start, in this order, each started like c5 (delete `/data/lpz/modo_em_teste` and
+`/data/lpz/fsr_copy*` first; HDR as in runs 39 and 40):
+
+1. **c7b**. Expected as c5 at t=5: `LSFG listas: 2277 ...`, `t=5 vetores do jogo prontos: frame gen ligada`, then
+   `GPU nossa lista: media ...` lines every 10 s, `protecao: modo 10 ok`, `fsr: copy: fresh copies not counted`, and
+   once in gameplay the ladder and `ARMED`. A failure in the first 20 s (`jogo fechou apos` a few seconds, no `GPU
+   nossa lista`, or `fsr: upscaler hook: 1 calls and 0 flips`) would put the cause outside c6's GPU work: in the
+   automatic arming's reads, or in something c5 had as well.
+2. **c7a** (the edge kernel). The same expected; a fault here and not in c7b names the edge kernel.
+3. **c7** (with the clear). A fault here and not in c7a names the clear and the records.
+4. c7prof only once c7 runs.
+
+### What the console said (run 41, 2026-12-01, HDR)
+
+One start per build, plus a fifth build, c7c: c7b with the clear and the records and without the edge kernel
+(`FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy FSR_HUD=layer`, 2363 words).
+
+| build | result |
+|---|---|
+| c7b | runs; the copy armed by itself at t=39 |
+| c7a | dead 6 s after its start, two generated frames in: GPU page fault, texture pipe, read at 0x24000 |
+| c7c | runs; armed by itself in three starts of three |
+| c7 | not sent: it holds the edge kernel |
+
+So the fault follows the edge kernel alone, and neither the list lint nor the comparison of RADV's dumps sees why.
+`FSR_EDGE=1` stays an option for the PC; `build-test.sh` warns. c7c then ran 25 minutes: no failed check, every
+10-second count in play all fresh, a pause menu all "without" and fresh again afterwards by itself, the game closed
+and started again with LPZ's residents kept and mode and copy up again by themselves. `check-hud.py --hdr` on three
+captures at 230 to 380 pixels of motion a frame: "HUD left alone".
+
+Run 42, the same build with `FSR_PROF=1` (2739 words): five profiles of 205 to 228 lists, the passes' sum equal to
+the list's total. The list is 8.1 ms turning fast outdoors, 7.7 standing, 7.0 in the pause menu; the optical flow's
+search on level 0 is 2.0 to 2.1 ms of it and `fi_interpolate` 1.5 to 2.1 (`check-prof.py`).

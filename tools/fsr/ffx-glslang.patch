@@ -1,0 +1,126 @@
+Changes to AMD FidelityFX SDK v2.4.0's FSR shader sources (MIT, see the SDK's docs/license.md). tools/fsr/build.py
+applies this to out/ffx-sdk.
+
+What glslang 16.2.0's HLSL front end needs; the shaders' behaviour is unchanged:
+- A function declared with a const return type, called and then swizzled ("RenderSize().x"), crashes glslang in
+  TIntermediate::foldSwizzle: it takes the result for a constant that has no value. The const is dropped.
+- ffxMax(1, <uint>) is ambiguous to glslang, which will not pick between the int and uint overloads.
+
+What the console needs:
+- The interpolation's output image is declared with three channels, so a store leaves the fourth undefined; the
+  compiled kernel writes whatever its register holds. The output is a display buffer here, whose alpha the game keeps
+  at 1. The image is declared with four channels and the store writes 1.
+
+diff --git a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h
+index 67a8f9c..6d4d246 100644
+--- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h
++++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h
+@@ -86,47 +86,47 @@
+         FfxInt32x2      _pad2;
+     }
+ 
+-    const FfxFloat32x2 Jitter()
++    FfxFloat32x2 Jitter()
+     {
+         return fJitter;
+     }
+ 
+-    const FfxFloat32x2 MotionVectorScale()
++    FfxFloat32x2 MotionVectorScale()
+     {
+         return fMotionVectorScale;
+     }
+ 
+-    const FfxInt32x2 InterpolationRectBase()
++    FfxInt32x2 InterpolationRectBase()
+     {
+         return interpolationRectBase;
+     }
+ 
+-    const FfxInt32x2 InterpolationRectSize()
++    FfxInt32x2 InterpolationRectSize()
+     {
+         return interpolationRectSize;
+     }
+ 
+-    const FfxInt32x2 RenderSize()
++    FfxInt32x2 RenderSize()
+     {
+         return renderSize;
+     }
+ 
+-    const FfxInt32x2 DisplaySize()
++    FfxInt32x2 DisplaySize()
+     {
+         return displaySize;
+     }
+ 
+-    const FfxInt32x2 ColorRectBase()
++    FfxInt32x2 ColorRectBase()
+     {
+         return colorRectBase;
+     }
+ 
+-    const FfxInt32x2 ColorRectSize()
++    FfxInt32x2 ColorRectSize()
+     {
+         return colorRectSize;
+     }
+ 
+-    const FfxBoolean Reset()
++    FfxBoolean Reset()
+     {
+         return reset == 1;
+     }
+@@ -493,7 +493,7 @@ SamplerState s_LinearClamp FFX_DECLARE_SAMPLER(0);
+         return r_counters[iPxPos];
+     }
+ 
+-    const FfxUInt32 FrameIndexSinceLastReset()
++    FfxUInt32 FrameIndexSinceLastReset()
+     {
+         return LoadCounter(COUNTER_FRAME_INDEX_SINCE_LAST_RESET);
+     }
+@@ -535,17 +535,17 @@ FfxFloat32x2 LoadInputMotionVector(FfxInt32x2 iPxDilatedMotionVectorPos)
+ // declare UAVs and UAV accessors
+ ///////////////////////////////////////////////
+ #if defined(FFX_FRAMEINTERPOLATION_BIND_UAV_INPAINTING_MASK) && defined(FFX_FRAMEINTERPOLATION_BIND_UAV_OUTPUT)
+-    RWTexture2D<FfxFloat32x3> rw_output          FFX_DECLARE_UAV(FFX_FRAMEINTERPOLATION_BIND_UAV_OUTPUT);
++    RWTexture2D<FfxFloat32x4> rw_output          FFX_DECLARE_UAV(FFX_FRAMEINTERPOLATION_BIND_UAV_OUTPUT);
+     RWTexture2D<FfxFloat32>   rw_inpainting_mask FFX_DECLARE_UAV(FFX_FRAMEINTERPOLATION_BIND_UAV_INPAINTING_MASK);
+ 
+     FfxFloat32x4 RWLoadFrameinterpolationOutput(FFX_PARAMETER_IN FfxInt32x2 iPxPos)
+     {
+-        return FfxFloat32x4(rw_output[iPxPos], rw_inpainting_mask[iPxPos]);
++        return FfxFloat32x4(rw_output[iPxPos].rgb, rw_inpainting_mask[iPxPos]);
+     }
+ 
+     void StoreFrameinterpolationOutput(FFX_PARAMETER_IN FfxInt32x2 iPxPos, FFX_PARAMETER_IN FfxFloat32x4 val)
+     {
+-        rw_output[iPxPos] = val.rgb;
++        rw_output[iPxPos] = FfxFloat32x4(val.rgb, 1.0f);
+         rw_inpainting_mask[iPxPos] = val.a;
+     }
+ 
+diff --git a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_game_motion_vector_field.h b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_game_motion_vector_field.h
+index d673197..cda9bcf 100644
+--- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_game_motion_vector_field.h
++++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_game_motion_vector_field.h
+@@ -29,7 +29,7 @@ FfxUInt32 getPriorityFactorFromViewSpaceDepth(FfxFloat32 fViewSpaceDepthInMeters
+ 
+     FfxUInt32 uPriorityFactor = FfxUInt32(FfxFloat32(1 - (fViewSpaceDepthInMeters * (1.0f / (1.0f + fViewSpaceDepthInMeters)))) * PRIORITY_HIGH_MAX);
+ 
+-    return ffxMax(1, uPriorityFactor);
++    return ffxMax(FfxUInt32(1), uPriorityFactor);
+ }
+ 
+ void computeGameFieldMvs(FfxInt32x2 iPxPos)
+@@ -94,7 +94,7 @@ void computeGameFieldMvs(FfxInt32x2 iPxPos)
+             BilinearSamplingData bilinearInfo = GetBilinearSamplingData(fSecondaryLocationUv, RenderSize());
+ 
+             // Reverse depth prio for secondary vectors
+-            FfxUInt32 uHighPriorityFactorSecondary = ffxMax(1, PRIORITY_HIGH_MAX - uHighPriorityFactorPrimary);
++            FfxUInt32 uHighPriorityFactorSecondary = ffxMax(FfxUInt32(1), FfxUInt32(PRIORITY_HIGH_MAX - uHighPriorityFactorPrimary));
+ 
+             const FfxFloat32x2 fToCenter = normalize(FfxFloat32x2(0.5f, 0.5f) - fSecondaryLocationUv);
+             uLowPriorityFactor = FfxUInt32(ffxMax(0.0f, dot(fToCenter, fStepMv)) * PRIORITY_LOW_MAX);

@@ -1,0 +1,19 @@
+#version 450
+// SPDX-License-Identifier: GPL-3.0-or-later
+// A window of a game texture as the texture unit returns it, through the game's own descriptor (and so with its
+// compression), stored into an RGBA8 image: exact for an RGBA8 texture such as the game's HUD layer, alpha included.
+// LPZ's rawcol and reccol store alpha 1 and cannot start a window at an offset at full resolution. Built by
+// tools/fsr/build.py (group "hc") into out/fsr/hud_window.*; tools/fsr/sequence.py runs it for FSR_HUD=layer's capture.
+#extension GL_EXT_samplerless_texture_functions : require
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform texture2D src;
+layout(binding = 1, rgba8) uniform writeonly image2D dst;
+// boxcopy's six push dwords (source corner, destination corner, size): LPZ's injector passes a pass' own push as it is
+// only with 6 dwords (with 2 it may put the game texture's size there, with any other count zeros), and every dword has
+// to be used, or RADV gives the kernel fewer user registers than mklsfg.py expects
+layout(push_constant) uniform Params { int sx, sy, dx, dy, w, h; } pc;
+void main() {
+	ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+	if (p.x >= pc.w || p.y >= pc.h) return;
+	imageStore(dst, ivec2(pc.dx, pc.dy) + p, texelFetch(src, ivec2(pc.sx, pc.sy) + p, 0));
+}

@@ -1,0 +1,174 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""FSR 3's frame interpolation on the console (FSR_SEQ=fg of tools/fsr/sequence.py) and its check on the PC
+(tools/fsr/check-fg.py): what both have to agree on.
+
+  record(game)          the interpolation's passes as tools/fsr/fichain.py schedules them, recorded and not run:
+                        their order, groups, bindings by name and constant blocks. The console's pass list is made from
+                        this, so the two cannot drift apart.
+  STAGES                the passes a capture can check, with the resources each reads and writes
+  ITEMS                 the resources a capture can hold, and how (a window, whole, in parts of the pyramid atlas)
+  plan(...)             which images a capture of some stages holds, and where in its resource each lies
+  atlas_layout(W, H)    the inpainting pyramid as one image (ffx-atlas.patch), as tools/fsr/check-atlas.py lays it out
+
+A capture is taken at the end of a frame's sequence, once, in the frame /data/lpz/capturar asks for: copies of what the
+passes left (every resource here is written once a frame, so what is left is what its readers read), except two that a
+later pass overwrites, which the capture section computes again from inputs that are still there:
+  pyramid_game   the game vector field's pyramid shares the atlas with the colour pyramid (as in the SDK) and is gone
+                 by the end of the frame: the capture runs its pass again, after the colour pyramid has been copied
+  interpolated   fi_interpolate's picture is in the display buffer until fi_inpainting changes it in place: the capture
+                 runs fi_interpolate again into the same display buffer, after the final picture has been copied
+Both are deterministic in their inputs. That the second run gives what the first gave is checked where it can be: away
+from the inpainting mask fi_inpainting writes nothing, so there the two copies of the display buffer must be equal.
+The generated frame of the capture frame then stays without inpainting for its 33 ms on screen."""
+import importlib.util, os
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+# a stage: the pass it checks (fichain's label), what it reads and what it writes, by item name
+STAGES = [
+    ('dilate', 'fi_reconstruct_and_dilate', ['game_vectors', 'game_depth'],
+     ['dilated_depth', 'dilated_motion_vectors', 'reconstructed_depth_previous_frame']),
+    ('recon', 'fi_reconstruct_previous_depth', ['dilated_motion_vectors', 'dilated_depth'], ['reconstructed_depth_interpolated_frame']),
+    ('gfield', 'fi_game_motion_vector_field', ['dilated_motion_vectors', 'dilated_depth', 'previous', 'current'],
+     ['game_motion_vector_field_x', 'game_motion_vector_field_y']),
+    ('gpyr', 'fi_compute_game_vector_field_inpainting_pyramid', ['game_motion_vector_field_x', 'game_motion_vector_field_y'], ['pyramid_game']),
+    ('ofield', 'fi_optical_flow_vector_field', ['optical_flow', 'dilated_depth', 'previous', 'current'],
+     ['optical_flow_motion_vector_field_x', 'optical_flow_motion_vector_field_y']),
+    ('disocc', 'fi_disocclusion_mask', ['game_motion_vector_field_x', 'game_motion_vector_field_y', 'reconstructed_depth_previous_frame',
+                                        'dilated_depth', 'reconstructed_depth_interpolated_frame', 'pyramid_game'], ['disocclusion_mask']),
+    ('interp', 'fi_interpolate', ['game_motion_vector_field_x', 'game_motion_vector_field_y', 'optical_flow_motion_vector_field_x',
+                                  'optical_flow_motion_vector_field_y', 'previous', 'current', 'disocclusion_mask', 'pyramid_game'],
+     ['interpolated', 'inpainting_mask']),
+    ('cpyr', 'fi_compute_inpainting_pyramid', ['interpolated', 'inpainting_mask'], ['pyramid_color']),
+    ('inpaint', 'fi_inpainting', ['pyramid_color', 'current', 'interpolated', 'inpainting_mask'], ['output']),
+]
+STAGE = {s[0]: dict(label=s[1], inputs=s[2], outputs=s[3]) for s in STAGES}
+# item: (fichain's resource, its space, format, how it is captured). win: a window of the space (FSR_WIN), whole with
+# FSR_WIN=full; full: always whole (small, or read by a kernel that cannot take a window); game/color: the pyramid atlas
+# in two parts, level 0 (a window, as the other images) and the column of levels 1.. beside it (whole)
+ITEMS = {
+    'previous': ('prev_color', 'display', 'rgba8', 'win'),
+    'current': ('cur_color', 'display', 'rgba8', 'win'),
+    'game_vectors': ('game_vectors', 'render', 'raw_mv', 'full'),          # rawmvf: the RG16F texels' bits in RGBA8
+    'game_depth': ('game_depth', 'render', 'raw_depth', 'full'),           # rawdpf: the R32F texels' bits in RGBA8
+    'dilated_depth': ('dilated_depth', 'render', 'r32f', 'win'),
+    'dilated_motion_vectors': ('dilated_motion_vectors', 'render', 'rg16f', 'win'),
+    'reconstructed_depth_previous_frame': ('reconstructed_depth_previous_frame', 'render', 'r32ui', 'win'),
+    'reconstructed_depth_interpolated_frame': ('reconstructed_depth_interpolated_frame', 'render', 'r32ui', 'win'),
+    'game_motion_vector_field_x': ('game_motion_vector_field_x', 'render', 'r32ui', 'win'),
+    'game_motion_vector_field_y': ('game_motion_vector_field_y', 'render', 'r32ui', 'win'),
+    'disocclusion_mask': ('disocclusion_mask', 'render', 'rg8', 'win'),
+    'optical_flow': ('optical_flow', 'flow', 'rg16i', 'full'),
+    'optical_flow_motion_vector_field_x': ('optical_flow_motion_vector_field_x', 'flow', 'r32ui', 'full'),
+    'optical_flow_motion_vector_field_y': ('optical_flow_motion_vector_field_y', 'flow', 'r32ui', 'full'),
+    'pyramid_game': ('inpainting_pyramid', 'atlas', 'rgba16f', 'game'),
+    'interpolated': ('output', 'display', 'rgba8', 'win'),
+    'inpainting_mask': ('inpainting_mask', 'display', 'r8', 'win'),
+    'pyramid_color': ('inpainting_pyramid', 'atlas', 'rgba16f', 'color'),
+    'output': ('output', 'display', 'rgba8', 'win'),
+}
+# what wrote an item that no stage writes
+SOURCE = dict(previous='game', current='game', game_vectors='game', game_depth='game', optical_flow='optical flow')
+ATLAS_KERNELS = ('fi_compute_game_vector_field_inpainting_pyramid', 'fi_compute_inpainting_pyramid', 'fi_disocclusion_mask',
+                 'fi_interpolate', 'fi_inpainting')       # the console runs <name>_atlas (tools/fsr/ffx-atlas.patch)
+HUD_KERNELS = ('fi_interpolate', 'fi_compute_inpainting_pyramid')   # <name>_hud on the PC, <name>_atlas_hud on the console (ffx-hud.patch)
+EDGE_KERNELS = ('fi_interpolate',)                    # <name>[_hud]_edge on the PC, <name>_atlas[_hud]_edge on the console (ffx-edge.patch)
+
+
+def console_kernel(name):
+    """The kernel the console runs for fichain's: the *_atlas variant where the pyramid is bound, *_atlas_hud for a
+    HUD variant (fichain's <name>_hud), and *_edge behind either for the edge variant (fichain's <name>[_hud]_edge,
+    tools/fsr/ffx-edge.patch)."""
+    if name.endswith('_edge'):
+        base = name[:-len('_edge')]
+        if (base[:-len('_hud')] if base.endswith('_hud') else base) in EDGE_KERNELS: return console_kernel(base) + '_edge'
+    hud = name.endswith('_hud') and name[:-4] in HUD_KERNELS
+    base = name[:-4] if hud else name
+    return base + ('_atlas' if base in ATLAS_KERNELS else '') + ('_hud' if hud else '')
+
+
+def cd(a, b): return (a + b - 1) // b
+
+
+_atlas = None
+def atlas_layout(W, H):
+    """((width, height), [(x, y, w, h) of level 0, 1, ...]): tools/fsr/check-atlas.py's layout, which it proves to be
+    the one the shaders compute."""
+    global _atlas
+    if _atlas is None:
+        spec = importlib.util.spec_from_file_location('check_atlas', os.path.join(HERE, 'check-atlas.py'))
+        _atlas = importlib.util.module_from_spec(spec); spec.loader.exec_module(_atlas)
+    return _atlas.layout(W, H)
+
+
+def windows(W, H, RW, RH, window):
+    """The render window (x, y, w, h) and the display window over the same part of the picture. window: (w, h) of the
+    render window, centred, or None for the whole picture. The display window's edges are on multiples of 16."""
+    if window is None: return (0, 0, RW, RH), (0, 0, W, H)
+    rw, rh = min(window[0], RW), min(window[1], RH)
+    rx, ry = (RW - rw) // 2, (RH - rh) // 2
+    dx, dy = rx * W // RW // 16 * 16, ry * H // RH // 16 * 16
+    dw, dh = min(W - dx, cd(cd((rx + rw) * W, RW) - dx, 16) * 16), min(H - dy, cd(cd((ry + rh) * H, RH) - dy, 16) * 16)
+    return (rx, ry, rw, rh), (dx, dy, dw, dh)
+
+
+def plan(W, H, RW, RH, stages, window):
+    """The items a capture of these stages holds: every item a stage reads or writes, once. Per item a list of parts
+    (part name, x, y, w, h) in its space (display, render, flow: cd(W, 8) x cd(H, 8), or the atlas)."""
+    names = []
+    for s in stages:
+        for n in STAGE[s]['inputs'] + STAGE[s]['outputs']:
+            if n not in names: names.append(n)
+    R, D = windows(W, H, RW, RH, window)
+    (aw, ah), rects = atlas_layout(W, H)
+    out = []
+    for n in sorted(names, key=list(ITEMS).index):
+        res, space, fmt, how = ITEMS[n]
+        if how == 'full':
+            size = dict(render=(RW, RH), flow=(cd(W, 8), cd(H, 8)))[space]
+            parts = [('all', 0, 0) + size]
+        elif how == 'win':
+            parts = [('all',) + (R if space == 'render' else D)]
+        else:
+            # level 0: the window, halved (the pyramid's level 0 is the picture at half size); the column: whole. The
+            # game vector field's pyramid covers the render size (its readers address RenderSize() >> (level + 1)).
+            win, full = (R, (RW, RH)) if how == 'game' else (D, (W, H))
+            x, y = win[0] // 2, win[1] // 2
+            l0 = (x, y, min(cd(win[0] + win[2], 2), full[0] // 2) - x, min(cd(win[1] + win[3], 2), full[1] // 2) - y)
+            col = (rects[1][0], 0, min(aw - rects[1][0], cd(full[0], 4)), ah)
+            parts = [('level0',) + l0, ('column',) + col]
+        writer = [s for s, d in STAGE.items() if n in d['outputs']]
+        out.append(dict(name=n, resource=res, space=space, fmt=fmt, how=how, parts=parts,
+                        producer=writer[0] if writer else SOURCE[n],
+                        consumers=[s for s in stages if n in STAGE[s]['inputs']]))
+    return out
+
+
+def record(game, log=None, hdr=False, hud=False, edge=False):
+    """fichain's interpolation for this game (fichain.GAME with these values), recorded and not run: a Chain whose
+    .passes are dict(name, label, groups, binds, src) for a dispatch and dict(name='clear', resource, value) for a
+    clear, in the host's order (also in .recorded), and whose .res, .cb_fi, .cb_pyr_rows are fichain's. hdr: the frames and the
+    output are the display's 10-bit words (fichain.Chain). hud: with the HUD layer (fichain's hud=; the passes are then
+    fi_interpolate_hud and fi_compute_inpainting_pyramid_hud, with 'r_hud_layer' bound to 'hud_layer'). edge: fi_interpolate as its
+    edge variant (fichain's edge=, tools/fsr/ffx-edge.patch). The optical flow is not recorded
+    (the console's is tools/fsr/sequence.py's, proven by tools/fsr/check-of.py). fichain.Chain.dispatch(c, ...) runs one
+    of the passes afterwards."""
+    import numpy as np
+    import fichain
+
+    class Recorder(fichain.Chain):
+        def dispatch(self, kernel, groups, binds, label=None, src=''):
+            self.passes.append(dict(name=kernel, label=label or kernel, groups=tuple(groups), binds=dict(binds), src=src))
+
+        def clear(self, name, value=0, src=''):
+            self.passes.append(dict(name='clear', label='clear ' + name, resource=name, value=value, src=src))
+
+    g = dict(fichain.GAME, **(game or {}))
+    (dw, dh), (rw, rh) = g['display'], g['render']
+    frame = (lambda: np.zeros((dh, dw), np.uint32)) if hdr else (lambda: np.zeros((dh, dw, 4), np.uint8))   # hdr: 10-bit words
+    c = Recorder(frame(), frame(), np.zeros((rh, rw, 2), np.float16),
+                 np.zeros((rh, rw), np.float32), game=game, given={'optical_flow': np.zeros((cd(dh, 8), cd(dw, 8), 2), np.int16)},
+                 log=log or (lambda *a: None), snapshots=False, hud=np.zeros((dh, dw, 4), np.uint8) if hud else None, edge=edge)
+    c.run()                                               # the optical flow is given: only its image is made
+    c.recorded = list(c.passes)                           # .passes grows when a pass is run afterwards
+    return c

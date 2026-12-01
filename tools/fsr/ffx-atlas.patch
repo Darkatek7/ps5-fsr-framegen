@@ -1,0 +1,133 @@
+Changes to AMD FidelityFX SDK v2.4.0's FSR shader sources (MIT, see the SDK's docs/license.md), on top of
+ffx-glslang.patch. tools/fsr/build.py applies this to the SDK only when the group "fia" is asked for.
+
+The inpainting pyramid as one image without mips ("atlas"), for LPZ's sequence builder, which has no mip chains and
+at most 16 bindings a pass (the two pyramid passes bind 13 levels one by one, 19 bindings in all). Everything is
+behind FFX_FRAMEINTERPOLATION_INPAINTING_PYRAMID_ATLAS; without it the shaders preprocess to the same text.
+- The pyramid passes bind one storage image (globallycoherent, as SPD's last group reads level 5) in place of 13.
+- Level n of the chain of (DisplaySize() / 2) lies at InpaintingPyramidAtlasRect(n): level 0 at (0, 0), level
+  n >= 1 at (w0, sum of the heights of levels 1 .. n-1). The atlas is (w0 + w1) x max(h0, h1 + h2 + ...).
+- Loads and stores are checked against the level's rectangle: outside it a load gives 0 and a store is dropped,
+  as for a real mip, never a neighbour level's texel. A level the chain does not have is empty.
+- The readers (LoadInpaintingPyramid) load texels only; no pass filters the pyramid.
+
+diff --git a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h
+index 6d4d246..80f1078 100644
+--- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h
++++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h
+@@ -210,6 +210,30 @@
+ 
+ #endif // #if defined(FFX_FRAMEINTERPOLATION_BIND_CB_FRAMEINTERPOLATION)
+ 
++#if defined(FFX_FRAMEINTERPOLATION_INPAINTING_PYRAMID_ATLAS)
++#if !defined(FFX_FRAMEINTERPOLATION_BIND_CB_FRAMEINTERPOLATION)
++#error the inpainting pyramid atlas takes its layout from DisplaySize()
++#endif
++    // The inpainting pyramid as one image without mips: the levels of a full mip chain of (DisplaySize() / 2), level
++    // 0 at (0, 0), level n >= 1 at (w0, height of levels 1 .. n-1), each max(1, size0 >> n) and only n < levels.
++    // Returns the level's offset (xy) and size (zw); size 0 for a level the chain does not have.
++    FfxInt32x4 InpaintingPyramidAtlasRect(FfxInt32 iMip)
++    {
++        const FfxUInt32x2 uBase   = FfxUInt32x2(DisplaySize()) / 2;
++        const FfxUInt32   uLevels = firstbithigh(ffxMax(uBase.x, uBase.y)) + 1;      // 0 for an empty display
++        if (FfxUInt32(iMip) >= uLevels)
++            return FfxInt32x4(0, 0, 0, 0);
++        const FfxInt32x2 iSize = FfxInt32x2(ffxMax(uBase >> FfxUInt32(iMip), FfxUInt32x2(1, 1)));
++        if (iMip == 0)
++            return FfxInt32x4(0, 0, iSize);
++        // sum over k = 1 .. n-1 of h >> k is S(h) - S(h >> (n-1)), S(x) = x - countbits(x); plus 1 for each of those
++        // levels whose h >> k is 0 (k > firstbithigh(h)), as the chain keeps them 1 high
++        const FfxUInt32 h = uBase.y, g = h >> FfxUInt32(iMip - 1);
++        const FfxInt32  iY = FfxInt32((h - countbits(h)) - (g - countbits(g))) + ffxMax(iMip - 1 - FfxInt32(firstbithigh(h)), 0);
++        return FfxInt32x4(FfxInt32(uBase.x), iY, iSize);
++    }
++#endif // #if defined(FFX_FRAMEINTERPOLATION_INPAINTING_PYRAMID_ATLAS)
++
+ #if defined(FFX_FRAMEINTERPOLATION_BIND_CB_INPAINTING_PYRAMID)
+     cbuffer cbInpaintingPyramid FFX_DECLARE_CB(FFX_FRAMEINTERPOLATION_BIND_CB_INPAINTING_PYRAMID)
+     {
+@@ -468,7 +492,14 @@ SamplerState s_LinearClamp FFX_DECLARE_SAMPLER(0);
+ 
+     FfxFloat32x4 LoadInpaintingPyramid(FFX_PARAMETER_IN FfxInt32 mipLevel, FFX_PARAMETER_IN FfxUInt32x2 iPxInput)
+     {
++#if defined(FFX_FRAMEINTERPOLATION_INPAINTING_PYRAMID_ATLAS)
++        const FfxInt32x4 iRect = InpaintingPyramidAtlasRect(mipLevel);         // outside the level: 0, as outside a mip
++        if (any(FFX_GREATER_THAN_EQUAL(iPxInput, FfxUInt32x2(iRect.zw))))
++            return FfxFloat32x4(0, 0, 0, 0);
++        return r_inpainting_pyramid[FfxUInt32x2(iRect.xy) + iPxInput];
++#else
+         return r_inpainting_pyramid.mips[mipLevel][iPxInput];
++#endif
+     }
+ #endif
+ 
+@@ -822,6 +853,25 @@ FfxFloat32x2 LoadInputMotionVector(FfxInt32x2 iPxDilatedMotionVectorPos)
+ 
+         #undef STORE
+     }
++#elif defined(FFX_FRAMEINTERPOLATION_BIND_UAV_INPAINTING_PYRAMID_ATLAS)
++
++    // all levels in one image (InpaintingPyramidAtlasRect); coherent as a whole, since SPD's last group reads level 5
++    globallycoherent RWTexture2D<FfxFloat32x4>  rw_inpainting_pyramid_atlas FFX_DECLARE_UAV(FFX_FRAMEINTERPOLATION_BIND_UAV_INPAINTING_PYRAMID_ATLAS);
++
++    FfxFloat32x4 RWLoadInpaintingPyramid(FFX_PARAMETER_IN FfxInt32x2 iPxPos, FFX_PARAMETER_IN FfxUInt32 index)
++    {
++        const FfxInt32x4 iRect = InpaintingPyramidAtlasRect(FfxInt32(index));
++        if (any(FFX_GREATER_THAN_EQUAL(FfxUInt32x2(iPxPos), FfxUInt32x2(iRect.zw))))
++            return FfxFloat32x4(0, 0, 0, 0);
++        return rw_inpainting_pyramid_atlas[iRect.xy + iPxPos];
++    }
++
++    void StoreInpaintingPyramid(FFX_PARAMETER_IN FfxInt32x2 iPxPos, FFX_PARAMETER_IN FfxFloat32x4 outValue, FFX_PARAMETER_IN FfxUInt32 index)
++    {
++        const FfxInt32x4 iRect = InpaintingPyramidAtlasRect(FfxInt32(index));  // outside the level: dropped
++        if (all(FFX_LESS_THAN(FfxUInt32x2(iPxPos), FfxUInt32x2(iRect.zw))))
++            rw_inpainting_pyramid_atlas[iRect.xy + iPxPos] = outValue;
++    }
+ #endif
+ 
+ #endif // #if defined(FFX_GPU)
+diff --git a/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_compute_game_vector_field_inpainting_pyramid_pass.hlsl b/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_compute_game_vector_field_inpainting_pyramid_pass.hlsl
+index ba3ca2a..5bf57b3 100644
+--- a/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_compute_game_vector_field_inpainting_pyramid_pass.hlsl
++++ b/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_compute_game_vector_field_inpainting_pyramid_pass.hlsl
+@@ -24,6 +24,9 @@
+ #define FFX_FRAMEINTERPOLATION_BIND_SRV_GAME_MOTION_VECTOR_FIELD_Y              1
+ 
+ #define FFX_FRAMEINTERPOLATION_BIND_UAV_COUNTERS                                0
++#if defined(FFX_FRAMEINTERPOLATION_INPAINTING_PYRAMID_ATLAS)
++#define FFX_FRAMEINTERPOLATION_BIND_UAV_INPAINTING_PYRAMID_ATLAS          1
++#else
+ #define FFX_FRAMEINTERPOLATION_BIND_UAV_INPAINTING_PYRAMID_MIPMAP_0             1
+ #define FFX_FRAMEINTERPOLATION_BIND_UAV_INPAINTING_PYRAMID_MIPMAP_1             2
+ #define FFX_FRAMEINTERPOLATION_BIND_UAV_INPAINTING_PYRAMID_MIPMAP_2             3
+@@ -37,6 +40,7 @@
+ #define FFX_FRAMEINTERPOLATION_BIND_UAV_INPAINTING_PYRAMID_MIPMAP_10            11
+ #define FFX_FRAMEINTERPOLATION_BIND_UAV_INPAINTING_PYRAMID_MIPMAP_11            12
+ #define FFX_FRAMEINTERPOLATION_BIND_UAV_INPAINTING_PYRAMID_MIPMAP_12            13
++#endif
+ 
+ #define FFX_FRAMEINTERPOLATION_BIND_CB_FRAMEINTERPOLATION                       0
+ 
+diff --git a/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_compute_inpainting_pyramid_pass.hlsl b/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_compute_inpainting_pyramid_pass.hlsl
+index 3fb91cf..bf85f73 100644
+--- a/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_compute_inpainting_pyramid_pass.hlsl
++++ b/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_compute_inpainting_pyramid_pass.hlsl
+@@ -24,6 +24,9 @@
+ #define FFX_FRAMEINTERPOLATION_BIND_SRV_INPAINTING_MASK                 1
+ 
+ #define FFX_FRAMEINTERPOLATION_BIND_UAV_COUNTERS                        0
++#if defined(FFX_FRAMEINTERPOLATION_INPAINTING_PYRAMID_ATLAS)
++#define FFX_FRAMEINTERPOLATION_BIND_UAV_INPAINTING_PYRAMID_ATLAS          1
++#else
+ #define FFX_FRAMEINTERPOLATION_BIND_UAV_INPAINTING_PYRAMID_MIPMAP_0     1
+ #define FFX_FRAMEINTERPOLATION_BIND_UAV_INPAINTING_PYRAMID_MIPMAP_1     2
+ #define FFX_FRAMEINTERPOLATION_BIND_UAV_INPAINTING_PYRAMID_MIPMAP_2     3
+@@ -37,6 +40,7 @@
+ #define FFX_FRAMEINTERPOLATION_BIND_UAV_INPAINTING_PYRAMID_MIPMAP_10    11
+ #define FFX_FRAMEINTERPOLATION_BIND_UAV_INPAINTING_PYRAMID_MIPMAP_11    12
+ #define FFX_FRAMEINTERPOLATION_BIND_UAV_INPAINTING_PYRAMID_MIPMAP_12    13
++#endif
+ 
+ #define FFX_FRAMEINTERPOLATION_BIND_CB_FRAMEINTERPOLATION               0
+ 

@@ -1,0 +1,238 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Build AMD FSR's compute passes into code for the PS5's GPU, the way LPZ builds its own shaders, and say which of
+them LPZ's sequence builder would accept.
+
+  tools/fsr/docker-build.sh            every pass
+  tools/fsr/docker-build.sh fi of      only these groups (fi, of, up; fia, fih, fihm, fie, fiae, fihme, fihe, hc only when named)
+  FSR_SDK_DIR, FSR_OUT_DIR    other directories than out/ffx-sdk, out/fsr (relative: to the repo); docker-build.sh
+                              does not pass them on, so give them to its docker run with -e
+
+Steps, all on the PC:
+  1. fetch the FSR sources of FidelityFX SDK v2.4.0 (MIT) into out/ffx-sdk and apply ffx-glslang.patch;
+  2. check the RADV in this container against a kernel LPZ ships (rcas): the same SPIR-V must give the same code,
+     because lpz/source/lsfg/mklsfg.py reads register words at fixed places in RADV's pipeline cache;
+  3. per pass: HLSL -> SPIR-V (glslang 16.2.0), bindings renumbered (spv.py), SPIR-V -> gfx1030 code
+     (lpz/source/shaders/radvc.py and disasm2bin.py), then the checks of mklsfg.py's kernel_info().
+
+"fia" is the interpolation's passes that touch the inpainting pyramid, built with ffx-atlas.patch (applied to the SDK
+only then) as <pass>_atlas: the pyramid as one image without mips. tools/fsr/check-atlas.py compares them with the
+originals on lavapipe. Asking for fia changes no other pass: the patch is inert without its define.
+"fih" is fi_interpolate and fi_compute_inpainting_pyramid with the game's HUD layer (ffx-hud.patch on top of the atlas
+patch) as <pass>_atlas_hud, what the console runs for FSR_HUD=layer; "fihm" the same without the atlas as <pass>_hud,
+for the PC (tools/fsr/fichain.py runs the mip chain on lavapipe; its pyramid pass has 19 bindings and is not accepted
+for the console, as the original). tools/fsr/check-hud.py compares the two. "fie", "fiae", "fihme" and "fihe" are
+fi_interpolate with the frame's edge left out (ffx-edge.patch on top of the HUD patch): <pass>_edge and <pass>_hud_edge
+for the PC, <pass>_atlas_edge and <pass>_atlas_hud_edge for the console (FSR_EDGE=1). Each patch is inert without its
+define, so asking for these changes no other pass. "hc" is this directory's own GLSL kernels (*.comp), each <name>.* in
+the output, with its push constants.
+
+Output: out/fsr/<pass>.{spv,json,txt,bin,cache} and a table. The exit status is 0 only if every pass is accepted.
+Nothing here runs on the console and nothing under lpz/ is written."""
+import json, os, re, struct, subprocess, sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))
+sys.path.insert(0, HERE)
+import spv
+
+LPZ = os.path.join(ROOT, 'lpz', 'source')
+SDK = os.path.join(ROOT, os.environ.get('FSR_SDK_DIR', os.path.join('out', 'ffx-sdk')))
+OUT = os.path.join(ROOT, os.environ.get('FSR_OUT_DIR', os.path.join('out', 'fsr')))
+SDK_URL = 'https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK.git'
+SDK_COMMIT = '7539ae8b6568ad29ed78a753404351daf3b5cca7'        # tag v2.4.0
+KIT = os.path.join(SDK, 'Kits', 'FidelityFX')
+GLSLANG = os.environ.get('GLSLANG', 'glslangValidator')
+MAX_BINDINGS = 16                                              # lp_pass in lpz/source/lsfg/lsfg_types.h
+TABLE_BYTES = 0x300                                            # one pass's descriptor table (TABLE_SZ in mklsfg.py)
+DESCRIPTOR_BYTES = {'texture': 64, 'image': 32}                # RADV's layout (lsfg_build.h); everything else 16
+
+# glslang has no Shader Model 6.2 types (FFX_HLSL_SM=60, FFX_HALF=0). The options are ASSUMPTIONS about the game,
+# taken from ps5-mvfg's notes on another console and not measured here: motion vectors and depth at render
+# resolution, reversed depth, no jitter in the vectors, HDR colour before the upscaler.
+COMMON = ['-DFFX_GPU=1', '-DFFX_HLSL=1', '-DFFX_HLSL_SM=60', '-DFFX_HALF=0',
+          '-DFFX_IMPLICIT_SHADER_REGISTER_BINDING_HLSL=0']
+GROUPS = {
+    'fi': dict(dir='framegeneration/fsr3', prefix='ffx_frameinterpolation_', defs=[
+        '-DFFX_FRAMEINTERPOLATION_EMBED_ROOTSIG=0', '-DFFX_FRAMEINTERPOLATION_OPTION_LOW_RES_MOTION_VECTORS=1',
+        '-DFFX_FRAMEINTERPOLATION_OPTION_JITTER_MOTION_VECTORS=0', '-DFFX_FRAMEINTERPOLATION_OPTION_INVERTED_DEPTH=1']),
+    'of': dict(dir='framegeneration/fsr3', prefix='ffx_opticalflow_', defs=[
+        '-DFFX_OPTICALFLOW_EMBED_ROOTSIG=0', '-DFFX_OPTICALFLOW_OPTION_HDR_COLOR_INPUT=0']),
+    'up': dict(dir='upscalers/fsr3', prefix='ffx_fsr3upscaler_', defs=[
+        '-DFFX_FSR3UPSCALER_EMBED_ROOTSIG=0', '-DFFX_FSR3UPSCALER_OPTION_LOW_RESOLUTION_MOTION_VECTORS=1',
+        '-DFFX_FSR3UPSCALER_OPTION_INVERTED_DEPTH=1', '-DFFX_FSR3UPSCALER_OPTION_HDR_COLOR_INPUT=1',
+        '-DFFX_FSR3UPSCALER_OPTION_JITTERED_MOTION_VECTORS=0', '-DFFX_FSR3UPSCALER_OPTION_APPLY_SHARPENING=1',
+        '-DFFX_FSR3UPSCALER_OPTION_REPROJECT_USE_LANCZOS_TYPE=0', '-DFFX_FSR3UPSCALER_OPTION_UPSAMPLE_USE_LANCZOS_TYPE=2']),
+}
+# fi's pyramid passes and readers with the pyramid as one image (ffx-atlas.patch); not built unless named
+GROUPS['fia'] = dict(GROUPS['fi'], name='fi', suffix='_atlas', patch='ffx-atlas.patch', optional=True,
+                     defs=GROUPS['fi']['defs'] + ['-DFFX_FRAMEINTERPOLATION_INPAINTING_PYRAMID_ATLAS=1'],
+                     only=['compute_game_vector_field_inpainting_pyramid_pass', 'compute_inpainting_pyramid_pass',
+                           'disocclusion_mask_pass', 'pass', 'inpainting_pass', 'debug_view_pass'])
+# the interpolation and the colour pyramid with the game's HUD layer (ffx-hud.patch): for the console on the atlas
+# (fih), for lavapipe on the mip chain (fihm)
+HUD = ['-DFFX_FRAMEINTERPOLATION_HUD_LAYER=1']
+GROUPS['fih'] = dict(GROUPS['fia'], suffix='_atlas_hud', patch=('ffx-atlas.patch', 'ffx-hud.patch'),
+                     defs=GROUPS['fia']['defs'] + HUD, only=['pass', 'compute_inpainting_pyramid_pass'])
+GROUPS['fihm'] = dict(GROUPS['fih'], suffix='_hud', defs=GROUPS['fi']['defs'] + HUD)
+# the interpolation with the frame's edge left out (ffx-edge.patch, on top of the others): <pass>_edge (PC, mip chain),
+# _atlas_edge (console), _hud_edge (PC, HUD layer), _atlas_hud_edge (console, HUD layer); FSR_EDGE=1 of sequence.py
+EDGE = ['-DFFX_FRAMEINTERPOLATION_EDGE_TEXELS=2']
+EDGE_PATCH = ('ffx-atlas.patch', 'ffx-hud.patch', 'ffx-edge.patch')
+GROUPS['fie'] = dict(GROUPS['fi'], name='fi', suffix='_edge', patch=EDGE_PATCH, optional=True, defs=GROUPS['fi']['defs'] + EDGE, only=['pass'])
+GROUPS['fiae'] = dict(GROUPS['fia'], suffix='_atlas_edge', patch=EDGE_PATCH, defs=GROUPS['fia']['defs'] + EDGE, only=['pass'])
+GROUPS['fihme'] = dict(GROUPS['fihm'], suffix='_hud_edge', patch=EDGE_PATCH, defs=GROUPS['fihm']['defs'] + EDGE, only=['pass'])
+GROUPS['fihe'] = dict(GROUPS['fih'], suffix='_atlas_hud_edge', patch=EDGE_PATCH, defs=GROUPS['fih']['defs'] + EDGE, only=['pass'])
+GROUPS['hc'] = dict(glsl=True, optional=True)             # tools/fsr/*.comp
+RADV_ENV = dict(RADV_PERFTEST='cswave32', RADV_FORCE_FAMILY='navi21')
+
+
+def run(cmd, **kw):
+    return subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, **kw)
+
+
+def git(*args):
+    r = run(['git', '-C', SDK] + list(args))
+    if r.returncode: raise SystemExit('git %s: %s' % (' '.join(args), r.stdout.strip()))
+    return r.stdout.strip()
+
+
+def fetch_sdk(extra=()):
+    """The FSR sources at a fixed commit, only the directories needed (about 4 MB), with our patch applied, then the
+    patches in extra."""
+    if not os.path.isdir(os.path.join(SDK, '.git')):
+        os.makedirs(SDK, exist_ok=True)
+        git('init', '-q')
+        git('remote', 'add', 'origin', SDK_URL)
+        git('sparse-checkout', 'set', '--no-cone', '/Kits/FidelityFX/api/internal/gpu/',
+            '/Kits/FidelityFX/framegeneration/fsr3/', '/Kits/FidelityFX/upscalers/fsr3/', '/docs/license.md')
+    if run(['git', '-C', SDK, 'rev-parse', '-q', '--verify', 'HEAD']).stdout.strip() != SDK_COMMIT:
+        git('fetch', '-q', '--depth', '1', '--filter=blob:none', 'origin', SDK_COMMIT)
+        git('checkout', '-q', '-f', 'FETCH_HEAD')
+    git('checkout', '-q', '--', '.')                             # back to the SDK's own text, then ours on top
+    for p in dict.fromkeys(('ffx-glslang.patch',) + tuple(extra)):    # each once, in order (fia and fih share one)
+        git('apply', os.path.join(HERE, p))
+
+
+def radv(spv_path, types, push_bytes, stem, lanes=None):
+    """SPIR-V -> stem.txt (RADV's shader dump), stem.bin (the code) and stem.cache (the pipeline cache).
+    lanes: the wave size to require. cswave32 alone is not enough: FSR's optical flow search (subgroup operations, 64
+    threads a group) came out for 64 lanes with it, and LPZ's injector starts every kernel with 32."""
+    icd = [f for f in sorted(os.listdir('/usr/share/vulkan/icd.d')) if f.startswith('radeon_icd')]
+    if not icd: raise SystemExit('no RADV in /usr/share/vulkan/icd.d: run this in the container (docker-build.sh)')
+    env = dict(os.environ, VK_ICD_FILENAMES='/usr/share/vulkan/icd.d/' + icd[0], **RADV_ENV)
+    if lanes: env['RADVC_SUBGROUP_SIZE'] = str(lanes)
+    cmd = [sys.executable, '-I', os.path.join(LPZ, 'shaders', 'radvc.py'), spv_path, ','.join(map(str, types)),
+           str(push_bytes), '']
+    r = run(cmd, env=dict(env, RADV_DEBUG='shaders', MESA_SHADER_CACHE_DISABLE='true'))
+    open(stem + '.txt', 'w').write(r.stdout)
+    if r.returncode or 'disasm:' not in r.stdout:
+        return (r.stdout.strip().splitlines() or ['RADV died (signal %d)' % -r.returncode])[-1]
+    run([sys.executable, '-I', os.path.join(LPZ, 'shaders', 'disasm2bin.py'), stem + '.txt', stem + '.bin'])
+    run(cmd, env=dict(env, RADVC_CACHE=stem + '.cache'))
+    return None
+
+
+def calibrate():
+    stem = os.path.join(OUT, '_calibration')
+    err = radv(os.path.join(LPZ, 'mihawk', 'rcas.spv'), [3, 3], 4, stem)
+    want = open(os.path.join(LPZ, 'mihawk', 'rcas.bin'), 'rb').read()
+    same = not err and open(stem + '.bin', 'rb').read() == want
+    if same:                                                     # the cache too: accept() reads words in it
+        a, b = (open(f, 'rb').read() for f in (stem + '.cache', os.path.join(LPZ, 'mihawk', 'rcas.cache')))
+        same = len(a) == len(b) and a[:16] == b[:16] and a[32:] == b[32:]      # bytes 16..31 are a build id
+        if not same: err = 'same code, different pipeline cache'
+    if not same:
+        raise SystemExit('this RADV does not reproduce lpz/source/mihawk/rcas.bin (%s): its code would not match '
+                         "LPZ's kernels. The kernels in lpz/ were built with Mesa 25.2.8." % (err or 'different code'))
+
+
+def accept(stem, meta):
+    """The conditions lpz/source/lsfg/mklsfg.py asserts for a kernel, plus the limits of its pass table."""
+    code = open(stem + '.bin', 'rb').read()
+    cache = open(stem + '.cache', 'rb').read()
+    dis = open(stem + '.txt').read().split('disasm:', 1)[1]
+    at = cache.find(code[:32])
+    if at <= 0: return ['code not found in the pipeline cache'], {}
+    word = lambda o: struct.unpack_from('<I', cache, at - 1320 + o)[0]
+    rsrc2, npush = word(0xd0), meta['push_bytes'] // 4
+    why = []
+    if 'scratch_load' in dis or 'scratch_store' in dis: why.append('flat scratch')
+    if rsrc2 & 1: why.append('scratch, %d bytes a wave' % word(200))
+    if (rsrc2 >> 10) & 1: why.append('needs TG_SIZE')
+    if (rsrc2 >> 1) & 31 != 3 + npush: why.append('%d user SGPRs, not %d' % ((rsrc2 >> 1) & 31, 3 + npush))
+    if len(meta['bindings']) > MAX_BINDINGS: why.append('%d bindings, limit %d' % (len(meta['bindings']), MAX_BINDINGS))
+    if any(b['count'] > 1 for b in meta['bindings']): why.append('descriptor arrays')
+    table = sum(DESCRIPTOR_BYTES.get(b['kind'], 16) for b in meta['bindings'])
+    if table > TABLE_BYTES: why.append('descriptor table %d bytes, limit %d' % (table, TABLE_BYTES))
+    if npush > 8: why.append('%d push dwords, limit 8' % npush)
+    whole = open(stem + '.txt').read()                    # ACO's listing: a 64-lane kernel keeps its lane masks in two registers
+    if re.search(r's2: %\d+:exec', whole) or 'cluster_size:64' in whole: why.append('compiled for 64 lanes')
+    return why, dict(code_bytes=len(code), lds=len(re.findall(r'\bds_', dis)), rsrc1=word(0xcc), rsrc2=rsrc2)
+
+
+def build(group, name, src):
+    g = GROUPS[group]
+    stem = os.path.join(OUT, name)
+    if g.get('glsl'):
+        cmd = [GLSLANG, '-V', '--target-env', 'vulkan1.1', src, '-o', stem + '.raw.spv']
+    else:
+        inc = ['-I' + os.path.join(KIT, 'api', 'internal', 'gpu'), '-I' + os.path.join(KIT, g['dir'], 'include', 'gpu')]
+        cmd = [GLSLANG, '-D', '-V', '--source-entrypoint', 'CS', '-e', 'main', '-S', 'comp', '--target-env', 'vulkan1.1',
+               '--shift-texture-binding', '0', '--shift-image-binding', '100', '--shift-uav-binding', '100',
+               '--shift-cbuffer-binding', '200', '--shift-sampler-binding', '300', '--shift-ssbo-binding', '400'] \
+            + inc + COMMON + g['defs'] + [src, '-o', stem + '.raw.spv']
+    r = run(cmd)
+    if r.returncode:
+        err = [l for l in r.stdout.splitlines() if 'ERROR' in l]
+        return ['glslang: ' + (err[0].split(': ', 1)[-1][-100:] if err else 'died (signal %d)' % -r.returncode)], None
+    meta = spv.dense(stem + '.raw.spv', stem + '.spv')
+    os.remove(stem + '.raw.spv')
+    err = radv(stem + '.spv', [b['vk'] for b in meta['bindings']], meta['push_bytes'], stem, lanes=32)
+    if err: return ['RADV: ' + err[-100:]], meta
+    why, info = accept(stem, meta)
+    meta.update(info)
+    meta['rejected'] = why                                # tools/fsr/sequence.py refuses a kernel with a reason here
+    json.dump(meta, open(stem + '.json', 'w'), indent=1)
+    return why, meta
+
+
+def main():
+    want = sys.argv[1:] or [g for g in GROUPS if not GROUPS[g].get('optional')]
+    if set(want) - set(GROUPS): raise SystemExit('unknown group: %s' % ' '.join(sorted(set(want) - set(GROUPS))))
+    os.makedirs(OUT, exist_ok=True)
+    patches = [GROUPS[g]['patch'] for g in want if 'patch' in GROUPS[g]]
+    fetch_sdk([q for p in patches for q in ((p,) if isinstance(p, str) else p)])
+    calibrate()
+    bad = total = 0
+    for group in want:
+        g = GROUPS[group]
+        if g.get('glsl'):
+            jobs = [(f[:-len('.comp')], os.path.join(HERE, f)) for f in sorted(os.listdir(HERE)) if f.endswith('.comp')]
+        else:
+            d = os.path.join(KIT, g['dir'], 'internal', 'shaders')
+            jobs = []
+            for f in sorted(os.listdir(d)):
+                if not (f.startswith(g['prefix']) and f.endswith('.hlsl')): continue
+                stem = f[len(g['prefix']):-len('.hlsl')]          # "..._pass" or "..._pass_v5"; "pass" alone is the interpolation
+                if 'only' in g and stem not in g['only']: continue
+                jobs.append((g.get('name', group) + '_' + ('interpolate' if stem == 'pass' else stem.replace('_pass', '')) + g.get('suffix', ''),
+                             os.path.join(d, f)))
+        for name, src in jobs:
+            why, m = build(group, name, src)
+            total += 1; bad += bool(why)
+            if m and 'code_bytes' in m:
+                b = m['bindings']
+                print('%-46s %-4s %6d B  %-9s binds %-2d lds %-3d ubo %-9s img %s%s' % (
+                    name, 'FAIL' if why else 'ok', m['code_bytes'], 'x'.join(map(str, m['local_size'])), len(b),
+                    m['lds'], '+'.join(str(x['bytes']) for x in b if x['kind'] == 'uniform') or '-',
+                    ','.join(sorted(set(x['fmt'] for x in b if x['kind'] == 'image'))) or '-',
+                    '   <- ' + '; '.join(why) if why else ''))
+            else:
+                print('%-46s FAIL  %s' % (name, '; '.join(why)))
+    print('%d passes, %d accepted, %d not' % (total, total - bad, bad))
+    return 1 if bad else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

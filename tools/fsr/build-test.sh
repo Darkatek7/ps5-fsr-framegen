@@ -1,0 +1,124 @@
+#!/bin/sh
+# Builds the FSR test payload: LPZ with one more mode, "modo=fsrteste", whose sequence runs FSR passes on the game's
+# frames without changing the picture. The sequence is tools/fsr/sequence.py:
+#   tools/fsr/build-test.sh          FSR 3's optical flow (FSR_SEQ=of)
+#   FSR_SEQ=fi tools/fsr/build-test.sh      the optical flow and three passes of FSR 3's interpolation: a generated frame
+#   FSR_SEQ=luma tools/fsr/build-test.sh    only the optical flow's first pass
+#   FSR_SEQ=raw tools/fsr/build-test.sh     "fi", capturing the game's motion vectors and depth too (check-mv.py)
+#   FSR_SEQ=mv tools/fsr/build-test.sh      only that capture: the vectors as LPZ's scan finds them and as the game hands
+#                                           them to its upscaler (uphook.c), the depth and both frames (check-mv.py)
+#   FSR_SEQ=in tools/fsr/build-test.sh      the game's vectors and depth and both frames, whole, for FSR's passes on the PC
+#   FSR_SEQ=in FSR_PAD_MIB=128 ...          the same with 128 MiB more that nothing uses: a larger cut from the game's pool
+#   FSR_SEQ=fg tools/fsr/build-test.sh      FSR 3's complete frame interpolation on the game's vectors and depth (SDR only);
+#                                           FSR_CAP, FSR_WIN and FSR_GAME choose what is captured (fgcap.py, check-fg.py)
+#   FSR_HOOK=measure ...                    experimental: record the game's command buffer (uphook.c)
+#   FSR_HOOK=marker ...                     experimental: append a GPU marker after the upscaler call when armed
+#                                           (stream-measure.md, step 2)
+#   FSR_SEQ=fg FSR_HOOK=copy ...            experimental: copy the game's motion vectors right after the upscaler call
+#                                           when armed, in stages (stream-measure.md, step 3; check-copy.py)
+#   FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy ...  and FSR's passes read that copy instead of the texture at the flip
+#                                           (step 4): what HDR needs
+#   FSR_SEQ=fg ... FSR_HUD=layer ...        and the interpolation leaves the HUD alone, by the game's HUD layer
+#                                           (step 5, ffx-hud.patch; check-hud.py)
+#   FSR_SEQ=fg ... FSR_EDGE=1 ...           and fi_interpolate leaves the frames' darker outermost two rows and columns
+#                                           out of its samples (step 6, ffx-edge.patch; check-edge.py)
+#   ... FSR_PROF=1 ...                      a GPU clock after every pass and /data/lpz/fsr_prof (step 6; check-prof.py)
+#   With FSR_MV=copy the injector arms the copy by itself (step 6: c6) and the list clears the copy image after use;
+#   FSR_AUTO=0 FSR_CLEAR=0 ...              leave either out: trigger files as in c5, no clear and no fresh records
+#                                           the default hook copies its inputs and forwards the call
+#   -> out/lpz_framegen_fsrtest.elf, out/fsr/fsr_manifest.json      (out/lpz_framegen.elf stays the normal build)
+# On the console: preset=3 and modo=fsrteste in /data/lpz/config.txt, send the payload with the game closed, start the
+# game, then create /data/lpz/capturar. The injector writes /data/lpz/fsr/*.bin; tools/fsr/check-of.py (or
+# check-fi.py, check-luma.py) compares them on the PC.
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -e
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+IMAGE=${FSR_IMAGE:-ps5fg-shaders:latest}
+HOOK_DEF= HOOK_LD= HOOK_MAX=0x400
+case "${FSR_HOOK:-}" in
+  measure) HOOK_DEF=-DFSR_HOOK_MEASURE ;;
+  marker) HOOK_DEF=-DFSR_HOOK_MARKER ;;
+  copy) HOOK_DEF=-DFSR_HOOK_COPY HOOK_LD=--defsym=FSR_HOOK_ADDR=0x936B750 HOOK_MAX=0x4B0     # uphook.h
+        test "${FSR_SEQ:-}" = fg || { echo "FSR_HOOK=copy needs FSR_SEQ=fg" >&2; exit 1; } ;;
+  '') ;;
+  *) echo "FSR_HOOK: measure, marker, copy or nothing" >&2; exit 1 ;;
+esac
+case "${FSR_MV:-}" in
+  copy) test "${FSR_HOOK:-}" = copy || { echo "FSR_MV=copy needs FSR_SEQ=fg FSR_HOOK=copy" >&2; exit 1; } ;;
+  '') ;;
+  *) echo "FSR_MV: copy or nothing" >&2; exit 1 ;;
+esac
+rm -f "$ROOT/out/fsr/uphook.o" "$ROOT/out/fsr/uphook.elf" "$ROOT/out/fsr/uphook.bin" "$ROOT/out/fsr/uphook_bin.h" "$ROOT/out/fsr/fsr_copy.h"
+HUD_DEF=
+case "${FSR_HUD:-}" in
+  layer) HUD_DEF=-DFSR_HUD_LAYER
+         test "${FSR_SEQ:-}" = fg || { echo "FSR_HUD=layer needs FSR_SEQ=fg" >&2; exit 1; } ;;
+  '') ;;
+  *) echo "FSR_HUD: layer or nothing" >&2; exit 1 ;;
+esac
+case "${FSR_EDGE:-}" in
+  1) test "${FSR_SEQ:-}" = fg || { echo "FSR_EDGE=1 needs FSR_SEQ=fg" >&2; exit 1; }
+     echo "warning: FSR_EDGE=1 killed the game on the console in three builds of three (stream-measure.md, step 6b)" >&2 ;;
+  ''|0) ;;
+  *) echo "FSR_EDGE: 1 or nothing" >&2; exit 1 ;;
+esac
+for v in FSR_AUTO FSR_CLEAR; do
+  eval "x=\${$v:-}"
+  case "$x" in
+    0|1) test "${FSR_MV:-}" = copy || { echo "$v needs FSR_MV=copy" >&2; exit 1; } ;;
+    '') ;;
+    *) echo "$v: 0, 1 or nothing" >&2; exit 1 ;;
+  esac
+done
+PROF_DEF=
+case "${FSR_PROF:-}" in
+  1) PROF_DEF=-DFSR_PROF
+     test "${FSR_SEQ:-}" = fg || { echo "FSR_PROF=1 needs FSR_SEQ=fg" >&2; exit 1; }
+     test "${FSR_HOOK:-}" != marker || { echo "FSR_PROF=1 and FSR_HOOK=marker both use the mark page from 0x400" >&2; exit 1; } ;;
+  ''|0) ;;
+  *) echo "FSR_PROF: 1 or nothing" >&2; exit 1 ;;
+esac
+HUD_BINS="fi_interpolate_atlas_hud fi_compute_inpainting_pyramid_atlas_hud fi_interpolate_hud fi_compute_inpainting_pyramid_hud hud_window fi_interpolate_edge fi_interpolate_atlas_edge fi_interpolate_hud_edge fi_interpolate_atlas_hud_edge"
+rm -f "$ROOT/out/fsr/of_prepare_luma.bin" "$ROOT/out/fsr/fi_interpolate.bin" "$ROOT/out/fsr/fi_interpolate_atlas.bin" "$ROOT/out/fsr/lsfg_pipe_ft.h" "$ROOT/out/lpz_framegen_fsrtest.elf"
+for k in $HUD_BINS; do rm -f "$ROOT/out/fsr/$k.bin" "$ROOT/out/fsr/$k.json"; done
+# exits 1: four passes are known not to be accepted (scene change histogram, the mip-chain pyramids: fihm's is for the PC)
+"$ROOT/tools/fsr/docker-build.sh" of fi fia fih fihm fie fiae fihme fihe hc || true
+test -s "$ROOT/out/fsr/of_prepare_luma.bin"           # absent when the build stopped earlier (e.g. the RADV check failed)
+test -s "$ROOT/out/fsr/fi_interpolate.bin"
+test -s "$ROOT/out/fsr/fi_interpolate_atlas.bin"
+for k in $HUD_BINS; do test -s "$ROOT/out/fsr/$k.bin"; done
+docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$ROOT:$ROOT" -w "$ROOT/lpz/source/lsfg" \
+  -e LSFG_FSRT="$ROOT/tools/fsr/sequence.py" -e FSR_SEQ="${FSR_SEQ:-of}" -e FSR_PAD_MIB="${FSR_PAD_MIB:-0}" -e FSR_CAP="${FSR_CAP:-}" -e FSR_WIN="${FSR_WIN:-}" -e FSR_GAME="${FSR_GAME:-}" -e FSR_HOOK="${FSR_HOOK:-}" -e FSR_MV="${FSR_MV:-}" -e FSR_HUD="${FSR_HUD:-}" -e FSR_EDGE="${FSR_EDGE:-}" -e FSR_PROF="${FSR_PROF:-}" -e FSR_CLEAR="${FSR_CLEAR:-}" -e FSR_AUTO="${FSR_AUTO:-}" -e LSFG_NAME=FT -e LSFG_OUT="$ROOT/out/fsr" -e LSFG_FSR_DIR="$ROOT/out/fsr" "$IMAGE" python3 -I -B mklsfg.py
+# the list lint (tools/fsr/listlint.py): the injector's lists and tables of this sequence, built by its own code, checked
+# packet by packet; a finding stops the build
+docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$ROOT:$ROOT" -w "$ROOT" "$IMAGE" \
+  python3 -I -B tools/fsr/listlint.py out/fsr --quiet --cflags "$HOOK_DEF $HUD_DEF $PROF_DEF"
+# what boot3 cuts from the game's pool: the sequence, the third display buffer (32 MiB), in steps of 32 MiB, LPZ's 128 at least
+python3 -I -c "
+import re, sys
+t = open(sys.argv[1]).read()
+total = int(re.search(r'FT_CODE,\n[^\n]*\n\s*((?:0x[0-9a-f]+, ){6})(0x[0-9a-f]+),', t).group(2), 16)
+cut = max(0x8000000, -(-(total + 0x2000000) // 0x2000000) * 0x2000000)
+open(sys.argv[2], 'w').write('/* written by tools/fsr/build-test.sh */\n#define FSR_POOL_CUT %#xULL\n' % cut)
+print('sequence %d MiB, pool cut %d MiB' % (total >> 20, cut >> 20))
+" "$ROOT/out/fsr/lsfg_pipe_ft.h" "$ROOT/out/fsr/fsr_pool.h"
+# the hook on the game's upscaler call (uphook.c): flat code for a fixed address, as a byte array for the injector
+docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$ROOT:$ROOT" -w "$ROOT/tools/fsr" \
+  -e HOOK_DEF="$HOOK_DEF" -e HOOK_LD="$HOOK_LD" "${LPZ_IMAGE:-ps5fg-sdk:latest}" sh -e -c '
+  clang-18 -target x86_64-unknown-none -ffreestanding -fno-pic -fno-pie -mno-red-zone -fno-stack-protector -fno-builtin \
+    -mgeneral-regs-only -fno-jump-tables -Os -Wall -Werror $HOOK_DEF -c uphook.c -o ../../out/fsr/uphook.o
+  ld.lld-18 -T uphook.ld $HOOK_LD -o ../../out/fsr/uphook.elf ../../out/fsr/uphook.o
+  llvm-objcopy-18 -O binary ../../out/fsr/uphook.elf ../../out/fsr/uphook.bin'
+python3 -I -c "
+import sys
+b = open(sys.argv[1], 'rb').read()
+assert 0 < len(b) <= int(sys.argv[3], 16), 'uphook.bin: %d bytes, more than its area' % len(b)
+open(sys.argv[2], 'w').write('/* written by tools/fsr/build-test.sh from tools/fsr/uphook.c */\nstatic const unsigned char UPHOOK[%d] = {%s};\n' % (len(b), ','.join(map(str, b))))
+print('upscaler hook %d bytes' % len(b))
+" "$ROOT/out/fsr/uphook.bin" "$ROOT/out/fsr/uphook_bin.h" "$HOOK_MAX"
+EXTRA_CFLAGS="-DLPZ_FSR ${HOOK_DEF:+$HOOK_DEF }${HUD_DEF:+$HUD_DEF }${PROF_DEF:+$PROF_DEF }-I$ROOT/out/fsr -I$ROOT/lpz/source/lsfg -I$ROOT/tools/fsr" "$ROOT/tools/docker-build.sh" > /dev/null
+mv "$ROOT/out/lpz_framegen.elf" "$ROOT/out/lpz_framegen_fsrtest.elf"
+"$ROOT/tools/docker-build.sh" > /dev/null             # the normal build again, so out/lpz_*.elf are what they always are
+grep -q fsrteste "$ROOT/out/lpz_framegen_fsrtest.elf"
+if grep -q fsrteste "$ROOT/out/lpz_framegen.elf"; then echo "out/lpz_framegen.elf is not the normal build" >&2; exit 1; fi
+ls -l "$ROOT/out/lpz_framegen_fsrtest.elf" "$ROOT/out/lpz_framegen.elf"

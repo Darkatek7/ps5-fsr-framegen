@@ -1,0 +1,166 @@
+Changes to AMD FidelityFX SDK v2.4.0's FSR shader sources (MIT, see the SDK's docs/license.md), on top of
+ffx-glslang.patch and ffx-atlas.patch. tools/fsr/build.py applies this to the SDK only when the group "fih" or "fihm"
+is asked for.
+
+The HUD left alone, for a game whose HUD is in the final frames but not in its motion vectors, and which has a HUD
+layer (an RGBA8 picture of the display's size, black and transparent away from the HUD) but no HUD-less colour in the
+display's format. Everything is behind FFX_FRAMEINTERPOLATION_HUD_LAYER, which gives fi_interpolate and
+fi_compute_inpainting_pyramid one more texture, r_hud_layer; without it the shaders preprocess to the same text.
+- IsHudPixel(p): the layer's texel at p, clamped to the display, has a channel above 0.02 (LPZ's Guard uses the same
+  test on the same texture). The current frame's layer stands for both frames: the HUD is assumed not to move.
+- fi_interpolate, output pixel on the HUD: the current frame's pixel, inpainting weight 0 (fi_inpainting then leaves it).
+- fi_interpolate, elsewhere: a bilinear tap of the previous or current frame on the HUD is left out of
+  SampleTextureBilinear like a tap outside the picture (fHudWeightSum keeps its weight). A frame whose every tap is
+  gone that way counts as rejected by the disocclusion mask for that frame (the game-vector path; both rejected:
+  inpainting); when both frames' flow-compensated samples are gone, the flow's (black) colour gets no weight.
+- fi_compute_inpainting_pyramid: a HUD pixel of the output gives no weight to the pyramid, so inpainting does not
+  spread the HUD into the holes next to it.
+
+--- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h
++++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h
+@@ -28,6 +28,9 @@
+     FfxFloat32x3 fRaw;
+     FfxFloat32x3 fLinear;
+     FfxFloat32   fBilinearWeightSum;
++#if defined(FFX_FRAMEINTERPOLATION_BIND_SRV_HUD_LAYER)
++    FfxFloat32   fHudWeightSum;      // the weight of the taps left out because they lie on the HUD
++#endif
+ };
+ 
+ InterpolationSourceColor NewInterpolationSourceColor()
+@@ -36,6 +39,9 @@
+     c.fRaw = FfxFloat32x3(0.0, 0.0, 0.0);
+     c.fLinear = FfxFloat32x3(0.0, 0.0, 0.0);
+     c.fBilinearWeightSum = 0.0;
++#if defined(FFX_FRAMEINTERPOLATION_BIND_SRV_HUD_LAYER)
++    c.fHudWeightSum = 0.0;
++#endif
+     return c;
+ }
+ 
+@@ -53,6 +59,14 @@
+         const FfxInt32x2 iOffset = bilinearInfo.iOffsets[iSampleIndex];
+         const FfxInt32x2 iSamplePos = bilinearInfo.iBasePos + iOffset;
+ 
++#if defined(FFX_FRAMEINTERPOLATION_BIND_SRV_HUD_LAYER)
++        // a tap on the HUD is not the scene there: left out like a tap outside the picture
++        if (IsInRect(iSamplePos, ColorRectBase(), ColorRectSize()) && IsHudPixel(iSamplePos))
++        {
++            result.fHudWeightSum += bilinearInfo.fWeights[iSampleIndex];
++        }
++        else
++#endif
+         if (IsInRect(iSamplePos, ColorRectBase(), ColorRectSize()))
+         {
+             FfxFloat32 fWeight = bilinearInfo.fWeights[iSampleIndex];
+@@ -112,6 +126,11 @@
+     {
+         fDisocclusionFactor.x *= FfxFloat32(!gameMv.bPosOutside); // fDisocclusionFactor.x of 1 means the pos of interpolated pixel is within bounds of previous frame.
+         fDisocclusionFactor.y *= FfxFloat32(!gameMv.bNegOutside); // fDisocclusionFactor.y of 1 means the pos of interpolated pixel is within bounds of current frame
++#if defined(FFX_FRAMEINTERPOLATION_BIND_SRV_HUD_LAYER)
++        // a frame whose every tap lies on the HUD has nothing of the scene here: as if the mask had rejected it
++        fDisocclusionFactor.x *= FfxFloat32(!(fPrevColorGame.fBilinearWeightSum == 0.0f && fPrevColorGame.fHudWeightSum > 0.0f));
++        fDisocclusionFactor.y *= FfxFloat32(!(fCurrColorGame.fBilinearWeightSum == 0.0f && fCurrColorGame.fHudWeightSum > 0.0f));
++#endif
+ 
+         // Inpaint in bi-directional disocclusion areas
+         updateInPaintingWeight(fInPaintingWeight, FfxFloat32(length(fDisocclusionFactor) <= FFX_FRAMEINTERPOLATION_EPSILON));
+@@ -163,6 +182,15 @@
+         const FfxFloat32 fFrameIndexFactor = FfxFloat32(FrameIndexSinceLastReset() < 10);
+         fGameMvBias = ffxLerp(fGameMvBias, 1.0f, fFrameIndexFactor);
+ 
++#if defined(FFX_FRAMEINTERPOLATION_BIND_SRV_HUD_LAYER)
++        // neither frame has the scene along the flow (the HUD covers both samples): the flow's colour is black, unused
++        if (fPrevColorOF.fBilinearWeightSum == 0.0f && fCurrColorOF.fBilinearWeightSum == 0.0f &&
++            fPrevColorOF.fHudWeightSum + fCurrColorOF.fHudWeightSum > 0.0f)
++        {
++            fGameMvBias = 1.0f;
++        }
++#endif
++
+         fInterpolatedColor = ffxLerp(ofColor, fInterpolatedColor, ffxSaturate(fGameMvBias));
+     }
+ }
+@@ -182,6 +210,13 @@
+         // if we just reset copy the current back buffer and don't interpolate
+         fColor = LoadCurrentBackbuffer(iPxPos);
+     }
++#if defined(FFX_FRAMEINTERPOLATION_BIND_SRV_HUD_LAYER)
++    else if (IsHudPixel(iPxPos))
++    {
++        // the HUD stays where it is: the current frame's pixel, and no inpainting (weight 0)
++        fColor = LoadCurrentBackbuffer(iPxPos);
++    }
++#endif
+     else
+     {
+         computeInterpolatedColor(iPxPos, fColor, fInPaintingWeight);
+--- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h
++++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h
+@@ -323,6 +323,25 @@
+     }
+ #endif
+ 
++#if defined(FFX_FRAMEINTERPOLATION_BIND_SRV_HUD_LAYER)
++#if !defined(FFX_FRAMEINTERPOLATION_BIND_CB_FRAMEINTERPOLATION)
++#error the HUD layer test clamps to DisplaySize()
++#endif
++    // The game's HUD layer: an RGBA8 picture of the display's size holding only the HUD, black and transparent
++    // elsewhere. Its texel at the display pixel (clamped to the display) is HUD when any channel is above the threshold.
++    // The layer of the current frame stands for both frames: the HUD is assumed not to move between them.
++    Texture2D<FfxFloat32x4> r_hud_layer FFX_DECLARE_SRV(FFX_FRAMEINTERPOLATION_BIND_SRV_HUD_LAYER);
++
++    FFX_STATIC const FfxFloat32 FFX_FRAMEINTERPOLATION_HUD_THRESHOLD = 0.02f;
++
++    FfxBoolean IsHudPixel(FFX_PARAMETER_IN FfxInt32x2 iPxPos)
++    {
++        const FfxInt32x2   iPos = clamp(iPxPos, FfxInt32x2(0, 0), FfxInt32x2(DisplaySize()) - FfxInt32x2(1, 1));
++        const FfxFloat32x4 fHud = r_hud_layer[iPos];
++        return ffxMax(fHud.a, ffxMax(fHud.r, ffxMax(fHud.g, fHud.b))) > FFX_FRAMEINTERPOLATION_HUD_THRESHOLD;
++    }
++#endif // #if defined(FFX_FRAMEINTERPOLATION_BIND_SRV_HUD_LAYER)
++
+ #ifdef FFX_FRAMEINTERPOLATION_BIND_SRV_DILATED_MOTION_VECTORS
+     Texture2D<FfxFloat32x2> r_dilated_motion_vectors FFX_DECLARE_SRV(FFX_FRAMEINTERPOLATION_BIND_SRV_DILATED_MOTION_VECTORS);
+ 
+--- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_compute_inpainting_pyramid.h
++++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_compute_inpainting_pyramid.h
+@@ -47,6 +47,14 @@
+         fColor.w = 0.0f; // don't take contributions from outside of the colorRect
+     }
+ 
++#if defined(FFX_FRAMEINTERPOLATION_BIND_SRV_HUD_LAYER)
++    // nor from the HUD, which the interpolation copies from the current frame: inpainting must not spread it
++    if (IsHudPixel(tex))
++    {
++        fColor.w = 0.0f;
++    }
++#endif
++
+     return fColor;
+ }
+ 
+--- a/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_compute_inpainting_pyramid_pass.hlsl
++++ b/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_compute_inpainting_pyramid_pass.hlsl
+@@ -22,6 +22,9 @@
+ 
+ #define FFX_FRAMEINTERPOLATION_BIND_SRV_OUTPUT                          0
+ #define FFX_FRAMEINTERPOLATION_BIND_SRV_INPAINTING_MASK                 1
++#if defined(FFX_FRAMEINTERPOLATION_HUD_LAYER)
++#define FFX_FRAMEINTERPOLATION_BIND_SRV_HUD_LAYER                       2
++#endif
+ 
+ #define FFX_FRAMEINTERPOLATION_BIND_UAV_COUNTERS                        0
+ #if defined(FFX_FRAMEINTERPOLATION_INPAINTING_PYRAMID_ATLAS)
+--- a/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_pass.hlsl
++++ b/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_pass.hlsl
+@@ -29,6 +29,9 @@
+ #define FFX_FRAMEINTERPOLATION_BIND_SRV_DISOCCLUSION_MASK                       6
+ #define FFX_FRAMEINTERPOLATION_BIND_SRV_INPAINTING_PYRAMID                      7
+ #define FFX_FRAMEINTERPOLATION_BIND_SRV_COUNTERS                                8
++#if defined(FFX_FRAMEINTERPOLATION_HUD_LAYER)
++#define FFX_FRAMEINTERPOLATION_BIND_SRV_HUD_LAYER                               9
++#endif
+ 
+ #define FFX_FRAMEINTERPOLATION_BIND_UAV_OUTPUT                                  0
+ #define FFX_FRAMEINTERPOLATION_BIND_UAV_INPAINTING_MASK                         1
