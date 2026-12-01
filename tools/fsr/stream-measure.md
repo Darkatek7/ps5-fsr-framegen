@@ -10,7 +10,7 @@ relative to later writes to the motion-vector texture.
    `frame_gen=1`, `res_pct=60` and `lista_ib=0` in `/data/lpz/config.txt`. Clear any leftover
    `/data/lpz/modo_em_teste` and `/data/lpz/fsr_stream`. With the game closed, stop the old LPZ residents and
    send `lpz_framegen_fsrtest_m2.elf`, then start the game.
-2. Load into gameplay, close the LPZ menu, and wait for `protecao: modo 10 ok` in `/data/lpz/mihawk.txt`.
+2. Load into gameplay, close the LPZ menu, and wait for `mode guard: mode 10 ok` in `/data/lpz/mihawk.txt`.
    The first line should be `fsr: hook variant FSR_HOOK=measure (m2)` and the hook should report
    `582 bytes` and `installed`.
 3. While standing still, create the empty file `/data/lpz/fsr_stream`. The trigger is consumed automatically.
@@ -77,7 +77,7 @@ Host test: `tools/fsr/test-mkhook.c` (header comment).
    `lista_ib=0`. Delete `/data/lpz/modo_em_teste` and any leftover `/data/lpz/fsr_marker*`. With the game closed,
    kill the old LPZ residents, send `lpz_framegen_fsrtest_k1.elf`, start the game. Restart the game first if an
    earlier build's hook was in it this session (the hook areas must be zero or this build's).
-2. Load into gameplay, close LPZ's menu, wait for `protecao: modo 10 ok` in `/data/lpz/mihawk.txt`. Expected
+2. Load into gameplay, close LPZ's menu, wait for `mode guard: mode 10 ok` in `/data/lpz/mihawk.txt`. Expected
    before that: first line `fsr: hook variant FSR_HOOK=marker (k1)`, and `fsr: upscaler hook: 978 bytes at
    0x936b800, entry rc=0, now 0x936b800: installed`. Take a screenshot: the picture as with `fg2`.
 3. Standing still: create the empty file `/data/lpz/fsr_marker1`. The injector looks once a second, arms one
@@ -226,7 +226,7 @@ frame the capture read (the capture record then shows an older tag, and the log 
 **GPU time.** The copy reads 11.9 MB through the texture unit (DCC decompressed) and writes 11.9 MB: at the PS5's
 448 GB/s about 0.05 ms, realistically 0.1 to 0.2 ms; with the waits (apply's dispatches, ours), 52 confirmed register
 saves and one L2 write-back, 0.2 to 0.5 ms are expected. The block clocks itself before the S1 saves and after the
-dispatch's wait ("GPU time between the clocks"); the game's frame time and LPZ's "GPU nossa lista" show the rest.
+dispatch's wait ("GPU time between the clocks"); the game's frame time and LPZ's "GPU our list" show the rest.
 
 ### The stages
 
@@ -277,7 +277,7 @@ values in all 25 registers (the reads see what was written) and S3 equal to S1 (
    kill the old LPZ residents, send `lpz_framegen_fsrtest_c3.elf`, start the game. **Restart the game first if another
    build's hook was in it this session**: the copy routine needs 0x936B750..0x936BC00 zero (otherwise `fsr: the code
    area at 0x936b750 is not free` and no hook).
-2. Gameplay, LPZ's menu closed, wait for `protecao: modo 10 ok`. Expected before: first line `fsr: hook variant
+2. Gameplay, LPZ's menu closed, wait for `mode guard: mode 10 ok`. Expected before: first line `fsr: hook variant
    FSR_HOOK=copy (c3)`, then `fsr: upscaler hook: 1178 bytes at 0x936b750, entry rc=0, now 0x936b750: installed`.
    Screenshot: the picture as with `fg2`.
 3. Standing still: `fsr_copy_s1`. Wait for `fsr: copy: done (s1 passed)` (about 4 s). Then `fsr_copy_s10`.
@@ -346,7 +346,7 @@ Build: `FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy tools/fsr/build-test.sh`. The routi
   linear, format 16_16_FLOAT (29), no size of its own (`FSR_CP_ALIAS`, the manifest's `early_vectors.0.rg16f`), with
   `lp_image_desc`'s channel selects X, Y, 0, 1 for 16_16 formats. FSR's `game_vectors` is that alias in place of the scan's
   texture (-20). Every FSR pass that read -20 (`fi_reconstruct_and_dilate`) reads the alias.
-- **Zero at upload.** `lsfg_upload` (main.c, `FSR_CP_FEED` only) writes zeros into image 0 (`envio fsr copy image (zeros)`),
+- **Zero at upload.** `lsfg_upload` (main.c, `FSR_CP_FEED` only) writes zeros into image 0 (`upload fsr copy image (zeros)`),
   so FSR interpolates without game motion until the first copy.
 - **Capture.** `game_vectors` is rawmvf reading the alias in the capture section: the copy as FSR's passes read it, which
   `check-fg.py` feeds to its stages. `flip_vectors` (new) is rawmvf reading the scan's texture (-20) at the flip, for
@@ -375,8 +375,8 @@ Build: `FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy tools/fsr/build-test.sh`. The routi
    Delete `/data/lpz/modo_em_teste`, any leftover `/data/lpz/fsr_copy*`, and `/data/lpz/fsr/`. With the game closed, kill
    the old LPZ residents, send `lpz_framegen_fsrtest_c4.elf`, start the game. Restart the game first if another build's
    hook was in it this session.
-2. Gameplay, LPZ's menu closed, wait for `protecao: modo 10 ok`. Expected before: first line `fsr: hook variant
-   FSR_HOOK=copy (c4, FSR reads the copy)`, `envio fsr copy image (zeros) 11993088 bytes -> ... rc=0`, and `fsr: upscaler
+2. Gameplay, LPZ's menu closed, wait for `mode guard: mode 10 ok`. Expected before: first line `fsr: hook variant
+   FSR_HOOK=copy (c4, FSR reads the copy)`, `upload fsr copy image (zeros) 11993088 bytes -> ... rc=0`, and `fsr: upscaler
    hook: 1178 bytes at 0x936b750, entry rc=0, now 0x936b750: installed`. Screenshot: without a copy FSR has no game motion
    (more double contours in motion than with `fg2`; still no blocks or holes).
 3. `/data/lpz/fsr_copy_auto`, turning (right stick held) for most of it. Wait for `fsr: copy: done (auto passed; still
@@ -396,7 +396,7 @@ Build: `FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy tools/fsr/build-test.sh`. The routi
 ### Then HDR
 
 6. Close the game, kill the residents, switch the console's HDR on (`hdr=0` must not be in the config), send the same
-   payload, start the game, wait for `protecao: modo 10 ok` (same first lines as in 2). No screenshots in HDR.
+   payload, start the game, wait for `mode guard: mode 10 ok` (same first lines as in 2). No screenshots in HDR.
 7. `fsr_copy_auto` as in 3; the same lines are expected (the copy does not depend on the display's format).
 8. Turning: `/data/lpz/capturar`, then
    - `tools/fsr/check-copy.py --hdr <folder> c4-manifest.json`: `RESULT: PASS (HDR): early copy is a vector field, flip
@@ -482,8 +482,8 @@ copy, through its alias) and the depth, whole. No `flip_vectors` and no stage of
 
 As step 4, with `lpz_framegen_fsrtest_c5.elf`:
 1. Delete `modo_em_teste`, `fsr_copy*` and `/data/lpz/fsr/`; send c5 with the game closed; start the game; first line
-   `fsr: hook variant FSR_HOOK=copy (c5, FSR reads the copy, HUD layer)`. The injector's scan line `cena sem HUD?
-   candidata 0: ... formato 56` names the layer; without it FSR runs as c4.
+   `fsr: hook variant FSR_HOOK=copy (c5, FSR reads the copy, HUD layer)`. The injector's scan line `scene without
+   HUD? candidate 0: ... format 56` names the layer; without it FSR runs as c4.
 2. `/data/lpz/fsr_copy_auto`, turning, until `fsr: copy: done`.
 3. Turning with the money display on screen: `/data/lpz/capturar`, download `/data/lpz/fsr/`, then in the `ps5fg-shaders`
    image `tools/fsr/check-hud.py [--hdr] <folder> c5-manifest.json --png <dir>`. Expected: `layer: ... -> a HUD`, `inside:
@@ -626,7 +626,7 @@ loading screens.
 1. Delete `/data/lpz/modo_em_teste`, `/data/lpz/fsr_copy*`, `/data/lpz/fsr_prof*` and `/data/lpz/fsr/`. Send
    `lpz_framegen_fsrtest_c6prof.elf` with the game closed, start the game. First line: `fsr: hook variant
    FSR_HOOK=copy (c6, FSR reads the copy, armed automatically, the copy image cleared after use, HUD layer,
-   FSR_EDGE=1, FSR_PROF=1)`. Note the list's words from the log (`LSFG listas: ... palavras`): c5 had 2309; c6 adds the
+   FSR_EDGE=1, FSR_PROF=1)`. Note the list's words from the log (`LSFG lists: ... words`): c5 had 2309; c6 adds the
    clear and the fresh records, c6prof one RELEASE_MEM a pass (a list's slot holds 8192).
 2. Play, create no trigger file. Expected: `waiting ...`, after the mode guard and 3 s of gameplay
    `fsr_copy_em_teste created`, the stages one by one, `ARMED`, 20 s later `removed`. Open the game's menu once
@@ -651,7 +651,7 @@ loading screens.
 
 Both builds turned frame generation on at t=5 in the game's start-up screens, as c5 does (run 37), with the hook
 installed and nothing armed: no block was ever appended (the ladder waits for LPZ's mode guard, and the upscaler was
-not being called). Two lists were appended (`gerados=2`), then:
+not being called). Two lists were appended (`generated=2`), then:
 
 - **c6prof** (list 2739 words), run 39: one second later a GPU page fault, `client:TCP(8) access:Read`, "Unmapped page
   access", `addr(VA): 0x20000`, exception `0xa0d0c005` (GPU_FAULT_PAGE_FAULT_ASYNC); TA, SPI, CP, CPF, CPG busy,
@@ -659,7 +659,7 @@ not being called). Two lists were appended (`gerados=2`), then:
 - **c6** (list 2363 words), run 40: no fault but a GPU hang: flips stop (`1 calls and 0 flips in 700 ms` at t=20),
   the system kills its UI (`HP3D has timed out`), SPI, CP, CPF, CPG busy and the rest idle, `gs1.gui_active not idle`,
   a GPU reset, the game dead 30 s later. LPZ's mode guard had passed at t=15 (the guard counts seconds, not flips).
-- Both logs end with `fsr: copy: auto: the kill switch is set` right before `jogo fechou`. Nothing in the injector had
+- Both logs end with `fsr: copy: auto: the kill switch is set` right before `game closed`. Nothing in the injector had
   set it (no `kill switch set` line): it is what a read of the dying game's memory returned. `fsr_copy_tick` now
   believes the kill switch only from a block the routine still owns (`fsr_up_read`'s magic) while LPZ's state is
   readable, and says nothing otherwise.
@@ -735,10 +735,10 @@ All four: `FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy FSR_HUD=layer` plus the options.
 One build per game start, in this order, each started like c5 (delete `/data/lpz/modo_em_teste` and
 `/data/lpz/fsr_copy*` first; HDR as in runs 39 and 40):
 
-1. **c7b**. Expected as c5 at t=5: `LSFG listas: 2277 ...`, `t=5 vetores do jogo prontos: frame gen ligada`, then
-   `GPU nossa lista: media ...` lines every 10 s, `protecao: modo 10 ok`, `fsr: copy: fresh copies not counted`, and
-   once in gameplay the ladder and `ARMED`. A failure in the first 20 s (`jogo fechou apos` a few seconds, no `GPU
-   nossa lista`, or `fsr: upscaler hook: 1 calls and 0 flips`) would put the cause outside c6's GPU work: in the
+1. **c7b**. Expected as c5 at t=5: `LSFG lists: 2277 ...`, `t=5 game vectors ready: frame gen on`, then
+   `GPU our list: mean ...` lines every 10 s, `mode guard: mode 10 ok`, `fsr: copy: fresh copies not counted`, and
+   once in gameplay the ladder and `ARMED`. A failure in the first 20 s (`game closed after` a few seconds, no `GPU
+   our list`, or `fsr: upscaler hook: 1 calls and 0 flips`) would put the cause outside c6's GPU work: in the
    automatic arming's reads, or in something c5 had as well.
 2. **c7a** (the edge kernel). The same expected; a fault here and not in c7b names the edge kernel.
 3. **c7** (with the clear). A fault here and not in c7a names the clear and the records.
@@ -864,7 +864,7 @@ the base: 100% of the cells agree, 67% if it assumed the stock rects.
 
 What a run has to show, HDR, as c7c (step 6b's procedure, `c8-manifest.json`):
 1. First line `fsr: hook variant FSR_HOOK=copy (c7: ..., HUD layer, FSR_EDGE=0, FSR_INSET=2)` (the inset is named
-   only in that line, which only `FSR_HOOK=copy FSR_MV=copy` builds print), `LSFG listas: 2363`,
+   only in that line, which only `FSR_HOOK=copy FSR_MV=copy` builds print), `LSFG lists: 2363`,
    the copy armed by itself, the game unharmed for minutes. Nothing new runs on the GPU, so a fault here would be news.
 2. Captures at a fast turn with the picture coming in from the right: `check-hud.py --hdr` with "HUD left alone", and on
    the `edge line` (tagged `FSR_INSET=2` from the manifest) the generated frame's share near the current frame's (c5/c7c stock: 40% and 83% against 9% and 13%).
