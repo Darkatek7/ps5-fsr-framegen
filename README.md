@@ -37,7 +37,7 @@ handling; LPZ runs its own interpolators, and this project puts the FidelityFX p
 | **No line at the edge** | The game's frames have dark outermost rows and columns, which FSR would pull into the picture at camera turns. A small pass repairs them first. |
 | **About 6 ms of GPU time** | 5.4 to 6.1 ms per game frame at 4K, 7 in dense foliage. |
 | **A menu** | LPZ's in-game menu with an "FSR 3" preset beside LPZ's own modes. Switching between them works while the game runs. |
-| **Checked, stage by stage** | The stages of the chain were captured on the console and compared with the same shaders run on a PC, or with a model of the pass: all of them in SDR, and in HDR all but the interpolation's optical-flow vector field. |
+| **Checked, stage by stage** | The stages of the chain were captured on the console and compared with the same shaders run on a PC, or with a model of the pass: all of them in SDR; in HDR the optical flow, the vector copy, the game vector field, the disocclusion mask, the HUD rule and the border repair. |
 
 ## Requirements
 
