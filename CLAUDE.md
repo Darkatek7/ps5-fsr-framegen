@@ -112,7 +112,9 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   `ffx-hudprev.patch` leaves the previous frame's taps on its own HUD out too, so a HUD element that moved or faded is
   not reprojected as scene; a capture holds both coverages of the frame from `hud_pair.comp`, because the injector
   dumps non-capture images about 400 ms after the capture frame; `check-hudprev.py --selftest` on the PC; ran on the
-  console, "The HUD of the previous frame" under "Still open"), `FSR_AUTO=0` (arming by trigger file only; the default arms by itself),
+  console, "The HUD of the previous frame" under "Still open"; and `FSR_HUDFALL=1` on top of that:
+  `ffx-hudfall.patch` writes the current frame's pixel where one frame's sample is on the HUD and the other's off
+  screen; ran on the console, a trade, see "The strip beside the HUD" there), `FSR_AUTO=0` (arming by trigger file only; the default arms by itself),
   `FSR_CLEAR=0` (no clear of the copy image and no fresh count), `FSR_PROF=1` (a GPU clock after every pass;
   `/data/lpz/fsr_prof` writes `fsr_prof.txt`, `check-prof.py` labels it) and `FSR_EDGE=1` (`ffx-edge.patch`:
   **crashed the game on the console** in the builds before 2026-12-01's fix of the kernel cut, see "Still open"; not
@@ -138,6 +140,9 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   repo, and delete them on the console.
 - Probes: `tools/recon/build.sh file.c out.elf`, inside the SDK container. Their output goes to
   `tools/recon/out/`, which is ignored.
+- `tools/media/compare.py <recording> <out.mp4>` makes the README's comparison from one 60 Hz recording with frame
+  generation on: left the game's own frames held twice, right every frame; it finds which frames are the game's from
+  the HUD. Tried on a synthetic clip only. Recordings are game footage: under `out/` only.
 - Tests are the host programs `tools/fsr/test-*.c` (the hook routines, with a PM4 interpreter), the check scripts'
   `--selftest` and the list lint. There is no linter.
 
@@ -639,9 +644,27 @@ Still open before anything useful runs:
     whole-screen captures, the kept coverage consistent with the layer in all, the output never the previous frame's
     icon there (0.0% of 1000 to 2856 display pixels a capture), the covered regions still the current frame in
     100%, no fragment in the crops; the list 5.8 to 6.2 ms. Not caught: an element in the middle of a fade.
-  - **Still there in those captures, with and without the option:** the strip of scene between the screen's left
-    edge and the minimap (64 display pixels) is flat in a turn's generated frame (one frame's sample off screen, the
-    other's on the HUD: inpainted from nearly nothing; a guess until traced).
+  - **The strip beside the HUD** (`FSR_HUDFALL=1`, h9s, HDR, one run of 660 s). With f1 and with `FSR_HUDPREV` the
+    strip of scene between a screen edge and a HUD element (64 display pixels left of the minimap) is flat in a turn's
+    generated frame: one frame's sample is off screen, the other's on the HUD, and FSR inpaints from nearly nothing.
+    The option writes the current frame's pixel there. On the console the strip is textured (output = current in 91
+    to 99% of it, seven captures), the list 5.6 to 6.1 ms. **A trade, not a cure:** the strip is a patch of the
+    current frame inside an interpolated picture, with a hard step at its end and small islands of the current frame
+    beside the top right icons at a fast turn, and against a true mid frame on the PC it scores worse than the flat
+    fill in 12 of 14 synthetic runs. Gaps between two HUD elements (both samples on the HUD) stay flat. Which of the
+    two is less visible in motion nobody has seen; h8 is the candidate without it.
+  - **The menu in the first minute, an FSR 3 preset, a mode change** (m3, then the loop's log buffered; runs 59b
+    and 60). The owner could not switch the fps box off: while the copy's ladder ran, LPZ's menu lost most button
+    presses. The watches were not the cause: **an unbuffered log line is a write of tens of milliseconds**, and 90 of
+    them a stage held the loop about 6 s. The injector's log goes through a buffered handle now (flushed once a
+    loop), the menu ticks inside the watches (settings and toasts deferred until the watch ends), and 16 of 17
+    open/close cycles came through during the ladder. The menu has an "FSR 3" preset and mode entry; leaving FSR
+    disarms the copy first (v0.1.0 kept appending blocks into memory the mode switch had freed), and coming back
+    arms it again. All behind `LPZ_FSR`. The loop's `t` counts iterations, not seconds.
+  - **The contour line beside a near object** (`FSR_SIL=1`, PC only). In its narrowed form (the field entry's depth
+    for the previous frame's test only) it removes the repeated outline beside the character in the PC chain on
+    console captures; the first form was worse at fences that move faster than the background and must not be
+    used. Not run on the console (h10m: kernel and cost).
 - **GPU time in heavier scenes.** In the marker run's scene (night, a house with a deck, cutscene cameras) the
   game no longer held 33.3 ms with the `fg` list's 7 ms: 34 to 37 ms on average and 43 to 90% of its frames late,
   from before the first marker was armed. The c4 run at the same house by day: 33.3 ms and 0 to 3% late before

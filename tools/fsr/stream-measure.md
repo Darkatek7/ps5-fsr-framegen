@@ -1876,13 +1876,38 @@ most 42 (35 worse), and no change there exceeds 4 codes.
 A few comparisons a pixel, and one more load where the fallback fires; the code grows by 64 bytes. Well under 0.02 ms on
 a `fi_interpolate` of 1.5 to 2.1 ms. Not measured.
 
+### On the console (run 60, h9s, HDR, 2026-12-01; `out/keep/check-screen-run60-*.txt`)
+
+h9s is the release configuration plus `FSR_HUDPREV=1 FSR_HUDFALL=1 FSR_CAP=screen`, with the injector's loop log
+buffered. One run of 660 s: no crash, every ladder stage passed, the list 5.64 to 6.08 ms in play, the game 33.2 to
+35.0 ms a frame. Eleven whole-screen captures, seven of them with pockets (fast turns right and left, one diagonal):
+
+- **The kernel does what the patch says.** The strip left of the minimap (25752 to 28164 display pixels) is "textured"
+  with output = current in 98.4 and 98.8% (right turns) and 91.1 and 91.7% (left turns); the strip below the minimap
+  92.8%. The small areas beside the top elements are lower, 46.6 to 96.7%: there the prediction (the game's vector at
+  the pixel) and FSR's scattered field disagree more. The covered regions are the current frame in 100% as before and
+  `FSR_HUDPREV`'s coverage is consistent in every capture.
+- **"Both on the HUD" stays flat**, as designed: one area of 536 to 1100 display pixels between two elements in three
+  captures.
+- **By eye it is a trade, not a cure.** Crops of the generated frame: the strip beside the minimap holds the scene's
+  texture where h4s and f1 had a flat fill. But it is a patch of the current frame inside an interpolated picture: in
+  a left turn its upper end is a hard horizontal step at the minimap's top row, running to the screen's edge, and at
+  the top right a fast turn leaves islands of the current frame beside the icons (a piece of a roof edge at the
+  current frame's place, a dark blob). The PC's score had said as much (worse than the flat fill against a true mid
+  frame in 12 of 14 synthetic runs). Whether a strip that stands still every other frame is less visible than one
+  that goes flat every other frame is a question for the moving picture, and no capture answers it.
+- The slow-turn and strafe captures (four, retakes included) have no pockets and say nothing: they landed in the
+  camera's ramp-up (0.8 to 4.6 px a frame).
+- The menu: 16 of 17 open/close cycles came through with the loop's log buffered ("writing the lines 0" in every
+  stage's line; a stage holds the loop 2.1 to 2.6 s). The "second clock to that list" means were 121 and 100 ms in
+  c10 and the continuous watch (about 4 ms in the other stages); both passed, cause unknown.
+
+So a candidate without the option is kept beside the ones with it (h8: `FSR_HUDPREV=1` alone).
+
 ### Not checked
 
-- On the console: nothing. What h6s has to show is in `out/fsrtest_h6s_READY.txt`: a first line ending
-  `FSR_HUDPREV=1, FSR_HUDFALL=1)`, the strip left of the minimap "textured" with out=cur near 100%, and by eye no
-  flicker of the strip.
 - Whether the strip's stutter is less visible than the flat flicker. That was the reason for the choice, and it is a
-  guess until seen.
+  guess until seen in a recording.
 - The prediction in `check-screen.py` uses the game's vector at the pixel, not FSR's scattered field (see run51-diag's
   band below the minimap). It cannot see the "partner rejected by the mask" case: the capture has no depth.
 - The pockets between two HUD elements (both samples on the HUD) stay flat at fast motion: 600 to 1100 display pixels
