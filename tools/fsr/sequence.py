@@ -22,6 +22,10 @@
 #                 on the game's HUD layer (-22), and its capture is a window at the display's top right (step 5).
 #                 FSR_EDGE=1 runs fi_interpolate as its edge variant (tools/fsr/ffx-edge.patch): the frames' outermost two
 #                 rows and columns, darker in this game's frames, are left out of its samples (stream-measure.md, step 6).
+#                 FSR_INSET=2 insets FSR's letterbox rects (colorRect, interpolationRect) by two texels on every side, with
+#                 every kernel as it is: the same darker rows and columns lie outside the picture for FSR, so the line the
+#                 previous frame's border draws inside the edge goes, without the edge kernel (stream-measure.md, "The edge
+#                 line by constants"). Constants only.
 #                 With FSR_MV=copy the list clears the copy image after its last reader, so a flip without a fresh copy
 #                 gives FSR zero vectors, never an old field (step 6); FSR_CLEAR=0 leaves that clear and the records
 #                 the injector counts fresh copies by out (c5's list); FSR_AUTO=0 makes the injector arm the copy by
@@ -52,6 +56,9 @@ assert HUD in ('', 'layer'), 'FSR_HUD: layer or nothing'
 assert not HUD or SEQ == 'fg', 'FSR_HUD=layer needs FSR_SEQ=fg'
 EDGE = os.environ.get('FSR_EDGE', '') not in ('', '0')    # FSR_EDGE=1: fi_interpolate leaves the frames' edge out (ffx-edge.patch)
 assert not EDGE or SEQ == 'fg', 'FSR_EDGE=1 needs FSR_SEQ=fg'
+INSET = int(os.environ.get('FSR_INSET') or 0)             # FSR_INSET=2: FSR's colour and interpolation rects inset by 2 texels
+assert INSET in (0, 2), 'FSR_INSET: 2, 0 or nothing'
+assert not INSET or SEQ == 'fg', 'FSR_INSET=2 needs FSR_SEQ=fg'
 PROF = os.environ.get('FSR_PROF', '') not in ('', '0')    # FSR_PROF=1: a GPU clock after every pass (the injector, -DFSR_PROF)
 passes.clear(); del images[3:]; CAP = []
 # formats LPZ has no use for; the numbers are the hardware's (GFX10_FORMAT_* in Mesa's gfx10-rsrc.json)
@@ -289,6 +296,9 @@ else:
         assert os.path.realpath(fichain.ref.FSR_DIR) == os.path.realpath(FSR_DIR), (fichain.ref.FSR_DIR, FSR_DIR)
         GSET = {k: tuple(v) if isinstance(v, list) else v for k, v in json.loads(os.environ.get('FSR_GAME') or '{}').items()}
         G = dict(fichain.GAME, **GSET)
+        if INSET:
+            assert 'rect_inset' not in GSET, 'FSR_INSET and FSR_GAME\'s rect_inset: one of the two'
+            G['rect_inset'] = INSET                        # cbFI only: no pass, image or other block changes
         assert tuple(G['display']) == (W, H), G['display']
         RW, RH = G['render']
         FMT_RG16F = 29; BPP[FMT_RG16F] = 4                 # 16_16_FLOAT: the dilated motion vectors
@@ -416,6 +426,7 @@ else:
                 if CLEAR: f.write('/* the list clears the copy image after its last reader and records the tags around the clear */\n'
                                   '#define FSR_CP_CLEAR 1\n')
                 if SELFARM: f.write('/* the injector arms the copy by itself (fsr_copy_tick in upinject.h) */\n#define FSR_CP_SELFARM 1\n')
+                if INSET: f.write('/* FSR_INSET=%d: FSR\'s colour and interpolation rects inset by %d texels */\n#define FSR_SEQ_INSET %d\n' % (INSET, INSET, INSET))
                 if EDGE: f.write('/* FSR_EDGE=1: fi_interpolate leaves the frames\' outermost %d rows and columns out */\n#define FSR_SEQ_EDGE %d\n' % (2, 2))
             COPYINFO = dict(images=CP_IMG, control=CP_CTL, passes=CP_PASS, size=[RW, RH])
             if FEED: COPYINFO.update(feed=True, alias=CP_ALIAS, fed='game_vectors', flip='flip_vectors')
@@ -522,6 +533,7 @@ else:
         if CLEAR: INFO['copy']['clear_pass'] = len(passes) - 1
         if COPYINFO: INFO['copy'].update(clear=CLEAR, auto=SELFARM)
         INFO['edge'] = 2 if EDGE else 0
+        INFO['inset'] = G['rect_inset']                   # FSR_INSET (also in game and constants)
         if HUD: INFO['hud'] = dict(layer=-22, threshold=0.02, kernels=sorted({fgcap.console_kernel(e['name']) for e in rec.passes if '_hud' in e['name']}),
                                    window=[HX, HY, HW, HH] if HUDCAP else None)
     assert images[-1]['sw'] == 0                          # last in memory: an image only bounded copies write

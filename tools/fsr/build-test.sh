@@ -22,6 +22,9 @@
 #                                           (step 5, ffx-hud.patch; check-hud.py)
 #   FSR_SEQ=fg ... FSR_EDGE=1 ...           and fi_interpolate leaves the frames' darker outermost two rows and columns
 #                                           out of its samples (step 6, ffx-edge.patch; check-edge.py)
+#   FSR_SEQ=fg ... FSR_INSET=2 ...          and FSR's colour and interpolation rects inset by two texels: the same rows and
+#                                           columns outside the picture by constants alone, every kernel unchanged
+#                                           (stream-measure.md, "The edge line by constants")
 #   ... FSR_PROF=1 ...                      a GPU clock after every pass and /data/lpz/fsr_prof (step 6; check-prof.py)
 #   With FSR_MV=copy the injector arms the copy by itself (step 6: c6) and the list clears the copy image after use;
 #   FSR_AUTO=0 FSR_CLEAR=0 ...              leave either out: trigger files as in c5, no clear and no fresh records
@@ -62,6 +65,11 @@ case "${FSR_EDGE:-}" in
   ''|0) ;;
   *) echo "FSR_EDGE: 1 or nothing" >&2; exit 1 ;;
 esac
+case "${FSR_INSET:-}" in
+  2) test "${FSR_SEQ:-}" = fg || { echo "FSR_INSET=2 needs FSR_SEQ=fg" >&2; exit 1; } ;;
+  ''|0) ;;
+  *) echo "FSR_INSET: 2 or nothing" >&2; exit 1 ;;
+esac
 for v in FSR_AUTO FSR_CLEAR; do
   eval "x=\${$v:-}"
   case "$x" in
@@ -88,7 +96,7 @@ test -s "$ROOT/out/fsr/fi_interpolate.bin"
 test -s "$ROOT/out/fsr/fi_interpolate_atlas.bin"
 for k in $HUD_BINS; do test -s "$ROOT/out/fsr/$k.bin"; done
 docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$ROOT:$ROOT" -w "$ROOT/lpz/source/lsfg" \
-  -e LSFG_FSRT="$ROOT/tools/fsr/sequence.py" -e FSR_SEQ="${FSR_SEQ:-of}" -e FSR_PAD_MIB="${FSR_PAD_MIB:-0}" -e FSR_CAP="${FSR_CAP:-}" -e FSR_WIN="${FSR_WIN:-}" -e FSR_GAME="${FSR_GAME:-}" -e FSR_HOOK="${FSR_HOOK:-}" -e FSR_MV="${FSR_MV:-}" -e FSR_HUD="${FSR_HUD:-}" -e FSR_EDGE="${FSR_EDGE:-}" -e FSR_PROF="${FSR_PROF:-}" -e FSR_CLEAR="${FSR_CLEAR:-}" -e FSR_AUTO="${FSR_AUTO:-}" -e LSFG_NAME=FT -e LSFG_OUT="$ROOT/out/fsr" -e LSFG_FSR_DIR="$ROOT/out/fsr" "$IMAGE" python3 -I -B mklsfg.py
+  -e LSFG_FSRT="$ROOT/tools/fsr/sequence.py" -e FSR_SEQ="${FSR_SEQ:-of}" -e FSR_PAD_MIB="${FSR_PAD_MIB:-0}" -e FSR_CAP="${FSR_CAP:-}" -e FSR_WIN="${FSR_WIN:-}" -e FSR_GAME="${FSR_GAME:-}" -e FSR_HOOK="${FSR_HOOK:-}" -e FSR_MV="${FSR_MV:-}" -e FSR_HUD="${FSR_HUD:-}" -e FSR_EDGE="${FSR_EDGE:-}" -e FSR_INSET="${FSR_INSET:-}" -e FSR_PROF="${FSR_PROF:-}" -e FSR_CLEAR="${FSR_CLEAR:-}" -e FSR_AUTO="${FSR_AUTO:-}" -e LSFG_NAME=FT -e LSFG_OUT="$ROOT/out/fsr" -e LSFG_FSR_DIR="$ROOT/out/fsr" "$IMAGE" python3 -I -B mklsfg.py
 # the list lint (tools/fsr/listlint.py): the injector's lists and tables of this sequence, built by its own code, checked
 # packet by packet; a finding stops the build
 docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$ROOT:$ROOT" -w "$ROOT" "$IMAGE" \

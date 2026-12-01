@@ -765,3 +765,97 @@ captures at 230 to 380 pixels of motion a frame: "HUD left alone".
 Run 42, the same build with `FSR_PROF=1` (2739 words): five profiles of 205 to 228 lists, the passes' sum equal to
 the list's total. The list is 8.1 ms turning fast outdoors, 7.7 standing, 7.0 in the pause menu; the optical flow's
 search on level 0 is 2.0 to 2.1 ms of it and `fi_interpolate` 1.5 to 2.1 (`check-prof.py`).
+
+## The edge line by constants (`FSR_INSET=2`, c8)
+
+c7c with FSR's letterbox rects inset by two texels on every side: `colorRectBase` and `interpolationRectBase` (2, 2),
+`colorRectSize` and `interpolationRectSize` (3836, 2156), set together as the SDK sets them (`ffx_frameinterpolation.cpp`
+:1037-1044 takes both from the one `interpolationRect`). Every kernel, the pass list and every other constant are c7c's.
+Build: `FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy FSR_HUD=layer FSR_INSET=2 tools/fsr/build-test.sh`
+(`fichain.GAME['rect_inset']`, so the manifest's `game` and `constants` carry it and the check tools follow).
+
+### What the inset does in FSR's passes (SDK v2.4.0 with this repository's patches)
+
+- `fi_interpolate` (stock, `_atlas`, `_hud`): a bilinear tap outside `ColorRect` is dropped and the others
+  renormalized. A sample whose four taps all lie in the band has weight 0: it is not taken as black. The game-vector
+  colour is then the other frame's (`fBilinearWeightSum == 0` branches), and both zero means inpainting. But the
+  similarity `NormalizedDot3(black, other)` is about 0, so `fGameMvBias` hands the pixel to the optical-flow colour
+  wherever the flow's samples have weight. `IsUvInside`, and with it `bPosOutside` and `bNegOutside`, tests the
+  display's 0..1, not the colour rect: unlike ffx-edge.patch, the inset never marks a frame as outside. A pixel outside
+  `InterpolationRect` (the band itself) is the current frame's pixel, without inpainting.
+- The game's render-size images are mapped onto the colour rect as a letterbox: `fi_game_motion_vector_field` puts
+  render texel uv at `base + uv * size` on the display and scales vectors by `size / display`, and `fi_interpolate`
+  looks the field and the disocclusion mask up at `(p - base + 0.5) / size`. So vectors, depth and the mask sit up to
+  2 display pixels (1.2 render pixels) off their place near the edges, 0 at the centre, and vectors are 0.1% short.
+  No constant undoes this: the render images have no base of their own, and the shift is not whole render texels.
+- `fi_optical_flow_vector_field`: velocity, and with it the high priority, measured with `ColorRectSize` (0.1% less).
+- `fi_compute_inpainting_pyramid` (stock, `_atlas`, `_hud`): band texels give no colour to the pyramid.
+- Unchanged: the optical flow (its own block has no rect), the reconstruct and dilate passes, the disocclusion mask,
+  setup, `fi_inpainting`, the HUD rule of ffx-hud.patch (display coordinates), and the atlas layout of ffx-atlas.patch
+  (display size). On a capture with the inset constants, `fi_interpolate_atlas_hud` equals `fi_interpolate_hud`, and
+  `fi_compute_inpainting_pyramid_atlas_hud` equals the mip-chain pass, bit for bit, as with c7c's constants. The HUD
+  variants with an empty layer equal the stock kernels bit for bit with the inset too.
+
+### On the PC (2026-12-01, lavapipe, the six HDR `in` captures of run 38, frames as captured in 8 bits)
+
+`fichain.py` with the HUD kernels and an empty layer (bit for bit the stock picture), the optical flow shared by every
+run of a capture. The reference is the same chain on the frames with their two outermost rows and columns repaired
+(copied from the third). "Line" is the mean difference from that reference over the pixels of the line's band (a
+quarter to three quarters of the median horizontal motion inside the edge the picture comes in from) where the stock
+picture differs from it by 4 codes or more. "Share" is check-hud's `edge line` measure on its window (the right edge).
+"Far" counts the pixels more than 40 from an edge that differ from the stock picture by more than one code
+(3840x2160 = 8.3 M).
+
+| capture | motion | line: stock / edge patch / inset | share: stock / patch / inset (current) | far > 1: patch / inset | far > 4: inset |
+|---|---|---|---|---|---|
+| in1 | 239 → | 7.9 / 6.9 / 7.4 | 26 / 20 / 20% (26%) | 6980 / 618679 | 254751 |
+| in2 | 241 → | 12.3 / 3.4 / 3.4 | 72 / 6 / 6% (13%) | 28980 / 299676 | 133991 |
+| in3 | 237 ← | 10.3 / 5.3 / 5.4 | right edge: not the side | 10685 / 378348 | 179556 |
+| in4 | 10 | none | not judged | 0 / 173225 | 79404 |
+| in5 | 0 | none | not judged | 0 / 179153 | 99039 |
+| in6 | 214 → | 7.5 / 6.5 / 6.0 | 33 / 25 / 21% (22%) | 9209 / 568707 | 246965 |
+
+- **The line goes as with ffx-edge.patch.** Where the stock picture has a line (in2: 72% of the rows of one column,
+  against 13% in the current frame), the inset leaves the same as the patch. Run on the repaired frames, the inset gives
+  the same picture as on the real ones to 0.01 to 0.1 codes in the line's pixels: the band no longer reaches the
+  picture at all. In the band, stock is one-sided (in2: 2449 pixels darker than the reference by more than 4 codes, 1
+  lighter); the inset is two-sided (3839 darker, 2720 lighter): it is the change below, not a line.
+- **The band holds the current frame's own pixels** (100% equal in every capture): the game's darker border, as it is
+  in the current frame. Stock interpolates the band (0.3 to 21% equal).
+- **The inset fails the patch's second measure.** 170 to 620 thousand pixels more than 40 from an edge change by more
+  than one code (the patch: none more than 200 from an edge), 80 to 250 thousand by more than 4. The scenes with no
+  motion change too. The share of pixels changed by more than 4 codes grows from 0.2 to 1.3% where the letterbox
+  shifts the render grid by under a quarter pixel to 2 to 5% where it shifts it by 1.5 to 2 pixels: mostly the
+  registration shift, plus the chaos of the vector field's integer priorities and of inpainting.
+- **Not visibly worse in what was looked at:** 1:1 crops of the 4 tiles with the most change (in1, in2, in5) show
+  foliage and inpainted disocclusions re-shuffled, no doubling or halos. Against an estimate (both frames warped
+  half-way with the game's vectors, used only where the two warps agree and the vectors are smooth), stock and inset
+  are equally far: 1.251 / 1.250 codes on in1, 1.849 / 1.861 on in5. That estimate is blind to a 2-pixel
+  registration error, by its selection. Some inset pixels come out darker than 8 where the reference is above 32 (100
+  on in6, 82 of them more than 40 from an edge): crops show them in a real shadow, not holes.
+- For comparison, not built: the HUD kernels of c7c with a layer that is the 2-texel frame (no rect change) give the
+  best line numbers (2.8 / 3.7 / 4.8 on in2 / in3 / in6) and change nothing more than 200 from an edge. On the console
+  that needs a layer image composed of the game's layer and the frame: a new pass, not constants.
+
+### What c8 is, as built
+
+Against c7c, rebuilt from this tree, which is still c7c's payload byte for byte (sha256 83b2dbaf…; the default
+`FSR_SEQ=fg` test build is still e61e2765…): the generated `lsfg_pipe_ft.h` differs in `FT_CONSTS` alone, in the
+32 bytes of the four rect members of cbFI (slot 8, +32, +112, +120, +176). `FT_CODE` (the kernels), the kernel, image
+and pass tables and `FT_HIPATCH` are equal, and each lies byte for byte in both payloads. The list is 2363 words, 102
+passes, and the list lint passes. `fsr_copy.h` adds `FSR_SEQ_INSET`, and the first log line then ends `..., HUD layer,
+FSR_EDGE=0, FSR_INSET=2)`. That string is 16 bytes longer, which moves the injector's `.rodata`, so the payloads
+differ widely byte for byte. The manifests differ in `inset`, `game.rect_inset` and the four `constants`.
+`check-fg.py --selftest` passes with `FG_GAME='{"rect_inset": 2}'` (SDR and HDR). Its game-vector-field model follows
+the base: 100% of the cells agree, 67% if it assumed the stock rects.
+
+### Not run on the console yet
+
+What a run has to show, HDR, as c7c (step 6b's procedure, `c8-manifest.json`):
+1. First line `fsr: hook variant FSR_HOOK=copy (c7: ..., HUD layer, FSR_EDGE=0, FSR_INSET=2)`, `LSFG listas: 2363`,
+   the copy armed by itself, the game unharmed for minutes. Nothing new runs on the GPU, so a fault here would be news.
+2. Captures at a fast turn with the picture coming in from the right: `check-hud.py --hdr` with "HUD left alone", and on
+   the `edge line` the generated frame's share near the current frame's (c5/c7c stock: 40% and 83% against 9% and 13%).
+3. Optional, to judge the letterboxed game field on the console's kernels: a build of its own with `FSR_CAP=dilate,gfield`
+   on top (another capture section, so another list), then `check-fg.py --hdr`; its constants line must say "equal".
+4. Watching the picture while turning: the line gone, and nothing new near the edges or at moving silhouettes.

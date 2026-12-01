@@ -4,7 +4,7 @@
 
   tools/fsr/check-fg.py [--hdr] <folder with the /data/lpz/fsr/* of one capture> [out/fsr/fsr_manifest.json]
   tools/fsr/check-fg.py --selftest [--hdr] [<folder of an FSR_SEQ=in capture> <its manifest> [<manifest of an FSR_SEQ=fg build>]]
-      FG_TEST=<folder for its output>  FG_FAULTS=<comma list of FAULTS, or none>
+      FG_TEST=<folder for its output>  FG_FAULTS=<comma list of FAULTS, or none>  FG_GAME=<JSON, e.g. {"rect_inset": 2}>
 
 Needs the kernels the console ran (LSFG_FSR_DIR, as for tools/fsr/ref.py: the build of "fi of fia" the payload was
 made from) and runs in the container of tools/fsr/Dockerfile (lavapipe, numpy).
@@ -716,7 +716,8 @@ def to10(a, rng):
 def selftest(args, hdr=False):
     """args: none (a synthetic scene, 640x360), or an FSR_SEQ=in capture folder and its manifest (4K: minutes on
     lavapipe), optionally followed by the manifest of an FSR_SEQ=fg build, whose images the capture then has.
-    FG_FAULTS: the faults to try (comma list; "none" for the clean capture alone)."""
+    FG_FAULTS: the faults to try (comma list; "none" for the clean capture alone). FG_GAME (JSON): values of fichain.GAME
+    for the synthetic capture, e.g. {"rect_inset": 2} for the constants of FSR_INSET=2."""
     global FILTER, HDR
     FILTER = 'lavapipe'                                     # the captures here are lavapipe's (texture_filter)
     HDR = hdr
@@ -734,6 +735,7 @@ def selftest(args, hdr=False):
         r10 = np.random.default_rng(7)
         prev, cur = to10(prev, r10), to10(cur, r10)
     game = dict(render=(RW, RH), display=(W, H))
+    game.update({k: tuple(v) if isinstance(v, list) else v for k, v in json.loads(os.environ.get('FG_GAME') or '{}').items()})
     if len(args) > 2:
         M = json.load(open(args[2]))
         assert M['seq'] == 'fg' and (M['width'], M['height'], tuple(M['render'])) == (W, H, (RW, RH)), 'the fg manifest is of other sizes'

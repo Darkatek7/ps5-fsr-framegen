@@ -50,7 +50,10 @@ FI_CPP, OF_CPP, PROV_CPP = 'ffx_frameinterpolation.cpp', 'ffx_opticalflow.cpp', 
 GAME = dict(render=(2304, 1296), display=(3840, 2160), near=0.05, far=10000.0, infinite=True, inverted=True,
             fov=0.73, fov_axis='vertical', mv_scale=(1.0, 1.0), meters=1.0, frame_time=33.3,
             frames_since_reset=100, of_frame_index=100, transfer=0, min_max_luminance=(0.0, 1000.0),
-            of_scale_exact=False)
+            of_scale_exact=False, rect_inset=0)
+# rect_inset: FSR's letterbox rects (colorRect and interpolationRect) inset by this many texels on every side (FSR_INSET,
+# tools/fsr/stream-measure.md, "The edge line by constants"): the frames' darker outermost rows and columns then lie
+# outside the picture for FSR, as the black bars of a letterboxed game would.
 OF_LEVELS = 7                                           # OpticalFlowMaxPyramidLevels, ffx_opticalflow.cpp:242; advancedAlgorithmIterations :647
 PYR_MIPS = 11                                           # the inpainting pyramid: display / 2 with a full chain (FI .cpp:413, mip count 0)
 
@@ -113,6 +116,8 @@ def fi_constants(g):
     it for this frame: (member, values, 'i'|'u'|'f', source). Prepare stages the same block earlier with the camera of
     the frame before; the passes it runs read only render size, display size and the vector scale."""
     rw, rh = g['render']; dw, dh = g['display']
+    k = g.get('rect_inset', 0)
+    rect_base, rect_size = (k, k), (dw - 2 * k, dh - 2 * k)
     of_scale = (1.0 / dw, 1.0 / dh) if g['of_scale_exact'] else (below(1.0 / dw), below(1.0 / dh))
     fov = vertical_fov(g)
     aspect = rw / rh
@@ -124,7 +129,7 @@ def fi_constants(g):
         ('displaySizeRcp', (f32(1.0 / dw), f32(1.0 / dh)), 'f', FI_CPP + ':1022-1023 1 / displaySize'),
         ('cameraNear', (f32(g['near']),), 'f', FI_CPP + ':1034 params->cameraNear'),
         ('cameraFar', (f32(g['far']),), 'f', FI_CPP + ':1035 params->cameraFar'),
-        ('colorRectSize', (dw, dh), 'i', FI_CPP + ':1044-1045 interpolationRect size (provider :646-649: the whole presentColor)'),
+        ('colorRectSize', rect_size, 'i', FI_CPP + ':1044-1045 interpolationRect size (provider :646-649: the whole presentColor' + (', inset by %d)' % k if k else ')')),
         ('Mode', (0,), 'i', FI_CPP + ':1024'),
         ('reset', (0,), 'i', FI_CPP + ':1025 bReset || bDisjointFrameID: a steady frame'),
         ('fDeviceToViewDepth', tuple(device_to_view(g)), 'f', FI_CPP + ':857-867 setupDeviceDepthToViewSpaceDepthParams (inverted=%d infinite=%d)' % (g['inverted'], g['infinite'])),
@@ -137,15 +142,15 @@ def fi_constants(g):
         ('maxRenderSize', (rw, rh), 'i', FI_CPP + ':484-485 contextDescription->maxRenderSize (= render size here)'),
         ('opticalFlowHalfResMode', (0,), 'i', FI_CPP + ':467 never written: 0 from the memset'),
         ('NumInstances', (0,), 'i', FI_CPP + ':467 never written: 0 from the memset'),
-        ('interpolationRectBase', (0, 0), 'i', FI_CPP + ':1037-1038 (provider :646-647)'),
-        ('interpolationRectSize', (dw, dh), 'i', FI_CPP + ':1039-1040 (provider :648-649)'),
+        ('interpolationRectBase', rect_base, 'i', FI_CPP + ':1037-1038 (provider :646-647)' + (', inset by %d' % k if k else '')),
+        ('interpolationRectSize', rect_size, 'i', FI_CPP + ':1039-1040 (provider :648-649)' + (', inset by %d' % k if k else '')),
         ('debugBarColor', (0.0, 1.0, 1.0), 'f', FI_CPP + ':1049 first of debugBarColorSequence (unused without debug flags)'),
         ('backBufferTransferFunction', (g['transfer'],), 'u', FI_CPP + ':1052 0 = sRGB (SDR)'),
         ('minMaxLuminance', tuple(f32(x) for x in g['min_max_luminance']), 'f', FI_CPP + ':1053-1054 (unused with transfer 0)'),
         ('fTanHalfFOV', (tan_half,), 'f', FI_CPP + ':1056-1058 tan of half the horizontal angle from the vertical fov %.4f' % fov),
         ('fJitter', (0.0, 0.0), 'f', FI_CPP + ':917-918 (Prepare) params->jitterOffset: no jitter known'),
         ('fMotionVectorScale', (f32(mvs[0] / rw), f32(mvs[1] / rh)), 'f', FI_CPP + ':923-924 (Prepare) motionVectorScale / renderSize (low-res vectors)'),
-        ('colorRectBase', (0, 0), 'i', FI_CPP + ':1042-1043 interpolationRect.left, top'),
+        ('colorRectBase', rect_base, 'i', FI_CPP + ':1042-1043 interpolationRect.left, top' + (', inset by %d' % k if k else '')),
     ]
 
 
