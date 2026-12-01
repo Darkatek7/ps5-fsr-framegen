@@ -633,7 +633,7 @@ def truncate(c, name, rng, share=0.3):
 
 def scene(W, H, RW, RH, seed=5):
     """Two frames, the game's vectors and depth: a textured background panning, a near textured block moving the other
-    way (it uncovers background: disocclusion, inpainting), a sky band of depth 0."""
+    way (it uncovers background: disocclusion, inpainting) with a slit in it, a sky band of depth 0."""
     rng = np.random.default_rng(seed)
     def tex(h, w):
         t = rng.random((h, w, 3))
@@ -646,15 +646,17 @@ def scene(W, H, RW, RH, seed=5):
     ow, oh = W // 4, H // 3
     o0 = (W // 3, H // 3)
     obj = tex(oh, ow)
-    def frame(t):
-        f = bg[M - b[1] * t:M - b[1] * t + H, M - b[0] * t:M - b[0] * t + W].copy()
+    sx, sw = ow // 2, 32                                    # a slit in the block, narrower than the motion between the two
+    def frame(t):                                           # layers: background seen in neither frame (inpainting even
+        f = bg[M - b[1] * t:M - b[1] * t + H, M - b[0] * t:M - b[0] * t + W].copy()     # where FSR_SIL accepts more)
         x, y = o0[0] + m[0] * t, o0[1] + m[1] * t
-        f[y:y + oh, x:x + ow] = obj
+        f[y:y + oh, x:x + sx] = obj[:, :sx]
+        f[y:y + oh, x + sx + sw:x + ow] = obj[:, sx + sw:]
         return np.concatenate([f, np.full((H, W, 1), 255, np.uint8)], -1)
     prev, cur = frame(0), frame(1)
     qx, qy = np.meshgrid((np.arange(RW) + 0.5) * W / RW, (np.arange(RH) + 0.5) * H / RH)
     x1, y1 = o0[0] + m[0], o0[1] + m[1]
-    inobj = (qx >= x1) & (qx < x1 + ow) & (qy >= y1) & (qy < y1 + oh)
+    inobj = (qx >= x1) & (qx < x1 + ow) & (qy >= y1) & (qy < y1 + oh) & ~((qx >= x1 + sx) & (qx < x1 + sx + sw))
     mv = np.zeros((RH, RW, 2), np.float32)
     mv[..., 0] = np.where(inobj, -m[0], -b[0]) * RW / W; mv[..., 1] = np.where(inobj, -m[1], -b[1]) * RH / H
     depth = np.where(inobj, 0.03, 0.004 + 0.002 * qy / H).astype(np.float32)
