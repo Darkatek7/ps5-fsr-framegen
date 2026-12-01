@@ -2,8 +2,8 @@ Parts of this directory are derived from the AMD FidelityFX SDK v2.4.0
 (https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK), from its files under
 Kits/FidelityFX/framegeneration/fsr3/ and Kits/FidelityFX/upscalers/fsr3/:
 
-- the patches ffx-glslang.patch, ffx-atlas.patch, ffx-hud.patch and ffx-edge.patch, which quote and change
-  the SDK's shader sources;
+- the patches ffx-glslang.patch, ffx-atlas.patch, ffx-hud.patch, ffx-edge.patch and ffx-dm.patch, which quote
+  and change the SDK's shader sources;
 - fichain.py, fgcap.py and sequence.py, whose pass order, resources and constants follow the SDK's host code;
 - the models of FSR's passes in the check-*.py scripts.
 

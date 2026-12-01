@@ -4,7 +4,7 @@
 
   tools/fsr/check-hud.py [--hdr] <folder with the /data/lpz/fsr/* of one capture> <its manifest> [--png <dir>]
   tools/fsr/check-hud.py --selftest [--hdr]
-  tools/fsr/check-hud.py --pc [--edge] <folder of an FSR_SEQ=in capture> <its manifest> <output dir>
+  tools/fsr/check-hud.py --pc [--edge | --dm] <folder of an FSR_SEQ=in capture> <its manifest> <output dir>
 
 The capture (tools/fsr/sequence.py, FSR_CAP=hud) holds a window at the display's top right of the previous and the
 current frame, the generated frame as the list left it (after inpainting) and the game's HUD layer (-22, RGBA8 bits, also
@@ -42,6 +42,8 @@ LSFG_FSR_DIR) on an FSR_SEQ=in capture (SDR) with a synthetic HUD drawn into bot
 variant, each judged as above; also that the HUD variant with an empty layer gives the stock picture bit for bit, and
 that the console's kernels (*_atlas_hud) equal the PC's (*_hud) on the same inputs. Writes PNGs to the output dir.
 --edge: every run with the interpolation of ffx-edge.patch (FSR_EDGE=1), its console kernel *_atlas_hud_edge.
+--dm: every run with the disocclusion mask of ffx-dm.patch (FSR_DM=1, build.py's fidm and fiadm), and its console kernel
+fi_disocclusion_mask_atlas_dm against fi_disocclusion_mask_dm on the chain's inputs.
 Needs numpy; --pc needs the container of tools/fsr/Dockerfile (lavapipe)."""
 import glob, json, os, struct, sys, zlib
 import numpy as np
@@ -390,7 +392,7 @@ def selftest(hdr):
 
 # --- the chain on the PC ----------------------------------------------------------------------------------------------
 
-def pc(folder, manifest, outdir, edge=False):
+def pc(folder, manifest, outdir, edge=False, dm=False):
     import time
     import fichain, ref, fgcap
     import importlib.util
@@ -405,16 +407,16 @@ def pc(folder, manifest, outdir, edge=False):
     quiet = lambda *a: None
     print('optical flow (shared by every run; the HUD is in both frames)')
     t = time.time()
-    base = fichain.Chain(hp, hc, mv, dp, log=quiet, snapshots=False, edge=edge); base.optical_flow()
+    base = fichain.Chain(hp, hc, mv, dp, log=quiet, snapshots=False, edge=edge, dm=dm); base.optical_flow()
     flow = base.get('optical_flow')
     print('  %.0f s' % (time.time() - t))
     runs = {}
     for name, hud in (('stock', None), ('hud', layer), ('hud_empty', np.zeros_like(layer))):
         t = time.time()
-        c = fichain.Chain(hp, hc, mv, dp, log=quiet, snapshots=(name == 'hud'), given={'optical_flow': flow}, hud=hud, edge=edge)
+        c = fichain.Chain(hp, hc, mv, dp, log=quiet, snapshots=(name == 'hud'), given={'optical_flow': flow}, hud=hud, edge=edge, dm=dm)
         c.run()
         runs[name] = c
-        print('%s: the chain in %.0f s (%s)' % (name, time.time() - t, ', '.join(sorted({p['name'] for p in c.passes if '_hud' in p['name'] or p['name'].endswith('_edge')})) or 'stock kernels'))
+        print('%s: the chain in %.0f s (%s)' % (name, time.time() - t, ', '.join(sorted({p['name'] for p in c.passes if '_hud' in p['name'] or p['name'].endswith(('_edge', '_dm'))})) or 'stock kernels'))
     x, y, w, h = WIN
     vec = window_vectors(mv, WIN, (W, H))
     sl = (slice(y, y + h), slice(x, x + w))
@@ -437,6 +439,7 @@ def pc(folder, manifest, outdir, edge=False):
     # the console's kernels against the PC's on the same inputs
     c = runs['hud']
     ok = atlas_equal(c, fichain, ref, fgcap, edge)
+    if dm: ok = mask_atlas_equal(c, fichain, ref, fgcap) and ok
     json.dump(res, open(os.path.join(outdir, 'numbers.json'), 'w'), indent=1)
     return 0 if (same and ok) else 1
 
@@ -487,14 +490,36 @@ def atlas_equal(c, fichain, ref, fgcap, edge=False):
     return ok1 and not bad
 
 
+def mask_atlas_equal(c, fichain, ref, fgcap):
+    """fi_disocclusion_mask_atlas_dm (the console's, FSR_DM=1) against fi_disocclusion_mask_dm as it ran in the chain c,
+    on the same inputs: the chain's game vector pyramid as the atlas, everything else as bound there."""
+    from ref import Img
+    e = [p for p in c.passes if p['label'] == 'fi_disocclusion_mask'][0]
+    W, H = c.g['display']; RW, RH = c.g['render']
+    (aw, ah), rects = fgcap.atlas_layout(W, H)
+    a = Img('rgba16f', size=(aw, ah))
+    for (x, y, w, h), lv in zip(rects, c.after['fi_compute_game_vector_field_inpainting_pyramid']['inpainting_pyramid']):
+        a.levels[0][y:y + h, x:x + w] = lv
+    out = Img('rg8', size=(RW, RH))
+    b = {}
+    for k, v in e['binds']:
+        b[k] = c.cb_fi if k == 'cb0' else a if k == 'r_inpainting_pyramid' else out if k == 'rw_disocclusion_mask' else c.res[v]
+    ref.run('fi_disocclusion_mask_atlas_dm', tuple(e['groups']) + (1,), b)
+    want = c.after['fi_disocclusion_mask']['disocclusion_mask']
+    ok = e['name'] == 'fi_disocclusion_mask_dm' and np.array_equal(out.levels[0], np.asarray(want).reshape(out.levels[0].shape))
+    print('fi_disocclusion_mask_atlas_dm equals %s: %s' % (e['name'], 'bit for bit' if ok else 'NO (%d texels differ)'
+          % np.sum(out.levels[0] != np.asarray(want).reshape(out.levels[0].shape))))
+    return ok
+
+
 if __name__ == '__main__':
     a = sys.argv[1:]
     hdr = '--hdr' in a; a = [x for x in a if x != '--hdr']
     if a[:1] == ['--selftest']: sys.exit(selftest(hdr))
     if a[:1] == ['--pc']:
-        edge = '--edge' in a; a = [x for x in a if x != '--edge']
-        if len(a) != 4: raise SystemExit(__doc__)
-        sys.exit(pc(*a[1:], edge=edge))
+        edge, dm = '--edge' in a, '--dm' in a; a = [x for x in a if x not in ('--edge', '--dm')]
+        if len(a) != 4 or (edge and dm): raise SystemExit(__doc__)
+        sys.exit(pc(*a[1:], edge=edge, dm=dm))
     pngdir = None
     if '--png' in a:
         i = a.index('--png'); pngdir = a[i + 1]; del a[i:i + 2]

@@ -4,7 +4,7 @@
 them LPZ's sequence builder would accept.
 
   tools/fsr/docker-build.sh            every pass
-  tools/fsr/docker-build.sh fi of      only these groups (fi, of, up; fia, fih, fihm, fie, fiae, fihme, fihe, hc only when named)
+  tools/fsr/docker-build.sh fi of      only these groups (fi, of, up; fia, fih, fihm, fie, fiae, fihme, fihe, fidm, fiadm, hc only when named)
   FSR_SDK_DIR, FSR_OUT_DIR    other directories than out/ffx-sdk, out/fsr (relative: to the repo); docker-build.sh
                               does not pass them on, so give them to its docker run with -e
 
@@ -24,7 +24,8 @@ for the PC (tools/fsr/fichain.py runs the mip chain on lavapipe; its pyramid pas
 for the console, as the original). tools/fsr/check-hud.py compares the two. "fie", "fiae", "fihme" and "fihe" are
 fi_interpolate with the frame's edge left out (ffx-edge.patch on top of the HUD patch): <pass>_edge and <pass>_hud_edge
 for the PC, <pass>_atlas_edge and <pass>_atlas_hud_edge for the console (FSR_EDGE=1). Each patch is inert without its
-define, so asking for these changes no other pass. "hc" is this directory's own GLSL kernels (*.comp), each <name>.* in
+define, so asking for these changes no other pass. "fidm" and "fiadm" are fi_disocclusion_mask with its off-screen test
+on the half vector (ffx-dm.patch): <pass>_dm for the PC, <pass>_atlas_dm for the console (FSR_DM=1). "hc" is this directory's own GLSL kernels (*.comp), each <name>.* in
 the output, with its push constants.
 
 Output: out/fsr/<pass>.{spv,json,txt,bin,cache} and a table. The exit status is 0 only if every pass is accepted.
@@ -83,6 +84,13 @@ GROUPS['fie'] = dict(GROUPS['fi'], name='fi', suffix='_edge', patch=EDGE_PATCH, 
 GROUPS['fiae'] = dict(GROUPS['fia'], suffix='_atlas_edge', patch=EDGE_PATCH, defs=GROUPS['fia']['defs'] + EDGE, only=['pass'])
 GROUPS['fihme'] = dict(GROUPS['fihm'], suffix='_hud_edge', patch=EDGE_PATCH, defs=GROUPS['fihm']['defs'] + EDGE, only=['pass'])
 GROUPS['fihe'] = dict(GROUPS['fih'], suffix='_atlas_hud_edge', patch=EDGE_PATCH, defs=GROUPS['fih']['defs'] + EDGE, only=['pass'])
+# fi_disocclusion_mask with its off-screen test on the half vector (ffx-dm.patch): <pass>_dm (PC, mip chain) and
+# _atlas_dm (console; the mask has no HUD variant, so it serves FSR_HUD=layer too); FSR_DM=1 of sequence.py
+DM = ['-DFFX_FRAMEINTERPOLATION_DISOCCLUSION_HALF_VECTOR=1']
+GROUPS['fidm'] = dict(GROUPS['fi'], name='fi', suffix='_dm', patch='ffx-dm.patch', optional=True, defs=GROUPS['fi']['defs'] + DM,
+                      only=['disocclusion_mask_pass'])
+GROUPS['fiadm'] = dict(GROUPS['fia'], suffix='_atlas_dm', patch=('ffx-atlas.patch', 'ffx-dm.patch'), defs=GROUPS['fia']['defs'] + DM,
+                       only=['disocclusion_mask_pass'])
 GROUPS['hc'] = dict(glsl=True, optional=True)             # tools/fsr/*.comp
 RADV_ENV = dict(RADV_PERFTEST='cswave32', RADV_FORCE_FAMILY='navi21')
 

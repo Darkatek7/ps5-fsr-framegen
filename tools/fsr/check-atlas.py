@@ -18,7 +18,9 @@ on the pyramid its own kind of pass made: original into original, atlas into atl
   counter     SPD's counter is 0 again
   spd         level 0 and 1 against a numpy reduction of the source (lavapipe runs the quad swaps; not bit for bit)
   readers     fi_disocclusion_mask, fi_interpolate, fi_debug_view (game vector pyramid), fi_inpainting (colour
-              pyramid): outputs bit for bit equal, and different from a run with an empty pyramid
+              pyramid): outputs bit for bit equal, and different from a run with an empty pyramid; also
+              fi_disocclusion_mask_dm against fi_disocclusion_mask_atlas_dm (ffx-dm.patch, FSR_DM=1) when the build
+              holds them (groups fidm, fiadm)
   depends     4K only: per level, how many output texels change when that level of the pyramid is zeroed; each of
               levels 0..9 must change some (level 10 is 1x1 and on no reader's screen at these sizes)
 The second configuration is small and odd so that the atlas' layout formula meets its corner cases: heights that
@@ -266,10 +268,12 @@ def readers(tag, W, H, RW, RH, cbfi, field, gchain, gatlas, cchain, catlas, rng,
             rw_output=Img('rgba16f', outcol), rw_inpainting_mask=Img('r32f', outmask.astype(np.float32)), cb0=cbfi),
          ['rw_output']),
     ]
+    if os.path.exists(os.path.join(ref.FSR_DIR, 'fi_disocclusion_mask_dm.json')):      # FSR_DM=1's pair (build.py fidm, fiadm)
+        RUNS.append(('fi_disocclusion_mask_dm',) + RUNS[0][1:])
     for name, groups, kind, inputs, outs in RUNS:
         chain, atlas = (gchain, gatlas) if kind == 'game' else (cchain, catlas)
         a = ref.run(name, groups, dict(inputs(), r_inpainting_pyramid=chain))
-        b = ref.run(name + '_atlas', groups, dict(inputs(), r_inpainting_pyramid=atlas))
+        b = ref.run(name[:-3] + '_atlas_dm' if name.endswith('_dm') else name + '_atlas', groups, dict(inputs(), r_inpainting_pyramid=atlas))
         eq = all(same(a[o].levels[0], b[o].levels[0]) for o in outs)
         empty = Img('rgba16f', size=(chain.w, chain.h), mips=chain.mips)
         z = ref.run(name, groups, dict(inputs(), r_inpainting_pyramid=empty))

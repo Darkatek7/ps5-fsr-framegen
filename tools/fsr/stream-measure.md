@@ -871,3 +871,110 @@ What a run has to show, HDR, as c7c (step 6b's procedure, `c8-manifest.json`):
 3. Optional, to judge the letterboxed game field on the console's kernels: a build of its own with `FSR_CAP=dilate,gfield`
    on top (another capture section, so another list), then `check-fg.py --hdr`; its constants line must say "equal".
 4. Watching the picture while turning: the line gone, and nothing new near the edges or at moving silhouettes.
+
+## The disocclusion mask's off-screen test (`FSR_DM=1`, c9 and c10)
+
+### The finding (PC only, 2026-12-01)
+
+At fast camera turns the generated frame shows displaced fragments (a wire drawn twice, wood-coloured dashes in a
+railing's gaps) in a strip from |v|/2 to |v| inside the edge the picture comes in from, |v| the game's full vector
+there. The first stage that is wrong is `fi_disocclusion_mask`, and it is stock FSR behaviour (SDK v2.4.0), not the
+port: the PC chain with stock mip-chain kernels, no HUD or atlas patch and the optical flow zeroed gives the console's
+picture there within one code. The game vector field holds the half vector (interpolated frame to the previous one),
+and `fi_interpolate` samples the previous frame at uv + v and the current one at uv - v. The mask's exemption "avoid
+false disocclusion if the vector points off screen" (`ffx_frameinterpolation_disocclusion_mask.h:135`,
+`gameMv.fMotionVector * 2.0f`) tests uv + 2 v. So wherever uv + 2 v leaves the screen, the previous frame counts as
+visible although its depth test rejected it: its sample at uv + v, still on screen, lands on the occluder, and that
+colour is blended in. The same holds mirrored for the current frame at the other edge. `fi_interpolate`'s own outside
+test (`bPosOutside`) uses the half vector, so the factor 2 disagrees with FSR's other pass. At 400 display pixels a
+frame the strip is 200 pixels wide; at ordinary speeds it is a few pixels.
+
+`tools/fsr/ffx-dm.patch` tests the half vector, behind `FFX_FRAMEINTERPOLATION_DISOCCLUSION_HALF_VECTOR` (without it the
+shaders preprocess to the same text: every kernel of the other groups is byte for byte what it was). Only the mask
+changes; no constant does the same. A synthetic turn with its true mid frame (400 pixels a frame, wires and a slatted
+railing in front of a background with parallax) had 41042 pixels off by more than 24 codes in the two strips with
+stock, 21585 with the patch, and the rest of the picture within 0.4% (158678 / 158071). Nothing cheap was found for the
+other kind of dashes, along silhouettes parallel to the motion away from the edge (`fi_inpainting` fills them from the
+pyramid; near, field of view, pre-dilation and leaving inpainting out do not help or make it worse).
+
+### The option
+
+`FSR_SEQ=fg ... FSR_DM=1 tools/fsr/build-test.sh` runs `fi_disocclusion_mask_atlas_dm` (build.py's group `fiadm`) in
+place of `fi_disocclusion_mask_atlas`. The mask has no HUD variant, so the one kernel serves `FSR_HUD=layer` too.
+`fichain.py` and `fgcap.py` take `dm=` (the PC kernel `fi_disocclusion_mask_dm`, group `fidm`; the pass label stays
+`fi_disocclusion_mask`), the manifest has `"dm": 1`, `fsr_copy.h` defines `FSR_SEQ_DM`, and the injector's first line
+then ends `..., HUD layer, FSR_EDGE=0, FSR_DM=1)` (named only when set, like `FSR_INSET`; c7c's line is unchanged).
+It combines with `FSR_HUD=layer` and `FSR_INSET=2`; with `FSR_EDGE=1` build-test.sh and sequence.py refuse.
+
+- c9: `FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy FSR_HUD=layer FSR_DM=1` (c7c + the mask)
+- c10: the same with `FSR_INSET=2` (c8 + the mask)
+- c9m: c9 with `FSR_CAP=disocc FSR_WIN=2304x560`, for judging the mask on the console (below). A capture of the mask over
+  the whole frame does not fit: 258 MiB of images against the 220 that a 256 MiB cut holds. The window is the whole
+  width and the middle 560 of 1296 render rows, so it holds both side strips of a horizontal turn. 222 MiB, 2545 words a list.
+
+### What changes, as built
+
+Against c7c (sha256 83b2dbaf…, rebuilt from this tree; c8 30ea64b3… and the default `FSR_SEQ=fg` e61e2765… are
+unchanged, and so are the three normal payloads), c9's `lsfg_pipe_ft.h` differs in the code of that one kernel and in two
+comments naming it. `FT_CODE` keeps its 73300 bytes: the kernel shrinks from 4744 to 4696 bytes in a slot that is
+aligned to 256 bytes, so it stays at 0xa000 and the next one at 0xb300. Its RSRC1 and RSRC2 words, the image and pass
+tables, the constants and the list (2363 words, 102 passes, the lint passes) are c7c's. c10 against c8 is the same.
+The manifests differ in the kernel's name (two passes) and `dm`. The payloads also differ in the longer log line.
+
+In the code, 8 of the 36 `v_fma_f32` become 4 more `v_add_f32` (1015 instructions, now 1011). Every instruction
+form of the new kernel also occurs in c7c's stock mask kernel, which has run on the console since run 27.
+
+### On the PC (2026-12-01, lavapipe, the HDR `in` captures of run 38, frames as captured in 8 bits)
+
+The console's kernels: the chain with the HUD variants of `fi_interpolate` and `fi_compute_inpainting_pyramid` and an
+empty layer (which equal the stock kernels bit for bit, check-hud.py), stock mask against `_dm`, the optical flow
+computed once per capture and shared. On every capture `fi_disocclusion_mask_atlas_dm` equals `fi_disocclusion_mask_dm`
+bit for bit on the chain's inputs (and the stock atlas kernel the stock one); check-atlas.py also checks that pair.
+"Strip" is the predicted strip from the game's vectors at each display pixel; "near" means within 4 display pixels of
+a mask texel where uv + 2 v (or uv - 2 v) is off the screen and uv + v (uv - v) is on it.
+
+| capture | motion (median, 99th pct) | mask texels changed (prev / cur) | of them in their strip | pixels changed > 4 codes (> 16) | in the strip | near |
+|---|---|---|---|---|---|---|
+| in1 | 240, 396 | 6846 / 1842 | 99.3 / 84.9% | 24690 (10891) | 89.6% | 99.1% |
+| in2 | 242, 409 | 2418 / 2821 | 97.4 / 92.3% | 13940 (5396) | 68.5% | 84.9% |
+| in3 | 238, 409 | 5311 / 5776 | 99.5 / 99.9% | 28192 (21389) | 70.4% | 94.0% |
+| in6 | 215, 352 | 9517 / 5975 | 99.9 / 96.0% | 40492 (22431) | 73.8% | 99.7% |
+| in4 | 10, 16 | 107 / 16 | 89.7 / 68.8% | 233 (80) | 94.8% | 100% |
+| in5 | 0, 3 | 0 / 0 | | 0 | | |
+
+The counts of changed pixels are the analysis' with the stock mip-chain kernels: the HUD variants with an empty layer change
+nothing. The camera at rest (in5) changes no pixel; at 10 pixels a frame (in4) 233 pixels change, all near the edge.
+What lies outside the strip but near: the generated frame's pixels whose mask is read bilinearly across a changed
+texel, and inpainting, which carries a changed pixel's colour further. These are differences, not errors: the PC has
+no true mid frame of a game capture. That the patched picture is better there rests on the synthetic turn and on the
+doubled wire of run41-cap1 being gone (the analysis, stock mip-chain kernels).
+
+### The checks
+
+`check-fg.py` reads `dm` from the manifest and runs the mask stage with `fi_disocclusion_mask_dm` (`FG_DM=1` for its
+self-test). Its `unorm` rule cannot tell the two kernels apart: they differ only in the strip, and on the self-test's
+synthetic scene in 2 texels. On the full 4K frame of run38-in6 a capture of either kernel judged as the other still
+had 99.486% of the mask equal against a limit of 99.5%. So the stage now also runs the other kernel (`mask_variant`):
+where the two differ in at least 100 determined texels, the console must equal the manifest's kernel in 90% of them.
+On run38-in6 (15349 such texels) each kernel's capture equals its own in 100.00% and the other in 0.00%, and is judged
+FAIL against the other's manifest. With fewer texels it says "not told apart" and passes on the rule alone. The
+self-tests pass with and without `FG_DM=1`, in SDR and HDR, and with `FG_GAME='{"rect_inset": 2}'`, every fault failing
+its stage (the mask's fault the mask). `check-hud.py --selftest` (SDR, HDR) passes; `check-hud.py --pc --dm` runs the
+chain with the mask's variant and checks its atlas kernel.
+
+### Not run on the console yet
+
+What a run of c9 (or c10) has to show, HDR, as c7c (step 6b's procedure):
+1. The game survives the first minute after frame generation comes on. An earlier patched kernel (`FSR_EDGE=1`, c6 and
+   c7a) killed it two generated frames in for a reason not found, although nothing on the PC told it apart from the
+   stock kernel either. Here the new kernel has the stock kernel's registers and bindings and only instruction forms
+   that already run, but so did that one.
+2. First line `fsr: hook variant FSR_HOOK=copy (c7: ..., HUD layer, FSR_EDGE=0, FSR_DM=1)`, `LSFG listas: 2363`, the
+   copy armed by itself, the fresh count all fresh in play.
+3. With c9m, captures at a fast horizontal turn: `check-fg.py --hdr <capture> fsrtest_c9m_manifest.json` with the mask
+   stage `ok` and its `kernel variant` line naming `fi_disocclusion_mask_dm` at 90% or more of at least 100 texels (a
+   slow turn says "not told apart"). The kernels must be the c9 build's (`LSFG_FSR_DIR`).
+4. With c9 (its HUD capture), captures at a fast turn: `check-hud.py --hdr` still "HUD left alone", and in the window
+   the fragments' strip, half the motion to the full motion inside the edge the picture comes in from, without a
+   doubled object. Watching the picture while turning: no fragments in that strip. The dashes along silhouettes away
+   from the edge stay; they are the other mechanism.

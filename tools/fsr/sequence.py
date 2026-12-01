@@ -26,6 +26,9 @@
 #                 every kernel as it is: the same darker rows and columns lie outside the picture for FSR, so the line the
 #                 previous frame's border draws inside the edge goes, without the edge kernel (stream-measure.md, "The edge
 #                 line by constants"). Constants only.
+#                 FSR_DM=1 runs fi_disocclusion_mask as its half-vector variant (tools/fsr/ffx-dm.patch): its off-screen
+#                 test looks where fi_interpolate samples, uv +- v, not uv +- 2 v (stream-measure.md, "The disocclusion
+#                 mask's off-screen test"). One kernel, nothing else changes. Not with FSR_EDGE=1.
 #                 With FSR_MV=copy the list clears the copy image after its last reader, so a flip without a fresh copy
 #                 gives FSR zero vectors, never an old field (step 6); FSR_CLEAR=0 leaves that clear and the records
 #                 the injector counts fresh copies by out (c5's list); FSR_AUTO=0 makes the injector arm the copy by
@@ -59,6 +62,10 @@ assert not EDGE or SEQ == 'fg', 'FSR_EDGE=1 needs FSR_SEQ=fg'
 INSET = int(os.environ.get('FSR_INSET') or 0)             # FSR_INSET=2: FSR's colour and interpolation rects inset by 2 texels
 assert INSET in (0, 2), 'FSR_INSET: 2, 0 or nothing'
 assert not INSET or SEQ == 'fg', 'FSR_INSET=2 needs FSR_SEQ=fg'
+DM = os.environ.get('FSR_DM', '') not in ('', '0')        # FSR_DM=1: the disocclusion mask's off-screen test on the half vector
+assert os.environ.get('FSR_DM', '') in ('', '0', '1'), 'FSR_DM: 1, 0 or nothing'
+assert not DM or SEQ == 'fg', 'FSR_DM=1 needs FSR_SEQ=fg'
+assert not (DM and EDGE), 'FSR_DM=1 and FSR_EDGE=1: not built together'
 PROF = os.environ.get('FSR_PROF', '') not in ('', '0')    # FSR_PROF=1: a GPU clock after every pass (the injector, -DFSR_PROF)
 passes.clear(); del images[3:]; CAP = []
 # formats LPZ has no use for; the numbers are the hardware's (GFX10_FORMAT_* in Mesa's gfx10-rsrc.json)
@@ -304,7 +311,7 @@ else:
         FMT_RG16F = 29; BPP[FMT_RG16F] = 4                 # 16_16_FLOAT: the dilated motion vectors
         FMT = dict(rgba8=FMT_RGBA8, r8=FMT_R8, rg8=FMT_RG8, rg16f=FMT_RG16F, rgba16f=FMT_RGBA16F, r32f=FMT_R32F, r32ui=FMT_R32UI,
                    rg16i=FMT_RG16I, raw_mv=FMT_RGBA8, raw_depth=FMT_RGBA8)
-        rec = fgcap.record(G, hud=bool(HUD), edge=EDGE)
+        rec = fgcap.record(G, hud=bool(HUD), edge=EDGE, dm=DM)
         # constants: cbOF per level and cbOF_SPD (the optical flow above reads slots 0..7), cbFI, the two
         # cbInpaintingPyramid, the counters. Every block packed by fichain; with fichain's defaults its cbOF are this
         # file's CB_OF, which the console has run.
@@ -427,6 +434,7 @@ else:
                                   '#define FSR_CP_CLEAR 1\n')
                 if SELFARM: f.write('/* the injector arms the copy by itself (fsr_copy_tick in upinject.h) */\n#define FSR_CP_SELFARM 1\n')
                 if INSET: f.write('/* FSR_INSET=%d: FSR\'s colour and interpolation rects inset by %d texels */\n#define FSR_SEQ_INSET %d\n' % (INSET, INSET, INSET))
+                if DM: f.write('/* FSR_DM=1: fi_disocclusion_mask tests the half vector (ffx-dm.patch) */\n#define FSR_SEQ_DM 1\n')
                 if EDGE: f.write('/* FSR_EDGE=1: fi_interpolate leaves the frames\' outermost %d rows and columns out */\n#define FSR_SEQ_EDGE %d\n' % (2, 2))
             COPYINFO = dict(images=CP_IMG, control=CP_CTL, passes=CP_PASS, size=[RW, RH])
             if FEED: COPYINFO.update(feed=True, alias=CP_ALIAS, fed='game_vectors', flip='flip_vectors')
@@ -533,6 +541,7 @@ else:
         if CLEAR: INFO['copy']['clear_pass'] = len(passes) - 1
         if COPYINFO: INFO['copy'].update(clear=CLEAR, auto=SELFARM)
         INFO['edge'] = 2 if EDGE else 0
+        INFO['dm'] = 1 if DM else 0                       # FSR_DM: fi_disocclusion_mask_atlas_dm (check-fg.py runs the _dm kernel)
         INFO['inset'] = G['rect_inset']                   # FSR_INSET (also in game and constants)
         if HUD: INFO['hud'] = dict(layer=-22, threshold=0.02, kernels=sorted({fgcap.console_kernel(e['name']) for e in rec.passes if '_hud' in e['name']}),
                                    window=[HX, HY, HW, HH] if HUDCAP else None)

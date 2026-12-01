@@ -5,9 +5,11 @@
   tools/fsr/check-fg.py [--hdr] <folder with the /data/lpz/fsr/* of one capture> [out/fsr/fsr_manifest.json]
   tools/fsr/check-fg.py --selftest [--hdr] [<folder of an FSR_SEQ=in capture> <its manifest> [<manifest of an FSR_SEQ=fg build>]]
       FG_TEST=<folder for its output>  FG_FAULTS=<comma list of FAULTS, or none>  FG_GAME=<JSON, e.g. {"rect_inset": 2}>
+      FG_DM=1 (the chain and the judge with fi_disocclusion_mask_dm, as a manifest of FSR_DM=1 says)
 
 Needs the kernels the console ran (LSFG_FSR_DIR, as for tools/fsr/ref.py: the build of "fi of fia" the payload was
-made from) and runs in the container of tools/fsr/Dockerfile (lavapipe, numpy).
+made from, with "fidm" for a manifest with "dm": 1, an FSR_DM=1 build) and runs in the container of
+tools/fsr/Dockerfile (lavapipe, numpy).
 
 Per stage (tools/fsr/fgcap.py STAGES; the manifest says which ones the capture holds), the pass runs on the PC
 (fichain's dispatch of it: kernel, groups, bindings, constants) on the console's captured inputs of that stage, and
@@ -49,6 +51,10 @@ filter was picked from about twenty variants on that one capture (x entries equa
 model, not fitted) it gives the console's priorities in 97.4% of the cells against 60% for lavapipe's filter, and
 lavapipe's filter gives lavapipe's priorities in 99.98%. The self-test judges its captures (made on lavapipe) with
 gfield_model on lavapipe's filter (FILTER): on the synthetic scene clean 100%, fault gfield 94.65%, stale 9.46%; from run20 (4K) 99.99%, 93.99%, 0.01%.
+The disocclusion mask has a second test, mask_variant (added with FSR_DM=1, 2026-12-01, before any console run of it):
+stock fi_disocclusion_mask and its half-vector variant (ffx-dm.patch) differ only in a strip near the edges at fast
+motion, far too few texels for the unorm rule, so the other variant runs on the same inputs and, where the two differ
+in at least 100 determined texels, the console must equal the manifest's kernel in 90% of them.
 A stage is inconclusive when it is not exercised: too little motion, too few determined texels, no inpainting.
 Also checked: the constant slots are fichain's for the manifest's game, the counters run, the picture's alpha is 1,
 and the second run of fi_interpolate in the capture section gives the frame's picture where fi_inpainting writes
@@ -85,7 +91,7 @@ RULES = dict(dilated_depth='exact', dilated_motion_vectors='f16', reconstructed_
              pyramid_game='f16', optical_flow_motion_vector_field_x='field', optical_flow_motion_vector_field_y='field',
              disocclusion_mask='unorm', interpolated='unorm', inpainting_mask='unorm', pyramid_color='f16', output='unorm')
 LIMITS = dict(exact=0.999, exact_reprojected=0.995, f16=0.99, f16_within4=0.999, field=0.99, unorm1=0.995, unorm2=0.999,
-              rerun=0.9999, min_texels=1000, min_moving=200)
+              rerun=0.9999, min_texels=1000, min_moving=200, dm_kernel=0.9, dm_min=100)
 FILLS = 3                                                  # runs of a stage whose inputs have unknown texels
 MARGIN = 2              # texels next to an undetermined one are not compared either: three fills do not catch every
                         # dependence on the unknown texels (in the self-tests a few masks' texels of 0.02% did differ)
@@ -251,8 +257,9 @@ class Capture:
         return lv, kn
 
 
-def run_stage(rec, stage, cap, counters, fill):
-    """The stage's pass on the PC with the capture's inputs (the unknown texels by fill). Returns its outputs by item."""
+def run_stage(rec, stage, cap, counters, fill, kernel=None):
+    """The stage's pass on the PC with the capture's inputs (the unknown texels by fill). Returns its outputs by item.
+    kernel: another kernel than the recorded one, with the same bindings (the mask's other variant, see judge)."""
     d = fgcap.STAGE[stage]
     e = [p for p in rec.recorded if p['label'] == d['label']]
     assert len(e) == 1, d['label']
@@ -274,7 +281,7 @@ def run_stage(rec, stage, cap, counters, fill):
         if pyr: rec._set(res, cap.levels(n, a, (0.0, 0.5, 0.25)[fill])[0])
         else: rec._set(res, a)
     t = time.time()
-    fichain.Chain.dispatch(rec, e['name'], e['groups'], e['binds'], e['label'], e['src'])
+    fichain.Chain.dispatch(rec, kernel or e['name'], e['groups'], e['binds'], e['label'], e['src'])
     out = {n: rec.get(fgcap.ITEMS[n][0]) for n in d['outputs']}
     return out, time.time() - t
 
@@ -336,6 +343,8 @@ def judge(rec, cap, stage, counters, log):
         k = p.known & c.known
         (pa, top), ca = rgb(p.a[k]), rgb(c.a[k])[0]
         if (np.abs(pa - ca).max(-1) > 2 * top / 255).mean() < 0.05: notes.append('the two frames are nearly equal')
+    if stage == 'disocc':
+        verdict = mask_variant(rec, cap, counters, masks['disocclusion_mask'], r0['disocclusion_mask'], log, verdict)
     if stage == 'ofield':                                  # either its rule against lavapipe or check-fi.py's test
         verdict = ofield_bounds(cap, log, verdict, notes)
     if stage == 'gfield':                                  # either its rule against lavapipe or the model with the console's filter
@@ -354,6 +363,31 @@ def judge(rec, cap, stage, counters, log):
     for t in notes: log('   NOTE  ' + t)
     log('   -> %s' % verdict)
     return verdict
+
+
+def mask_variant(rec, cap, counters, m, mine, log, verdict):
+    """Which of the mask's two kernels the console ran. Stock fi_disocclusion_mask and its half-vector variant
+    (ffx-dm.patch, FSR_DM=1) differ only in a strip near the edges at fast motion, a share too small for the unorm rule
+    to notice. So the other variant runs too, on the same inputs, and where the two differ (determined texels) the
+    console must equal the manifest's kernel in dm_kernel of them. Fewer than dm_min such texels: not told apart
+    (said, not a failure: a capture without fast motion cannot tell). Without the other kernel in the build: skipped."""
+    e = [p for p in rec.recorded if p['label'] == fgcap.STAGE['disocc']['label']][0]
+    other = e['name'][:-len('_dm')] if e['name'].endswith('_dm') else e['name'] + '_dm'
+    if not os.path.exists(os.path.join(ref.FSR_DIR, other + '.json')):
+        log('   kernel variant: %s is not in %s, not compared' % (other, ref.FSR_DIR)); return verdict
+    theirs = run_stage(rec, 'disocc', cap, counters, 0, other)[0]['disocclusion_mask']
+    flat = lambda x: x.reshape(x.shape[:2] + (-1,))
+    con, a, b = flat(cap.items['disocclusion_mask'].a), flat(mine), flat(theirs)
+    diff = m & (a != b).any(-1)
+    n = int(diff.sum())
+    if n < LIMITS['dm_min']:
+        log('   kernel variant: %s and %s differ in %d determined texels: not told apart by this capture' % (e['name'], other, n))
+        return verdict
+    sa, sb = (con[diff] == a[diff]).all(-1).mean(), (con[diff] == b[diff]).all(-1).mean()
+    ok = sa >= LIMITS['dm_kernel']
+    log('   kernel variant: where %s and %s differ (%d determined texels) the console equals %s in %.2f%%, %s in %.2f%% (limit %.0f%%)%s'
+        % (e['name'], other, n, e['name'], 100 * sa, other, 100 * sb, 100 * LIMITS['dm_kernel'], '' if ok else ': the console ran the other one'))
+    return verdict if ok else 'FAIL'
 
 
 def ofield_bounds(cap, log, verdict, notes):
@@ -488,7 +522,9 @@ def check(folder, manifest, log=print, hdr=False):
     M = json.load(open(manifest)) if isinstance(manifest, str) else manifest
     if M.get('seq') != 'fg': raise SystemExit('the manifest is of FSR_SEQ=%s, not fg' % M.get('seq'))
     game = {k: tuple(v) if isinstance(v, list) else v for k, v in M['game'].items()}
-    rec = fgcap.record(game, hdr=hdr)
+    dm = bool(M.get('dm', 0))                              # FSR_DM=1: the mask stage runs fi_disocclusion_mask_dm (ffx-dm.patch)
+    rec = fgcap.record(game, hdr=hdr, dm=dm)
+    if dm: log('FSR_DM=1: the disocclusion mask is judged with its half-vector kernel (fi_disocclusion_mask_dm)')
     if M.get('copy', {}).get('feed'): log('FSR_MV=copy: FSR\'s passes read the copy of the game\'s vectors; game_vectors is that copy as they read it')
     elif hdr: log('NOTE  HDR without FSR_MV=copy: FSR\'s passes read the game\'s vectors at the flip, which hold no vector field in HDR')
     if hdr: log('HDR: the frames, the interpolated picture and the output are 10-bit words; unorm compares 10-bit codes')
@@ -600,8 +636,9 @@ FAULTS = {                                                  # name: (stage that 
 }
 
 
-def simulate(inputs, game, fault, rng, log):
-    """The chain on the PC with the console's truncation and the fault. Returns the Chain."""
+def simulate(inputs, game, fault, rng, log, dm=False):
+    """The chain on the PC with the console's truncation and the fault. Returns the Chain. dm: the mask's half-vector
+    kernel (ffx-dm.patch)."""
     prev, cur, mv, dp = inputs
     T = {'fi_reconstruct_and_dilate': ['dilated_motion_vectors'], 'fi_game_motion_vector_field': ['game_motion_vector_field_x', 'game_motion_vector_field_y'],
          'fi_optical_flow_vector_field': ['optical_flow_motion_vector_field_x', 'optical_flow_motion_vector_field_y'],
@@ -644,9 +681,9 @@ def simulate(inputs, game, fault, rng, log):
             hooks.setdefault(label, []).append(hurt)
             if how == 'stale':                              # another frame pair's fields: the background moved differently
                 sp, sc = np.roll(prev, 9, 1), np.roll(cur, -5, 0)
-                s = Sim(sp, sc, mv[::-1].copy(), dp, game=g, log=lambda *a: None); s.hooks = {}
+                s = Sim(sp, sc, mv[::-1].copy(), dp, game=g, log=lambda *a: None, dm=dm); s.hooks = {}
                 s.run(); stale = s
-    c = Sim(prev, cur, mv, dp, game=g, log=lambda *a: None)
+    c = Sim(prev, cur, mv, dp, game=g, log=lambda *a: None, dm=dm)
     c.hooks = hooks
     return c.run()
 
@@ -690,7 +727,7 @@ def synthetic(c, M, folder):
     open(os.path.join(folder, 'consts.bin'), 'wb').write(bytes(consts))
 
 
-def manifest(W, H, RW, RH, stages, window, game):
+def manifest(W, H, RW, RH, stages, window, game, dm=False):
     """A manifest as tools/fsr/sequence.py writes it for FSR_SEQ=fg (the console's image numbers aside)."""
     imgs, i = [], 0
     for it in fgcap.plan(W, H, RW, RH, stages, window):
@@ -702,7 +739,7 @@ def manifest(W, H, RW, RH, stages, window, game):
                              producer=it['producer'], consumers=it['consumers']))
     rows = fichain.fi_constants(dict(fichain.GAME, **game))
     return dict(seq='fg', width=W, height=H, images=imgs, render=[RW, RH], const_slot=8, counter_slot=14, stages=stages,
-                pyramid_slots=dict(game=12, color=13),
+                pyramid_slots=dict(game=12, color=13), dm=1 if dm else 0,
                 game={k: list(v) if isinstance(v, tuple) else v for k, v in dict(fichain.GAME, **game).items()},
                 constants={r[0]: list(r[1]) for r in rows})
 
@@ -717,7 +754,8 @@ def selftest(args, hdr=False):
     """args: none (a synthetic scene, 640x360), or an FSR_SEQ=in capture folder and its manifest (4K: minutes on
     lavapipe), optionally followed by the manifest of an FSR_SEQ=fg build, whose images the capture then has.
     FG_FAULTS: the faults to try (comma list; "none" for the clean capture alone). FG_GAME (JSON): values of fichain.GAME
-    for the synthetic capture, e.g. {"rect_inset": 2} for the constants of FSR_INSET=2."""
+    for the synthetic capture, e.g. {"rect_inset": 2} for the constants of FSR_INSET=2. FG_DM=1: the chain and the
+    manifest with the mask's half-vector kernel (FSR_DM=1); a given fg manifest decides that by its "dm"."""
     global FILTER, HDR
     FILTER = 'lavapipe'                                     # the captures here are lavapipe's (texture_filter)
     HDR = hdr
@@ -740,8 +778,10 @@ def selftest(args, hdr=False):
         M = json.load(open(args[2]))
         assert M['seq'] == 'fg' and (M['width'], M['height'], tuple(M['render'])) == (W, H, (RW, RH)), 'the fg manifest is of other sizes'
         game = {k: tuple(v) if isinstance(v, list) else v for k, v in M['game'].items()}
+        dm = bool(M.get('dm', 0))
     else:
-        M = manifest(W, H, RW, RH, [s[0] for s in fgcap.STAGES], window, game)
+        dm = os.environ.get('FG_DM', '') not in ('', '0')
+        M = manifest(W, H, RW, RH, [s[0] for s in fgcap.STAGES], window, game, dm)
         json.dump(M, open(os.path.join(out, 'manifest.json'), 'w'), indent=1)
     rng = np.random.default_rng(11)
     bad = []
@@ -749,7 +789,7 @@ def selftest(args, hdr=False):
     faults = list(FAULTS) if faults is None else [] if faults == 'none' else faults.split(',')
     for fault in [None] + faults:
         t = time.time()
-        c = simulate((prev, cur, mv, dp), game, fault, rng, print)
+        c = simulate((prev, cur, mv, dp), game, fault, rng, print, dm)
         folder = os.path.join(out, 'capture-%s' % (fault or 'clean'))
         synthetic(c, M, folder)
         lines = []
@@ -765,7 +805,7 @@ def selftest(args, hdr=False):
         if fault is None:
             print('\n'.join('    ' + l for l in lines if l.lstrip().startswith(('ok', 'FAIL', 'NOTE', '->', 'dilate', 'recon', 'gfield', 'gpyr', 'ofield', 'disocc', 'interp', 'cpyr', 'inpaint', 'check-fi', 'gfield_model', 'second', 'constants', 'counters')) or 'compared' in l))
         if not good: bad.append(fault or 'clean')
-    print('selftest%s %s' % (' (HDR)' if hdr else '', 'ok: the clean capture passes every stage, each fault fails its stage and only that' if not bad else 'FAILED: ' + ', '.join(bad)))
+    print('selftest%s%s %s' % (' (HDR)' if hdr else '', ' (FSR_DM=1)' if dm else '', 'ok: the clean capture passes every stage, each fault fails its stage and only that' if not bad else 'FAILED: ' + ', '.join(bad)))
     return 1 if bad else 0
 
 
