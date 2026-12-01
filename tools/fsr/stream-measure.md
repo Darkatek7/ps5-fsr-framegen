@@ -1498,19 +1498,26 @@ textured character with soft edges, a thin strap and arm gaps, a fence and folia
 
 `tools/fsr/ffx-sil.patch` (on top of `ffx-dm.patch`; its own hunk, in `computeDisocclusionMask` before the two
 `ComputeDepthClip` calls; no other function or file): where the estimate is still the clear value and the field entry is
-a real one (not inpainted), the estimate becomes the depth the entry's high priority encodes. The game field pass sets
+a real one (not inpainted), the estimate for the previous frame's test becomes the depth the entry's high priority
+encodes; the current frame's test keeps the clear value (since sil2, below: no current pixel lands on such a texel, so
+the current frame does not show its content). The game field pass sets
 that priority from the writer's view depth (`getPriorityFactorFromViewSpaceDepth`, P = 1023 / (1 + z^0.33), rounded
 down; a secondary vector's is stored reversed and unpacked back), and in such a band the entry is the background's own
 secondary vector. The nearer end of the bucket (P + 1) is taken, so the background's own taps never count as nearer than
 it; the object's taps (1.7 m against 4 m and more here) still do. Behind `FFX_FRAMEINTERPOLATION_SILHOUETTE`, inert
-without it. Kernels `fi_disocclusion_mask_dm_sil` (PC) and `fi_disocclusion_mask_atlas_dm_sil` (console; 4848 bytes
-against 4696, 10 bindings, 32 lanes, accepted), build.py groups `fisil` and `fiasil`; `FSR_SIL=1` (needs `FSR_DM=1`) in
+without it. Kernels `fi_disocclusion_mask_dm_sil` (PC, 4044 bytes) and `fi_disocclusion_mask_atlas_dm_sil` (console;
+4892 bytes against 4696, 10 bindings, 32 lanes, accepted; the first version's were 4848), build.py groups `fisil` and `fiasil`; `FSR_SIL=1` (needs `FSR_DM=1`) in
 `sequence.py` and `build-test.sh`, `"sil": 1` in the manifest, `FSR_SEQ_SIL` in `fsr_copy.h`, the injector's first line
 names `FSR_SIL=1`; fichain's `sil=True`, fgcap's and check-fg's kernel names follow. Cost: the added code runs only for
 texels with no estimate (one pow and a few operations) in a pass of 0.23 to 0.42 ms; estimated well under 0.01 ms, not
 measured.
 
 ### Numbers (PC, lavapipe; the released chain: DM, border repair, flow lite)
+
+These are of the first version (both tests took the entry's depth), on the synthetic scene as it was then: with the
+foliage moving (nearly) with the fence. `K0=1.0` in today's `tp.py` reproduces the released chain's counts within 10%
+(whole picture 28768 against 30270), the default `K0=0.7` (foliage at 0.7 of the fence's motion) gives 178455. The
+second pass below uses the default. Its numbers replace these where they differ.
 
 Synthetic, pixels off the true mid frame by more than 24 codes, released chain -> with `FSR_SIL`:
 
@@ -1551,7 +1558,129 @@ depth threshold (the 90th percentile of the middle third's depth), which can als
   -57%, +65%, -29%, +16%, -9% across the five motions), so the scene cannot decide it; on the real ones it changes 1000
   to 20000 pixels. Not decided here.
 
+### Second pass: where the change acts away from the character, and sil2 (2026-12-01)
+
+The first version changed many pixels away from the character on the real captures (walkturn 23592 by more than 4 codes,
+strafe-l 6748, walk 5216) without a judgement. `cls.py` (PC tooling, not in the repository) runs the released chain and
+the variant on a capture and marks the render texels whose mask changed ("sites"); every changed display pixel lies
+within 8 texels of a site (none is carried further by the inpainting pyramid). Every site is an estimate hole. Sites by
+place: the character (within 58 texels of the near object), the screen's outer 48 texels, sky (the current frame's depth
+0), other depth edges.
+
+- **What the first version did wrong.** Its sites were mostly secondary field entries (walkturn: 7642 of 7651 near the
+  character, 5592 of 5636 elsewhere), and at 6831 of the near ones and 5148 of the others it newly accepted the CURRENT
+  frame. Traced on walkturn's picket fence (a slat at 0.0276 moving 8.8 render px a frame, the ground behind at 0.0134
+  moving 1.3): the hole beside the slat holds the slat's own secondary vector (the trail it writes from its mid position
+  towards its current one), not the background's. The first version made the estimate the slat's depth, the current
+  frame's sample taken with the slat's vector lies on the ground beside it, is farther than the estimate and so was
+  accepted: a blend of two differently displaced ground samples. A static third-person character writes no secondary
+  vectors, which is why the first synthetic scene never showed it: there the entry is the background's own.
+- **The synthetic analogue with a true mid frame:** tp.py with `OCC=fence` (a near picket fence) and the fence moving
+  faster than the layers behind it (`CM`). Pixels off by more than 24 codes, released / first version / sil2:
+  fence at 60 px, background 20: 224574 / 262968 / 224573; at 40 and 20: 152288 / 157980 / 152284; at 30, background
+  still: 128854 / 152576 / 128854; the fence against the background (-40 and 20): 410480 / 354514 / 336213. The first
+  version was mixed there, not plainly worse: mean error and pixels off by more than 8 fell (nfp60 3.69 -> 3.56), pixels
+  off by more than 24 rose by 4 to 18%.
+- **sil2** (commit f48bf1c): the entry's depth goes to the previous frame's test only. Its sites: no frame newly
+  rejected anywhere, the previous frame newly accepted (walkturn 2060 near, 2109 edge, 1962 other, 32 sky). Pixels
+  changed by more than 4 codes on the real captures, first version -> sil2, near / edge / other / sky: walkturn 17271 /
+  5256 / 18297 / 32 -> 8135 / 4353 / 10118 / 26; strafe-l 4283 / 2704 / 3988 / 50 -> 4281 / 2652 / 3479 / 35; strafe-r
+  4460 / 2746 / 8424 / 9 -> 4127 / 2747 / 4471 / 6; walk 7922 / 4187 / 1023 / 6 -> 5715 / 4183 / 1001 / 6.
+  A third variant (the current frame's test also takes the entry's depth when the entry is primary) won nothing back and
+  is not kept.
+
+Synthetic scenes (today's tp.py, `K0=0.7`), pixels off the true mid frame by more than 24 codes, released / first
+version / sil2, per region (fringe: background whose coverage is soft in one frame, the band's outer end; silband: the
+character's edge and the bands beside it; fenceedge: fence gaps and slat edges away from the character):
+
+| scene | fringe | silband | fenceedge | whole picture |
+|---|---|---|---|---|
+| 20.7 px | 2342 / 999 / 1044 | 12489 / 10714 / 10317 | 157744 / 79117 / 73733 | 178455 / 93303 / 87549 |
+| 61.3 px | 4788 / 4141 / 4468 | 35603 / 34649 / 35177 | 369483 / 336191 / 348972 | 430367 / 394675 / 407360 |
+| 119.6 px | 5879 / 5422 / 5668 | 63981 / 61559 / 62640 | 423262 / 414021 / 400035 | 530182 / 516212 / 503009 |
+| diagonal (43, 32) | 3519 / 3268 / 3295 | 26948 / 26542 / 25995 | 227093 / 231685 / 226783 | 268807 / 273052 / 267450 |
+| walking (3%) | 229 / 80 / 84 | 4948 / 4018 / 3943 | 185550 / 168758 / 162348 | 191715 / 173825 / 167365 |
+| near picket fence, 20.7 px | 14642 / 7234 / 7466 | 57430 / 51900 / 49029 | 103290 / 38898 / 37889 | 179574 / 100173 / 96339 |
+| near picket fence, 36.3 px | 19424 / 19058 / 19236 | 155105 / 156565 / 154737 | 117611 / 110137 / 117526 | 288272 / 281345 / 287812 |
+
+sil2 is on none of these scenes worse than released by this count, in no region. The trade against the first version:
+at 61 and 120 px it keeps about half the first version's gain at the band's outer end and in the fence gaps (the first
+version accepted the current frame there and was right, see "class 4" below), and on the fast near fence it does not
+lose what the first version lost.
+
+Per class (verdicts on sil2):
+
+- **The character** (the target): better. The strafe-l shirt's line (the "none" texels at the band's outer end) is
+  gone as with the first version (crop `res3/crop_strafe-l_s2_near_1700_1200.png`; PC files, not in the repository), the
+  synthetic fringe counts above.
+- **Other depth edges** (fence slats, posts): better where the band is a background moving under a slower or static
+  occluder: walkturn's post loses its doubled edge (`res3/far_walkturn_s2_other_264_1272.png`). Undecided in gaps
+  narrower than the parallax (walkturn's fence gaps: both outputs wrong, differently;
+  `res3/far_walkturn_s2_near_2184_1752.png`). Better on the synthetic fence gaps (fenceedge column).
+- **Screen edge** (cur only -> both: the previous frame now also accepted in the band at the edge): better on the
+  fast-turn scene of "the edge line" (synth2, flow zero, DM against DM + sil2; first version in brackets): pixels off by
+  more than 24, whole picture H+400 362139 -> 354137 (356340), V+150 88441 -> 81273 (81066), V-150 101851 -> 97661
+  (97427), 180/80 184578 -> 168660 (168660); the edge line's own band at H+400 1227 -> 1213 (1261, the first version's
+  one rise); the band at the edge unchanged in every motion. On the real captures undecided: no truth, and the proxy
+  below leans either way (walkturn 24.9 -> 26.4, strafe-l 10.3 -> 4.9).
+- **Sky** (current depth 0): better, and the arithmetic of the first pass was wrong to say nothing changes. The sites
+  are not sky beside the character but texels of thin objects against the sky (wires, a pole, foliage edges: 300 sites
+  in run and turnslow, about 20 to 50 elsewhere), estimate holes whose field entry is the thin object's own primary
+  entry (20 to 265 m). Released shows isolated light blocks beside the wires there (both frames rejected), sil2 does not
+  (`res3/crop_turnslow_s2_sky_1872_624.png`). Synthetic, the far layer at depth 0 (sky with texture moving behind the
+  character and the fence; `SKYDEPTH=0`): fringe 1784 -> 933 (20.7 px), 4396 -> 4077 (61.3 px), near fence 11031 ->
+  6698; whole picture 151546 -> 93073, 389030 -> 389374 (+0.1%; mean error 2.944 -> 2.909), 273530 -> 272815
+  (diagonal). The far layer at a tiny non-zero depth (1e-8: about 4e5 m, between the bucket's end and the sky; 1e-6:
+  45 km): the same numbers as at 6 m within 0.1%.
+- **The proxy on the real captures** (`bgproxy.py`: the previous frame sampled with the vector of the farthest current
+  texel within 16 render texels): with sil2 the flipped pixels ARE previous-frame samples, so "closer" is largely by
+  construction and not a quality number. Its "farther" clusters were looked at (the two crops above): one is a removed
+  doubled edge, one a gap both get wrong.
+
+Class 4, both frames rejected on the side being uncovered: in today's default scene at 61.3 px there are 3972 such
+display pixels in the silband (of 21136 both-rejected there, 14551 of them background that neither frame shows), but
+most of them sit where the fence's and the foliage's parallax crosses the character's (the classification counts only
+the character's coverage). With the foliage moving with the fence (`K0=1.0`) 546 are left. Traced at one of those
+(render row 604, the torso's left edge, background moving 36.8 render px): the five texels before the character's
+dilated edge hold a primary field entry with vector 0 and the character's priority, so both frames are sampled with the
+character's (static) vector over the moving background and both are rejected. Where that entry comes from was not found
+(the nearest character texel is 3 texels past the last of them, and the field's scatter of a static pixel writes
+only its own bilinear footprint). No cure built. The first version accepted the current frame on part of this (h61: 465 of the 748 fringe
+pixels where it beats sil2 are "none -> current only"), which is the share of its gain sil2 gives up.
+
+How slow the motion can be (synthetic, 20.7 px family, released / sil2, fringe pixels off by more than 24): 2 and 4 px a
+frame: no fringe region at all and not one pixel changed by the fix; 7 px: 670 / 1 (the line is there without the fix),
+10 px: 145 / 41, 15 px: 645 / 266. Pixels better / worse by more than 8 codes with sil2: 6044 / 143 (7 px), 871 / 132
+(10 px), 990 / 179 (15 px); the near picket fence at 10 px 4339 / 1699 (4 px: nothing changes). Nothing wrong at 2 to 10
+px a frame that the counts show; the line needs about 5 px a frame or more.
+
+The selftest: `FG_DM=1 FG_SIL=1` failed because the cure left the 640x360 scene almost nothing to inpaint. Its block now
+has a slit of 32 px (commit d3bdec0): background seen through it is visible in neither frame, so inpainting acts with
+and without the fix (weakest fault 1015 texels where it acts with `FG_SIL=1`, limit 200; a slit of 16 px gave 194). Every
+variant passes: default, `FG_DM=1`, `FG_DM=1 FG_OF=off`, `FG_DM=1 FG_SIL=1` with flow full, lite and off,
+`FG_GAME={"rect_inset":2}`, `--hdr` default and `--hdr FG_DM=1 FG_SIL=1 FG_OF=lite`. `check-atlas.py`: the sil2 atlas
+kernel equals the mip-chain one bit for bit, all checks hold.
+
+### Builds h5m, h5s, h5 (sil2, 2026-12-01, not run on the console)
+
+The release options plus `FSR_HUDPREV=1 FSR_SIL=1`: h5m with `FSR_CAP=disocc FSR_WIN=2304x512 FSR_PROF=1` (560 rows,
+c9m's window, needs 221.7 MiB of images: over the limit of 220), h5s with `FSR_CAP=screen`, h5 with the default HUD
+capture. Images 219.0 / 219.0 / 219.7 MiB, sequence 222 MiB, pool cut 256 MiB, lists 3025 / 2417 / 2459 words, the list
+lint ok for each. On the PC, `check-fg.py --selftest --hdr` of run38-in6 through h5m's manifest: the clean capture
+passes, the mask's kernel variant test has 2989 texels where the two kernels differ, the sil kernel 100%, the dm kernel
+0%. With the option off nothing changed: `... FSR_HUDPREV=1 FSR_CAP=screen` without `FSR_SIL` gives dee16566...,
+`tools/docker-build.sh` 097ef177..., a47e9215..., 2f2c94fc....
+
 ### Not checked
+
+- On the console: nothing of FSR_SIL. sil1 (the first version) was never run; h5m, h5s and h5 replace it.
+- GPU time of the extra branch (estimated well under 0.01 ms, not measured: h5m has `FSR_PROF=1`).
+- HDR: all PC numbers are on SDR captures and synthetic 8-bit frames; the mask is depth-only, colour enters only
+  through fi_interpolate's choices.
+- Where class 4's static entry comes from; a cure for gaps narrower than the parallax (inherent to two frames).
+- The edge class on the real captures has no truth (see above).
+
+### First pass's "not checked" (superseded where the second pass says otherwise)
 
 - On the console: nothing of this. What sil1 should show, HDR as f1: first line ending `FSR_DM=1, FSR_SIL=1,
   FSR_BORDER=repair, FSR_OF=lite)`, the same list length as f1 (2367 words), the copy armed by itself, the game
