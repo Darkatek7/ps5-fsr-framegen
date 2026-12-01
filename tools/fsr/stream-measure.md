@@ -1499,11 +1499,12 @@ textured character with soft edges, a thin strap and arm gaps, a fence and folia
 `tools/fsr/ffx-sil.patch` (on top of `ffx-dm.patch`; its own hunk, in `computeDisocclusionMask` before the two
 `ComputeDepthClip` calls; no other function or file): where the estimate is still the clear value and the field entry is
 a real one (not inpainted), the estimate for the previous frame's test becomes the depth the entry's high priority
-encodes; the current frame's test keeps the clear value (since sil2, below: no current pixel lands on such a texel, so
-the current frame does not show its content). The game field pass sets
+encodes; the current frame's test keeps the clear value (since sil2, below: where the occluder moves faster than the
+background the entry is the occluder's own, and with its depth the current frame's sample beside the occluder was
+accepted). The game field pass sets
 that priority from the writer's view depth (`getPriorityFactorFromViewSpaceDepth`, P = 1023 / (1 + z^0.33), rounded
-down; a secondary vector's is stored reversed and unpacked back), and in such a band the entry is the background's own
-secondary vector. The nearer end of the bucket (P + 1) is taken, so the background's own taps never count as nearer than
+down; a secondary vector's is stored reversed and unpacked back), and in such a band beside a static or slower object
+the entry is the background's own secondary vector. The nearer end of the bucket (P + 1) is taken, so the background's own taps never count as nearer than
 it; the object's taps (1.7 m against 4 m and more here) still do. Behind `FFX_FRAMEINTERPOLATION_SILHOUETTE`, inert
 without it. Kernels `fi_disocclusion_mask_dm_sil` (PC, 4044 bytes) and `fi_disocclusion_mask_atlas_dm_sil` (console;
 4892 bytes against 4696, 10 bindings, 32 lanes, accepted; the first version's were 4848), build.py groups `fisil` and `fiasil`; `FSR_SIL=1` (needs `FSR_DM=1`) in
@@ -1603,19 +1604,26 @@ character's edge and the bands beside it; fenceedge: fence gaps and slat edges a
 | near picket fence, 20.7 px | 14642 / 7234 / 7466 | 57430 / 51900 / 49029 | 103290 / 38898 / 37889 | 179574 / 100173 / 96339 |
 | near picket fence, 36.3 px | 19424 / 19058 / 19236 | 155105 / 156565 / 154737 | 117611 / 110137 / 117526 | 288272 / 281345 / 287812 |
 
-sil2 is on none of these scenes worse than released by this count, in no region. The trade against the first version:
+By this count sil2 is worse than released in no region of these scenes. Over every synthetic run of this pass and every
+region the exceptions are: one pixel (119.6 px, background neither frame shows), 3 and 4 pixels with the near fence
+moving against the background (`CM=-40`, region "only one frame shows it", 5200 pixels): there the mean error rises from
+82 to 111 and 2400 of the 5200 pixels are worse by more than 8 codes, none better: released smears the gap between two
+pickets by inpainting, sil2 accepts the previous frame and draws its (wrong) content sharp (the first version did the
+same); with the far layer at depth 0, the fence gaps away from the character 330585 -> 331424 (61.3 px), 231622 ->
+231685 (diagonal), 66049 -> 66129 (`CM=-40`), with lower or equal mean error. The trade against the first version:
 at 61 and 120 px it keeps about half the first version's gain at the band's outer end and in the fence gaps (the first
 version accepted the current frame there and was right, see "class 4" below), and on the fast near fence it does not
 lose what the first version lost.
 
 Per class (verdicts on sil2):
 
-- **The character** (the target): better. The strafe-l shirt's line (the "none" texels at the band's outer end) is
-  gone as with the first version (crop `res3/crop_strafe-l_s2_near_1700_1200.png`; PC files, not in the repository), the
+- **The character** (the target): better. The strafe-l shirt's line (the "none" texels at the band's outer end) and
+  the dark fragments under walk's forearm are gone as with the first version (crops
+  `res3/crop_strafe-l_s2_near_1700_1200.png`, `res3/z_walk_s2_1250_1380.png`; PC files, not in the repository), the
   synthetic fringe counts above.
 - **Other depth edges** (fence slats, posts): better where the band is a background moving under a slower or static
-  occluder: walkturn's post loses its doubled edge (`res3/far_walkturn_s2_other_264_1272.png`). Undecided in gaps
-  narrower than the parallax (walkturn's fence gaps: both outputs wrong, differently;
+  occluder: walkturn's post loses its doubled edge (`res3/far_walkturn_s2_other_264_1272.png`). Worse in gaps between
+  near pickets moving against the background (synthetic, above). Undecided in gaps narrower than the parallax (walkturn's fence gaps: both outputs wrong, differently;
   `res3/far_walkturn_s2_near_2184_1752.png`). Better on the synthetic fence gaps (fenceedge column).
 - **Screen edge** (cur only -> both: the previous frame now also accepted in the band at the edge): better on the
   fast-turn scene of "the edge line" (synth2, flow zero, DM against DM + sil2; first version in brackets): pixels off by
@@ -1643,16 +1651,21 @@ most of them sit where the fence's and the foliage's parallax crosses the charac
 the character's coverage). With the foliage moving with the fence (`K0=1.0`) 546 are left. Traced at one of those
 (render row 604, the torso's left edge, background moving 36.8 render px): the five texels before the character's
 dilated edge hold a primary field entry with vector 0 and the character's priority, so both frames are sampled with the
-character's (static) vector over the moving background and both are rejected. Where that entry comes from was not found
-(the nearest character texel is 3 texels past the last of them, and the field's scatter of a static pixel writes
-only its own bilinear footprint). No cure built. The first version accepted the current frame on part of this (h61: 465 of the 748 fringe
+character's (static) vector over the moving background and both are rejected. The entry comes from the character one to
+five rows above (the strap's end: character depth at those columns in rows 598 to 602): the depth dilation (3x3) and the
+field's four-tap write carry its static vector one or two texels past its edge, onto the moving background. A cure would
+change the dilation or the field's write for every pixel; not built. The first pass's "about 3000" were a count of
+another kind (old `res/h61.json`: decision "none" in the region "only one frame shows it", 3308 with a secondary entry
+and 805 with a primary one, both sides of the character). The first version accepted the current frame on part of this (h61: 465 of the 748 fringe
 pixels where it beats sil2 are "none -> current only"), which is the share of its gain sil2 gives up.
 
 How slow the motion can be (synthetic, 20.7 px family, released / sil2, fringe pixels off by more than 24): 2 and 4 px a
 frame: no fringe region at all and not one pixel changed by the fix; 7 px: 670 / 1 (the line is there without the fix),
-10 px: 145 / 41, 15 px: 645 / 266. Pixels better / worse by more than 8 codes with sil2: 6044 / 143 (7 px), 871 / 132
-(10 px), 990 / 179 (15 px); the near picket fence at 10 px 4339 / 1699 (4 px: nothing changes). Nothing wrong at 2 to 10
-px a frame that the counts show; the line needs about 5 px a frame or more.
+10 px: 145 / 41, 15 px: 645 / 266 (not monotonic: where the line falls depends on the sub-texel phase of the motion).
+Pixels better / worse by more than 8 codes with sil2: 6044 / 143 (7 px), 871 / 132 (10 px), 990 / 179 (15 px); the near
+picket fence at 10 px 4339 / 1699 (4 px: nothing changes). The 1699 were looked at: a one-pixel light line at a picket's
+edge, which released has as well at another place (`res3/rcrop_nfslow10_all_66_1461.png`); the 143 and 132 were not.
+Between 4 and 7 px a frame the line appears (inferred from those two runs; 5 and 6 px not run).
 
 The selftest: `FG_DM=1 FG_SIL=1` failed because the cure left the 640x360 scene almost nothing to inpaint. Its block now
 has a slit of 32 px (commit d3bdec0): background seen through it is visible in neither frame, so inpainting acts with
@@ -1677,31 +1690,11 @@ passes, the mask's kernel variant test has 2989 texels where the two kernels dif
 - GPU time of the extra branch (estimated well under 0.01 ms, not measured: h5m has `FSR_PROF=1`).
 - HDR: all PC numbers are on SDR captures and synthetic 8-bit frames; the mask is depth-only, colour enters only
   through fi_interpolate's choices.
-- Where class 4's static entry comes from; a cure for gaps narrower than the parallax (inherent to two frames).
+- A cure for class 4 (the dilated static entry) and for gaps narrower than the parallax (inherent to two frames).
 - The edge class on the real captures has no truth (see above).
-
-### First pass's "not checked" (superseded where the second pass says otherwise)
-
-- On the console: nothing of this. What sil1 should show, HDR as f1: first line ending `FSR_DM=1, FSR_SIL=1,
-  FSR_BORDER=repair, FSR_OF=lite)`, the same list length as f1 (2367 words), the copy armed by itself, the game
-  unharmed; with `FSR_CAP=screen` while strafing past a fence, no outline repeated half the motion beside the character.
-- The atlas kernel (the one the payload carries) runs on lavapipe in `check-atlas.py`, which now also compares
-  `fi_disocclusion_mask_dm_sil` with `fi_disocclusion_mask_atlas_dm_sil` (bit for bit equal at 4K and at the odd size,
-  also on an estimate with holes, where the sil kernel differs from `_dm` in 63827 and 234 texels: its branch runs). All
-  numbers above come from the mip-chain kernel.
-- `check-fg.py --selftest` with `FG_DM=1 FG_SIL=1 FG_OF=lite` (new: `FG_SIL`): the clean capture passes every stage, the
-  mask's kernel variant test tells the two kernels apart (1227 texels, 100% sil, 0% dm), and every fault fails its own
-  stage; with the faults "constant" and "stale" the inpainting stage is in addition "inconclusive" (123 texels where it
-  acts, limit 200): with the cure the 640x360 scene has almost nothing left to inpaint. The same selftest without
-  `FG_SIL` passes as before. On the console the test is `mask_variant` on a sil1 capture.
-- Sky: the sky's depth is 0 as well, so the new branch also runs where the estimate is real sky. There the field entry's
-  priority (P = 14 for 4.2e5 m) gives about 3.4e5 m, and no tap lies between that and the sky's own 4.2e5 m: by the
-  arithmetic nothing changes; no capture with sky beside the character was looked at.
-- The slowest motion run was 20.7 px a frame; how slow the line still appears is not measured.
-- What is left beside a silhouette, stock FSR in both versions: the antialiased edge itself takes its background from
-  the wrong frame (the largest share of the remaining error), thin gaps that neither frame shows are inpainted, and a
-  rest of both-rejected texels on the uncovered side (about 3000 pixels at 61 px a frame on the synthetic scene) whose
-  cause was not traced.
+- A static sky (pure strafing with the far layer not moving, `K0=0`) was not run; the sky runs move it at 0.7.
+- The first pass's synthetic table (above) is of the first version and an older scene; it is kept for the record, the
+  second pass's numbers replace it.
 
 ## The strip beside the minimap (`FSR_HUDFALL=1`, h6s)
 

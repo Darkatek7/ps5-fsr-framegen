@@ -13,13 +13,13 @@ frame's sample lying on the object's edge, and inpainting smears it: a thin cont
 half the motion away from it (the doubled outline seen while strafing and walking). The field entry at such a texel
 is the background's own (a secondary vector), and its high priority encodes the writer's view depth
 (getPriorityFactorFromViewSpaceDepth): use the nearer end of that priority bucket as the estimate. The background's
-taps are then not nearer than it, the object's taps still are. Only the previous frame's test takes that estimate: the
-current frame's keeps the clear value (no current pixel lands here, so the current frame cannot show the texel's
-content). A first version gave both tests the estimate; where the occluder moves faster than the background (a near
-fence while strafing) the entry is the occluder's own secondary vector, and the current frame's sample, taken with that
-vector beside the occluder, was then accepted and blended in. That was mixed (fewer pixels off by more than 8 codes,
-more off by more than 24); this version is on no synthetic scene worse than stock FSR by the second count
-(stream-measure.md, "The contour line beside a near object").
+taps are then not nearer than it, the object's taps still are. That holds for a static or slower object; where the
+object moves faster than the background (a near fence while strafing) the entry is the object's own secondary vector.
+Only the previous frame's test takes the estimate, the current frame's keeps the clear value: a first version gave it
+to both, and the current frame's sample, taken with the object's vector beside it, was then accepted and blended in
+(mixed: fewer pixels off by more than 8 codes, more off by more than 24). This version gives up the cases where
+accepting the current frame was right (part of the uncovered side, beside a static object with a dilated edge).
+Measured: stream-measure.md, "The contour line beside a near object".
 Everything is behind FFX_FRAMEINTERPOLATION_SILHOUETTE; without it the shaders preprocess to the same text. Only
 fi_disocclusion_mask changes.
 
@@ -39,10 +39,10 @@ diff --git a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation
 +    // away from the object. The field entry here was written by a real surface, and its high priority encodes that
 +    // surface's view depth (getPriorityFactorFromViewSpaceDepth, P = HIGH_MAX / (1 + z^0.33), stored rounded down):
 +    // the nearer end of that bucket is the depth estimate for the previous frame's test, so the background's own taps
-+    // never count as nearer than it. The current frame's test keeps the clear value: no current pixel lands here, so
-+    // the current frame does not show this texel's content. Where the occluder moves faster than the background (a
-+    // near fence while strafing) the entry is the occluder's own secondary vector, and with its depth the current
-+    // frame's sample (taken with the occluder's vector, beside it on the background) would be accepted and blended in.
++    // never count as nearer than it. The current frame's test keeps the clear value: where the occluder moves faster
++    // than the background (a near fence while strafing) the entry is the occluder's own secondary vector, and with its
++    // depth the current frame's sample (taken with the occluder's vector, beside it on the background) would be
++    // accepted and blended in.
 +    FfxFloat32 fPreviousDepthEstimate = fDilatedDepth;
 +#if FFX_FRAMEINTERPOLATION_OPTION_INVERTED_DEPTH
 +    const FfxBoolean bNoDepthEstimate = fDilatedDepth <= 0.0f;
