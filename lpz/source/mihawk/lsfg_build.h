@@ -18,9 +18,34 @@ static const struct lp_pipe LP50, LP65, LP75, LQ50, LPCAP, VGP, LH50, LG50;
 #include "../lsfg/lsfg_pipe_lg50.h"
 #endif
 #include "../lsfg/lsfg_pipe_mg.h"
+#ifdef LPZ_FSR
+/* FSR test build (-DLPZ_FSR -I<out/fsr>): type 10 is the sequence tools/fsr/build-test.sh generates, "modo=fsrteste" */
+#include "lsfg_pipe_ft.h"
+#ifdef FSR_HOOK_MARKER
+#include "uphook.h"   /* tools/fsr: the marker area in the mark page */
+#endif
+#ifdef FSR_PROF
+#ifdef FSR_HOOK_MARKER
+#error "FSR_PROF and FSR_HOOK=marker both use the mark page from 0x400"
+#endif
+#define FSR_PROF_AREA 0x400ULL   /* FSR_PROF=1: the GPU clock after pass i at mark + 0x400 + 8 i (LPZ uses +0..0x217) */
+#endif
+#ifdef FSR_HOOK_COPY
+#include "uphook.h"   /* tools/fsr: the copy's control area */
+#include "fsr_copy.h" /* out/fsr, written by tools/fsr/sequence.py: its images and passes */
+#endif
+#endif
 /* tipos: 1..3 = performance 50/65/75%, 4 = qualidade 50% */
-static const struct lp_pipe *const LP_PIPES[] = {&LP50, &LP65, &LP75, &LQ50, &LPCAP, &VGP, &LH50, &LG50, &MG};   /* 5 captura, 6 vetores do jogo, 7 hibrido, 8 Lossless + Guard */
+static const struct lp_pipe *const LP_PIPES[] = {&LP50, &LP65, &LP75, &LQ50, &LPCAP, &VGP, &LH50, &LG50, &MG   /* 5 captura, 6 vetores do jogo, 7 hibrido, 8 Lossless + Guard */
+#ifdef LPZ_FSR
+  , &FT
+#endif
+};
+#ifdef LPZ_FSR
+#define LP_NPIPES 10  /* 10 = FSR test */
+#else
 #define LP_NPIPES 9   /* 9 = MihawkGen + Guard */
+#endif
 #define LP_NVAR 3
 static const struct lp_pipe *g_lp = &MG;
 
@@ -29,6 +54,10 @@ static uint64_t g_gen2; static int g_dbl_tbl;   /* 4o buffer de tela (boot3 da P
 /* texturas do jogo achadas na memoria (-20 vetores de movimento, -21 profundidade): lidas como 32_UINT */
 #define NEXT 7   /* 0 vetores, 1 profundidade, 2..5 candidatas a cena sem HUD, 6 a outra candidata a profundidade */
 static uint64_t g_ext_addr[NEXT]; static uint32_t g_ext_w[NEXT], g_ext_h[NEXT], g_ext_sw[NEXT], g_ext_desc[NEXT][8], g_ext_fmt[NEXT], g_ext_n[NEXT];
+#ifdef LPZ_FSR
+static uint32_t g_fsr_var[2][8], g_fsr_var_n[2];
+static uint32_t g_fsr_hook[4][8];   /* the descriptors the game gave its upscaler (tools/fsr/upinject.h): -44 motion vectors, -45 depth, -46 and -47 other motion vector descriptors */
+#endif
 static void lp_image_desc(uint32_t *d, int ref, int k) {
   if (ref == -1) tdesc(d, g_game[1 - k], 3840, 2160, 1, g_disp_fmt, 27);       /* quadro anterior */
   else if (ref == -2) tdesc(d, g_game[k], 3840, 2160, 1, g_disp_fmt, 27);      /* quadro atual */
@@ -36,14 +65,42 @@ static void lp_image_desc(uint32_t *d, int ref, int k) {
   else if (ref <= -20 && ref > -20 - NEXT) {
     int e = -20 - ref;
     if (g_ext_addr[e]) { for (int j = 0; j < 8; j++) d[j] = g_ext_desc[e][j]; }   /* o descritor do proprio jogo (com a compressao) */
-    else { const struct lp_image *im = &g_lp->images[g_lp->null_img]; tdesc(d, lp_img_addr(g_lp->null_img), im->w, im->h, 1, 20, im->sw); }
+    else { const struct lp_image *im = &g_lp->images[g_lp->null_img]; tdesc(d, lp_img_addr(g_lp->null_img), im->w, im->h, 1, 20, im->sw);
+#if defined(LPZ_FSR) && defined(FSR_HUD_LAYER)
+      /* FSR_HUD=layer (tools/fsr/ffx-hud.patch): no HUD layer found, so every channel select 0: "no HUD" everywhere,
+       * whatever the zero image's missing channels would read */
+      if (ref == -22 && g_lp == &FT) d[3] &= ~0xfffu;
+#endif
+    }
   }
+#ifdef LPZ_FSR
+  else if (ref <= -44 && ref >= -47) {   /* FSR test: a texture as the game handed it to its upscaler */
+    const uint32_t *v = g_fsr_hook[-44 - ref];
+    if (v[3]) { for (int j = 0; j < 8; j++) d[j] = v[j]; }
+    else { const struct lp_image *im = &g_lp->images[g_lp->null_img]; tdesc(d, lp_img_addr(g_lp->null_img), im->w, im->h, 1, 20, im->sw); } }
+  else if (ref == -42 || ref == -43) {   /* FSR test: another descriptor the game has for its motion vector texture (ext_scan) */
+    const uint32_t *v = g_fsr_var[-42 - ref];
+    if (v[3]) { for (int j = 0; j < 8; j++) d[j] = v[j]; }
+    else { const struct lp_image *im = &g_lp->images[g_lp->null_img]; tdesc(d, lp_img_addr(g_lp->null_img), im->w, im->h, 1, 20, im->sw); } }
+  else if (ref == -41) {   /* FSR test: the game's motion vectors read as plain texels, the descriptor's compression switched off */
+    for (int j = 0; j < 8; j++) d[j] = g_ext_desc[0][j];
+    d[6] &= ~((1u << 21) | 0xff000000u); d[7] = 0; }
+  else if (ref == -40) {   /* FSR test: a texture that reads 1 in every channel: the zero image with all four channel selects "one" */
+    const struct lp_image *im = &g_lp->images[g_lp->null_img];
+    tdesc(d, lp_img_addr(g_lp->null_img), im->w, im->h, 1, 56, im->sw); d[3] = (d[3] & ~0xfffu) | 0x249u; }
+#endif
   else { const struct lp_image *im = &g_lp->images[ref]; uint32_t ly = im->fmt >> 16;   /* camadas nos bits altos do formato */
          uint32_t fmt = im->fmt & 0xffffu;
          if (g_hdr && fmt == 56) {          /* HDR: our colour images are 10-bit like the display buffers (see image_desc in main.c) */
            int cap = 0; for (int j = 0; j < 8; j++) if (g_lp->cap_img[j] && g_lp->cap_img[j] == ref) cap = 1;   /* captures stay 8-bit (read on the PC) */
            if (!cap) fmt = g_disp_fmt;
          }
+#ifdef LPZ_FSR
+         /* FSR's flow vectors are the first two-channel images here. With the channel selects X, Y, Z, W every store of
+          * two values left the second channel 0; with X, Y, 0, 1 it is written (both measured on the console). */
+         if (g_lp == &FT && ((fmt >= 14 && fmt <= 19) || (fmt >= 23 && fmt <= 29))) {   /* 8_8_* and 16_16_* */
+           tdesc(d, lp_img_addr(ref), im->w, im->h, ly ? ly : 1, fmt, im->sw); d[3] = (d[3] & ~0xfffu) | 0x22cu; return; }
+#endif
          tdesc(d, lp_img_addr(ref), im->w, im->h, ly ? ly : 1, fmt, im->sw); }
 }
 /* layout do RADV: U (uniform) 16 B, P (sampler) 16 B, B (storage buffer) 16 B, T (sampled image) 64 B, I (storage image) 32 B;
@@ -63,8 +120,14 @@ static void lp_build_table(uint32_t *t, const struct lp_pass *p, int k) {
     if (ty == 'U') {                                    /* constantes do LSFG (48 bytes cada) */
       uint64_t a = g_va + g_lp->off_const + (uint64_t)(-100 - ref) * 48;
       d[0] = (uint32_t)a; d[1] = (uint32_t)(a >> 32) & 0xffff; d[2] = 48; d[3] = 0x31016facu; at += 16;
+#ifdef LPZ_FSR      /* FSR's constant buffers are up to 192 bytes, in consecutive slots: the range runs to the end of the constants */
+      if (g_lp == &FT) d[2] = g_lp->consts_len - (uint32_t)(-100 - ref) * 48;
+#endif
     } else if (ty == 'B') {                             /* buffer: do menu (texto + fonte) ou uma imagem nossa usada crua */
       uint64_t a = ref >= 0 ? lp_img_addr(ref) : g_va + g_lp->off_ui; uint32_t sz = ref >= 0 ? g_lp->images[ref].size : 4096 + FONT_LEN;
+#ifdef LPZ_FSR      /* FSR's counters: a storage buffer in a constant slot, so that it starts with what was uploaded */
+      if (ref <= -100) { a = g_va + g_lp->off_const + (uint64_t)(-100 - ref) * 48; sz = 48; }
+#endif
       d[0] = (uint32_t)a; d[1] = (uint32_t)(a >> 32) & 0xffff; d[2] = sz; d[3] = 0x31016facu; at += 16;
     } else if (ty == 'P') {                             /* sampler linear: 0 borda preta, 1 borda branca, 2 borda (edge) */
       uint32_t clamp = ref == 2 ? 2u : 6u;
@@ -100,6 +163,27 @@ static uint32_t *lp_emit(uint32_t *at, const struct lp_pass *p, uint64_t table, 
   at[0] = 0xc0000000u | (0x46u << 8); at[1] = 0x407u; at += 2;
   return barrier(at, mk, val);
 }
+#if defined(LPZ_FSR) && defined(FSR_HOOK_COPY)
+/* FSR_HOOK=copy: the tags of both copy images (struct fsr_cp_gpu.tag) and the GPU clock into a struct fsr_cp_flip */
+static uint32_t *gpu_ts(uint32_t *at, uint64_t a);
+#ifdef FSR_CP_CLEAR
+static uint32_t *fsr_cp_copy64(uint32_t *at, uint64_t from, uint64_t to, uint32_t n) {   /* n 64-bit words, memory -> memory */
+  for (uint32_t q = 0; q < n; q++, from += 8, to += 8) {
+    at[0] = 0xc0044000u; at[1] = 1u | (5u << 8) | (1u << 16) | (1u << 20);   /* COPY_DATA memory -> memory, 64 bits, confirmed */
+    at[2] = (uint32_t)from; at[3] = (uint32_t)(from >> 32); at[4] = (uint32_t)to; at[5] = (uint32_t)(to >> 32); at += 6;
+  }
+  return at;
+}
+#endif
+static uint32_t *fsr_cp_tags(uint32_t *at, uint64_t ctl, uint64_t rec) {
+  for (uint32_t s = 0; s < FSR_CP_NSLOT; s++) {
+    uint64_t tag = ctl + FSR_CP_GPU + s * sizeof(struct fsr_cp_gpu) + __builtin_offsetof(struct fsr_cp_gpu, tag), dst = rec + 8 * s;
+    at[0] = 0xc0044000u; at[1] = 1u | (5u << 8) | (1u << 16) | (1u << 20);   /* COPY_DATA memory -> memory, 64 bits, confirmed */
+    at[2] = (uint32_t)tag; at[3] = (uint32_t)(tag >> 32); at[4] = (uint32_t)dst; at[5] = (uint32_t)(dst >> 32); at += 6;
+  }
+  return gpu_ts(at, rec + __builtin_offsetof(struct fsr_cp_flip, clock));
+}
+#endif
 /* lista de um quadro: k = buffer atual, h = variante de historico (frame % 3); solo = so contador+menu */
 /* relogio da GPU (64 bits) gravado quando o trabalho anterior termina: RELEASE_MEM com DATA_SEL = 3 */
 static uint32_t *gpu_ts(uint32_t *at, uint64_t a) {
@@ -112,6 +196,25 @@ static uint32_t lp_build_stream(uint32_t *w, int k, int h, int solo, uint32_t *o
   uint32_t *at = w, v[4], val = 0x1000;
   at = barrier(at, mk, val++);
   if (!solo) at = gpu_ts(at, mk + 0x200);              /* tempo: comeco da nossa lista (o jogo ja terminou o quadro) */
+#if defined(LPZ_FSR) && defined(FSR_HOOK_MARKER)
+  if (!solo && g_lp == &FT) {   /* FSR_HOOK=marker: the newest upscaler marker done when this list began, into its record */
+    uint64_t last = mk + FSR_MK_AREA + FSR_MK_LAST, rec = mk + FSR_MK_AREA + FSR_MK_FLIP + (uint64_t)(k * LP_NVAR + h) * 16;
+    at[0] = 0xc0044000u; at[1] = 1u | (5u << 8) | (1u << 16) | (1u << 20);   /* COPY_DATA memory -> memory, 64 bits, confirmed */
+    at[2] = (uint32_t)last; at[3] = (uint32_t)(last >> 32); at[4] = (uint32_t)rec; at[5] = (uint32_t)(rec >> 32); at += 6;
+    at = gpu_ts(at, rec + 8);
+  }
+#endif
+#if defined(LPZ_FSR) && defined(FSR_HOOK_COPY)
+  uint64_t cpctl = lp_img_addr(FSR_CP_CTL_IMG);
+  if (!solo && g_lp == &FT) {   /* FSR_HOOK=copy: both copy images' tags as this list found them, into its record */
+    at = fsr_cp_tags(at, cpctl, cpctl + FSR_CP_FLIP + (uint64_t)(k * LP_NVAR + h) * sizeof(struct fsr_cp_flip));
+#ifdef FSR_CP_CLEAR /* and with the tags the list before found after its clear of the copy image: fresh or not (upinject.h) */
+    uint64_t fr = cpctl + FSR_CP_FRESH + (uint64_t)(k * LP_NVAR + h) * sizeof(struct fsr_cp_fresh);
+    at = fsr_cp_copy64(at, cpctl + FSR_CP_CLEARED, fr, FSR_CP_NSLOT);
+    at = fsr_cp_tags(at, cpctl, fr + __builtin_offsetof(struct fsr_cp_fresh, now));
+#endif
+  }
+#endif
   /* ACQUIRE_MEM: invalida os caches escalar (K$, onde ficam as tabelas de descritores), vetorial e GL1,
    * para valer na hora uma tabela refeita pelo injetor (ex.: texturas do jogo achadas depois) */
   at[0] = 0xc0065800u; at[1] = 0; at[2] = 0xffffffffu; at[3] = 0xffffffu; at[4] = 0; at[5] = 0; at[6] = 0xa; at[7] = (1u << 7) | (1u << 8) | (1u << 9); at += 8;
@@ -134,12 +237,28 @@ static uint32_t lp_build_stream(uint32_t *w, int k, int h, int solo, uint32_t *o
     if (p->mode == 8 && g_vg_stage >= 2) continue;
     if (p->mode == 9 && g_vg_stage < 2) continue;
     if (p->mode >= 5 && p->mode <= 7 && p->mode != 5 + h) continue;
+#if defined(LPZ_FSR) && defined(FSR_HOOK_COPY)
+    if (p->mode == 11) continue;                          /* the copy's passes: only their tables (tools/fsr/upinject.h) */
+#endif
     uint64_t table = g_va + g_lp->off_tables + ((uint64_t)(k * LP_NVAR + h) * g_lp->npasses + i) * (uint64_t)g_lp->table_sz;
     static const uint32_t zero3[3] = {0, 0, 0};
     int npush = (int)g_lp->kernels[p->k].npush;           /* overlay: 3 push (valores entram a cada quadro) */
     if (!solo && !ts_mid && p->push[0] == 0xEEEE0001u) { at = gpu_ts(at, mk + 0x208); ts_mid = 1; }   /* tempo: comeco da parte com vetores */
     if (p->cap == 2 && g_lp->xpush) { at = lp_emit(at, p, table, mk, val++, g_lp->xpush + 8 * i, npush); continue; }   /* MihawkGen: push fixos */
     if (p->cap && !cap[0]) cap[0] = (uint32_t)(at - w);              /* comeco da secao de captura */
+#if defined(LPZ_FSR) && defined(FSR_HOOK_COPY)
+    if (p->cap && cap[0] == (uint32_t)(at - w) && g_lp == &FT) {  /* the copies' tags as the capture found them (in the section) */
+      at = fsr_cp_tags(at, cpctl, cpctl + FSR_CP_CAPREC);
+#ifdef FSR_CP_FEED  /* FSR_MV=copy: and this list's own record from its start, which later lists overwrite: whether a copy
+                     * landed while FSR's passes read the copy image (tools/fsr/check-copy.py) */
+      for (uint32_t q = 0; q < sizeof(struct fsr_cp_flip) / 8; q++) {
+        uint64_t from = cpctl + FSR_CP_FLIP + (uint64_t)(k * LP_NVAR + h) * sizeof(struct fsr_cp_flip) + 8 * q, to = cpctl + FSR_CP_CAPLIST + 8 * q;
+        at[0] = 0xc0044000u; at[1] = 1u | (5u << 8) | (1u << 16) | (1u << 20);   /* COPY_DATA memory -> memory, 64 bits, confirmed */
+        at[2] = (uint32_t)from; at[3] = (uint32_t)(from >> 32); at[4] = (uint32_t)to; at[5] = (uint32_t)(to >> 32); at += 6;
+      }
+#endif
+    }
+#endif
     uint32_t pext[6] = {2560, 1440, 0, 0, 0, 0};
     if (npush > 0 && npush <= 6) for (int j = 0; j < npush; j++) {    /* tamanho da textura do jogo, trocado na hora */
       uint32_t v = p->push[j]; pext[j] = v == 0xEEEE0001u ? g_ext_w[0] : v == 0xEEEE0002u ? g_ext_h[0] : v;
@@ -149,8 +268,18 @@ static uint32_t lp_build_stream(uint32_t *w, int k, int h, int solo, uint32_t *o
     if (npush == 2 && p->ref[0] <= -20 && p->ref[0] >= -21 && !(p->push[0] & 0x80000000u)) {   /* bit 31: push fixo (gravacao) */ int e = -20 - p->ref[0]; if (g_ext_w[e]) { pext[0] = g_ext_w[e]; pext[1] = g_ext_h[e]; } }
     at = lp_emit(at, p, table, mk, val++, npush == 6 ? p->push : npush == 2 ? pext : zero3, npush);   /* boxcopy: 6 push fixos */
     if (p->cap) cap[1] = (uint32_t)(at - w) - cap[0];
+#if defined(LPZ_FSR) && defined(FSR_PROF)
+    /* FSR_PROF=1: the GPU clock once this pass is done (lp_emit ended with a barrier), at its index: tools/fsr/upinject.h */
+    if (!solo && g_lp == &FT && !p->cap) at = gpu_ts(at, mk + FSR_PROF_AREA + 8ull * i);
+#endif
     if (npush == 3 && *ovn < 3) ov[(*ovn)++] = (uint32_t)(g_push_at - w);
   }
+#if defined(LPZ_FSR) && defined(FSR_HOOK_COPY) && defined(FSR_CP_CLEAR)
+  /* FSR_MV=copy: the copy image was cleared by the list's last pass (tools/fsr/sequence.py); the tags now are what the
+   * next list compares with: a newer one there means a copy landed after this clear */
+  if (!solo && g_lp == &FT) for (uint32_t s = 0; s < FSR_CP_NSLOT; s++)
+    at = fsr_cp_copy64(at, cpctl + FSR_CP_GPU + s * sizeof(struct fsr_cp_gpu) + __builtin_offsetof(struct fsr_cp_gpu, tag), cpctl + FSR_CP_CLEARED + 8 * s, 1);
+#endif
   if (!solo) at = gpu_ts(at, mk + 0x210);              /* tempo: fim da nossa lista */
   if (g_lp->scr_wave && !solo) {                       /* LOAD_SH_REG: devolve o valor do jogo */
     at[0] = 0xc0035f00u; at[1] = (uint32_t)save; at[2] = (uint32_t)(save >> 32); at[3] = (0xb860u - 0xb000u) >> 2; at[4] = 1; at += 5;

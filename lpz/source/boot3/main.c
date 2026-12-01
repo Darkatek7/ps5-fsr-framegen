@@ -42,6 +42,11 @@ static void notify(const char *msg) {
 #else
 #define POOL_CUT         0x8000000ULL        /* 128 MB tirados do pool principal */
 #endif
+#ifdef LPZ_FSR   /* FSR test build: its sequence is larger than 96 MiB; tools/fsr/build-test.sh writes the cut it needs */
+#include "fsr_pool.h"
+#undef POOL_CUT
+#define POOL_CUT         FSR_POOL_CUT
+#endif
 static const uint8_t STOCK[10] = {0xb8, 0x50, 0x35, 0x00, 0x00, 0xbb, 0x80, 0x2d, 0x00, 0x00};
 
 static FILE *g_log;
@@ -215,6 +220,9 @@ int main(void) {
   if (r != 0) { int frozen = !kill(pid, SIGSTOP);         /* correcoes do jogo (do desbloqueador) */
     apply_fix_group(pid, CLOSE_FIX, 1, "close_fix (fechar o jogo)");
     apply_fix_group(pid, WEATHER_FIX, 7, "weather_fix (clima)");
+#ifdef LPZ_FSR   /* FSR test: with /data/lpz/fsr_blur the game's motion blur stays on (a late reader of the motion vectors) */
+    if (!access("/data/lpz/fsr_blur", F_OK)) fprintf(g_log, "motion blur: left as the game has it (fsr_blur)\n"); else
+#endif
     apply_fix_group(pid, MB_FIX, 2, "motion blur");
     if (read_native_gfx()) fprintf(g_log, "graficos: nativos (sombras e volumetricos como o jogo vem)\n");
     else apply_fix_group(pid, GFX_FIX, 3, "graficos (sombras, volumetricos)");

@@ -21,6 +21,9 @@ NONE = os.environ.get('LSFG_NONE', '0') == '1'
 MIHAWKG = os.environ.get('LSFG_MIHAWK', '0') == '1'  # MihawkGen + Guard (o MihawkGen gera no lugar do Lossless)
 GUARD = os.environ.get('LSFG_GUARD', '0') == '1' or MIHAWKG    # Lossless + Guard (confere e so corrige o pixel inventado)
 HYB = os.environ.get('LSFG_HYB', '0') == '1' or GUARD        # hibrido: Lossless + bordas refeitas com os vetores do jogo
+FSRT = os.environ.get('LSFG_FSRT')         # FSR test: a script that builds the sequence (tools/fsr/sequence.py)
+FSR_DIR = os.environ.get('LSFG_FSR_DIR', os.path.join(HERE, '..', '..', '..', 'out', 'fsr'))   # kernels built by tools/fsr/build.py
+OUT_DIR = os.environ.get('LSFG_OUT', HERE)          # where the lsfg_pipe_*.h goes
 VG = os.environ.get('LSFG_VG', '0') == '1'          # frame gen com os vetores do jogo (fg/vg), sem o LSFG      # so captura (bancada da frame gen com vetores do jogo), sem o LSFG   # secao de captura (diagnostico) no fim do generate
 # ids dos shaders: qualidade = performance - 23 (lsfg-vk)
 SID = (lambda s: s - 23 if QUALITY and s >= 280 else s)
@@ -33,6 +36,7 @@ VGDIR = os.path.join(HERE, '..', 'vg', 'out')
 MH_NZ = {}                                   # kernels do MihawkGen: tamanho do grupo em z (conv)
 XPUSH = {}                                   # passe -> push fixos (ate 8 dwords) dos kernels do MihawkGen
 def kpath(sid, ext):
+    if isinstance(sid, str) and sid.startswith('fsr_'): return os.path.join(FSR_DIR, '%s.%s' % (sid[4:], ext))
     if isinstance(sid, str) and sid.startswith('vg_'): return os.path.join(VGDIR, '%s.%s' % (sid, ext))
     return os.path.join(MIHAWK, '%s.%s' % (sid, ext)) if sid in EXTRA else os.path.join(HERE, 'out', '%d.%s' % (sid, ext))
 from cache2bin import extract as cache_code
@@ -56,11 +60,12 @@ def kernel_info(sid):
     if str(sid).startswith('vg_'): assert 4 <= (r2 >> 1) & 31 <= 3 + npush, (sid, (r2 >> 1) & 31)   # vg: EW sempre usado (1o push)
     else: assert (r2 >> 1) & 31 == 3 + npush, (sid, (r2 >> 1) & 31)  # user SGPRs: 0, 0, tabela, push
     ls = (8, 8, MH_NZ.get(sid, 1)) if sid in EXTRA else local_size(os.path.join(HERE, 'spv', '%d.spv' % sid))
+    if str(sid).startswith('fsr_'): ls = local_size(kpath(sid, 'spv'))   # FSR passes have their own workgroup sizes
     return dict(sid=sid, code=code, rsrc1=r1, rsrc2=r2, ls=ls, npush=npush, llvm=llvm, scratch=scratch,
                 movk=len(re.findall(r's_movk_i32 imm:-32768', dis)))
 kernels = []; kidx = {}
 def K(sid):
-    if MIHAWKG and isinstance(sid, int): return 0      # MihawkGen + Guard: nada do Lossless (nem precisa dos arquivos dele)
+    if (MIHAWKG or FSRT) and isinstance(sid, int): return 0      # MihawkGen + Guard: nada do Lossless (nem precisa dos arquivos dele)
     sid = SID(sid) if isinstance(sid, int) else sid
     if sid not in kidx:
         kidx[sid] = len(kernels); kernels.append(kernel_info(sid))
@@ -117,7 +122,7 @@ for i in range(MIPS):
 # ---- passes. mode: 2 = sempre (ao vivo); 5 + h = so na variante de historico h; 4 = lista "so o jogo"
 passes = []
 def P(sid, gx, gy, binds, mode=2):
-    if MIHAWKG and isinstance(sid, int): return   # passes do Lossless
+    if (MIHAWKG or FSRT) and isinstance(sid, int): return   # passes do Lossless
     passes.append(dict(k=K(sid), gx=gx, gy=gy, binds=binds, mode=mode))
 g = lambda n, s: (n + (1 << s) - 1) >> s
 
@@ -208,6 +213,10 @@ if NONE:   # sem LSFG: o 3o buffer recebe uma copia do atual; captura em resoluc
     PB(0, 0, 0, 0, EW, EH, PREVD, CAP[4]); passes[-1]['cap'] = 1
     passes.append(dict(k=K('rawdpf'), gx=cd(EW, 8), gy=cd(EH, 8), binds=[T(-21), S(PREVD)], mode=2, push=[EW, EH]))
     CAPW, CAPH = 1600, 1000
+CONSTS_RAW = None; NEED_EXT = 0
+if FSRT:   # FSR test sequences live outside lpz/: LSFG_FSRT names the script (tools/fsr/sequence.py), which runs here and
+           # replaces passes, images, CAP and CONSTS_RAW
+    exec(compile(open(FSRT).read(), FSRT, 'exec'))
 if VG:     # frame gen com os vetores e a profundidade do jogo (-20, -21: descritores do proprio jogo)
     passes.clear(); del images[3:]; CAP = []
     MW, MH = 2624, 1452                                    # maior textura do jogo prevista (res 67%)
@@ -357,9 +366,10 @@ L['TOTAL'] = cd(L['SCRATCH'] + SCR_WAVES * SCR_WAVE, 0x200000) * 0x200000
 
 consts = b''.join(struct.pack('<IIIIIIfff III', 0, 0, fi, fis, 0, 0, 1.0 / FLOW_SCALE, ts, 0.5, 0, 0, 0) for ts, fi, fis in CONSTS)
 assert len(consts) == 48 * len(CONSTS)
+if CONSTS_RAW: consts = CONSTS_RAW      # FSR's constant buffers, in 48-byte slots
 
 N = NAME
-with open(os.path.join(HERE, 'lsfg_pipe_%s.h' % N.lower()), 'w', newline='\n') as f:
+with open(os.path.join(OUT_DIR, 'lsfg_pipe_%s.h' % N.lower()), 'w', newline='\n') as f:
     f.write('/* gerado por mklsfg.py - nao editar (LSFG %s, fluxo %.2f) */\n#pragma once\n#include <stdint.h>\n' % ('qualidade' if QUALITY else 'performance', FLOW_SCALE))
     f.write('#include "lsfg_types.h"\n')
     f.write('static const struct lp_kernel %s_KERNELS[] = {\n' % N + ''.join('  {%#x, %#x, %#x, %d, %d, %d, %d, %d}, /* %s */\n' % ((koff[i], k['rsrc1'], k['rsrc2']) + k['ls'] + (k['npush'], k['scratch'], k['sid'])) for i, k in enumerate(kernels)) + '};\n')
@@ -383,7 +393,7 @@ with open(os.path.join(HERE, 'lsfg_pipe_%s.h' % N.lower()), 'w', newline='\n') a
     f.write('  %#x, %#x, %#x, %#x, %#x, %#x, %#x,\n' % (L['TABLES'], L['MARK'], L['CONST'], L['STREAM'], L['UI'], L['IMAGES'], L['TOTAL']))
     f.write('  %d, %d, %d, %d, %d, %d,\n' % (flow_w, flow_h, NULL, NVAR, TABLE_SZ, int(round(FLOW_SCALE * 100))))
     f.write('  %#x, %d, %d, %d,\n' % (L['SCRATCH'], SCR_WAVES, SCR_WAVE, 1 if QUALITY else 0))
-    f.write('  {%s}, %d, %d, %d, %d, %d' % (','.join(str(c) for c in (CAP + [0] * 8)[:8]), CAPW if CAP else 0, CAPH if CAP else 0, CAPX, CAPY, 1 if (VG or NONE or HYB) else 0))
+    f.write('  {%s}, %d, %d, %d, %d, %d' % (','.join(str(c) for c in (CAP + [0] * 8)[:8]), CAPW if CAP else 0, CAPH if CAP else 0, CAPX, CAPY, 1 if (VG or NONE or HYB or NEED_EXT) else 0))
     if WINIT: f.write(',\n  %s_XPUSH, %s_INIT, %d, %d' % (N, N, len(WINIT[1]), WINIT[0]))
     f.write('\n};\n')
 img_total = sum(im['size'] for im in images)

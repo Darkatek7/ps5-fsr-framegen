@@ -45,8 +45,17 @@ struct settings {
 };
 static struct settings g_set = {1, 7, 2, 4, 3, 0, 0, 1, 0, 1, 0};   /* padrao: Equilibrado (MihawkGen + Guard, fila 3), sem FPS na tela */   /* fila = fila_max: 2 menos atraso, 3 equilibrado, 0 sem limite */
 static const int FLUXO_PCT[] = {50, 65, 75};
-static const char *const MODO_CFG[] = {"mihawk", "lossless", "qualidade", "vetores", "captura", "hibrido", "guard", "mihawkguard"};
-static const char *const MODO_NAME[] = {"MihawkGen (no Guard)", "Lossless", "Lossless Quality", "Game vectors", "Capture (test)", "Lossless + vectors", "Lossless + Guard", "MihawkGen + Guard"};
+#ifdef LPZ_FSR      /* FSR test build: mode 8 is the FSR test sequence, chosen only through the config ("modo=fsrteste") */
+#define MODO_IS_FSR(m) ((m) == 8)
+#define MODO_FSR_CFG , "fsrteste"
+#define MODO_FSR_NAME , "FSR test"
+#else
+#define MODO_IS_FSR(m) 0
+#define MODO_FSR_CFG
+#define MODO_FSR_NAME
+#endif
+static const char *const MODO_CFG[] = {"mihawk", "lossless", "qualidade", "vetores", "captura", "hibrido", "guard", "mihawkguard" MODO_FSR_CFG};
+static const char *const MODO_NAME[] = {"MihawkGen (no Guard)", "Lossless", "Lossless Quality", "Game vectors", "Capture (test)", "Lossless + vectors", "Lossless + Guard", "MihawkGen + Guard" MODO_FSR_NAME};
 /* ordem no menu (Qualidade e Captura so pelo config) */
 static const int MODO_CICLO[] = {6, 7, 1, 0};
 #define NCICLO 4
@@ -93,6 +102,9 @@ static void settings_load(void) {
     while (fgets(l, sizeof l, c)) {
       if (cfg_int(l, "frame_gen", &v)) g_set.fg = v != 0;
       if (!strncmp(l, "modo=", 5)) g_set.modo = !strncmp(l + 5, "mihawkguard", 11) ? 7 : !strncmp(l + 5, "guard", 5) ? 6 : !strncmp(l + 5, "hibrido", 7) ? 5 : !strncmp(l + 5, "captura", 7) ? 4 : !strncmp(l + 5, "vetores", 7) ? 3 : !strncmp(l + 5, "qualidade", 9) ? 2 : !strncmp(l + 5, "lossless", 8) ? 1 : 0;
+#ifdef LPZ_FSR
+      if (!strncmp(l, "modo=fsrteste", 13)) g_set.modo = 8;
+#endif
       if (cfg_int(l, "fluxo", &v) && v >= 0 && v < NFLUXO) g_set.fluxo = v;
       if (cfg_int(l, "res_pct", &v)) { int best = 0; for (int i = 0; i < NRES; i++) if (abs(RES_VAL[i] - v) < abs(RES_VAL[best] - v)) best = i; g_set.res = best; }
       if (cfg_int(l, "lista_ib", &v)) g_ib = v != 0;
@@ -108,7 +120,7 @@ static void settings_load(void) {
     }
     fclose(c);
   }
-  if (!g_has_lsfg && g_set.modo != 0 && g_set.modo != 7) { g_set.modo = 7; if (PRESETS[g_set.preset].lsfg) g_set.preset = 1; }   /* sem Lossless: MihawkGen + Guard */
+  if (!g_has_lsfg && g_set.modo != 0 && g_set.modo != 7 && !MODO_IS_FSR(g_set.modo)) { g_set.modo = 7; if (PRESETS[g_set.preset].lsfg) g_set.preset = 1; }   /* sem Lossless: MihawkGen + Guard */
   if (!g_has_lsfg && PRESETS[g_set.preset].lsfg) g_set.preset = 1;
   if (!have_preset) g_set.preset = preset_guess();
   if (g_set.preset != PRESET_CUSTOM) preset_apply(g_set.preset);

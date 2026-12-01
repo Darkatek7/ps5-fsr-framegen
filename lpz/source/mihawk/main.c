@@ -56,14 +56,29 @@ static intptr_t sym(pid_t pid, const char *lib, const char *name) {
 #define BASE 0x400000
 #define HOOK (BASE + 0x852213b)
 static const uint8_t ORIG[5] = {0xe8, 0xd0, 0x70, 0xa4, 0x00};
+/* The SDK's kernel_proc_copyin (v0.43, crt/kernel_procio.c) writes too much to a page the game cannot write itself:
+ * it then goes page by page through the kernel's direct map, and a page is copied whole even when fewer bytes are
+ * left. LPZ's routine (4425 bytes at 0x936A600) is so followed by 2231 bytes of whatever lies behind it in this
+ * payload, up to 0x936C000: over the bytes LPZ takes for free and over boot3's third-buffer routine at 0x936BC00
+ * (seen in the game's memory). One call per page writes exactly `len`. (The FSR test also needs the bytes behind
+ * LPZ's routine to stay zero: tools/fsr/upinject.h.) */
+static int copyin_by_page(pid_t pid, const void *buf, intptr_t addr, size_t len) {
+  const uint8_t *b = buf;
+  while (len) {
+    size_t n = 0x1000 - ((size_t)addr & 0xfff); if (n > len) n = len;
+    if (kernel_proc_copyin(pid, b, addr, n)) return -1;
+    b += n; addr += n; len -= n;
+  }
+  return 0;
+}
 static int write_code(pid_t pid, intptr_t addr, const void *buf, size_t len) {
-  if (!kernel_proc_copyin(pid, buf, addr, len)) return 0;
+  if (!copyin_by_page(pid, buf, addr, len)) return 0;
   uint8_t probe;   /* process gone (crashed, closing) or address not mapped: never walk its memory map in the kernel */
   if (kernel_proc_copyout(pid, addr, &probe, 1)) return -1;
   intptr_t pg = addr & ~0x3fffL; size_t n = ((addr + len + 0x3fff) & ~0x3fffL) - pg;
   int old = kernel_get_vmem_protection(pid, pg, n);
   if (kernel_mprotect(pid, pg, n, PROT_READ | PROT_WRITE | PROT_EXEC)) return -1;
-  int rc = kernel_proc_copyin(pid, buf, addr, len);
+  int rc = copyin_by_page(pid, buf, addr, len);
   kernel_mprotect(pid, pg, n, old);
   return rc;
 }
@@ -378,6 +393,13 @@ static int lsfg_upload(pid_t pid, FILE *f, struct mh_state *s) {
            upload(pid, lp_img_addr(g_lp->null_img), zero, 0x10000, f, "preta") == 0 &&
            (!g_lp->init || upload(pid, lp_img_addr(g_lp->init_img), g_lp->init, g_lp->init_len, f, "pesos") == 0);
   if (ok) { uint32_t a[4]; kernel_proc_copyout(pid, g_va, a, 16); ok = !memcmp(a, code, 16); fprintf(f, "conferencia ok=%d\n", ok); }
+#if defined(LPZ_FSR) && defined(FSR_CP_FEED)
+  if (ok && g_lp == &FT) {   /* FSR_MV=copy: FSR reads the copy image; zero vectors (no game motion) until the first copy */
+    uint8_t *z = calloc(1, g_lp->images[FSR_CP_IMG0].size);
+    ok = z && upload(pid, lp_img_addr(FSR_CP_IMG0), z, g_lp->images[FSR_CP_IMG0].size, f, "fsr copy image (zeros)") == 0;
+    free(z);
+  }
+#endif
   free(code); free(tables); free(streams);
   if (ok && s->pipe_kind == 9) lp_dbl_setup(pid, f, s);   /* quadro extra (so com o 4o buffer) */
   if (ok) pipe_publish(pid, s);
@@ -431,7 +453,8 @@ static void guard_set(uint32_t kind) {
   FILE *gm = fopen(MODE_GUARD, "w"); if (gm) { fprintf(gm, "%u\n", kind); fclose(gm); }
   g_guard_on = 0; g_guard_t = -1;                        /* o laco principal arma a contagem */
 }
-static uint32_t want_kind(void) { if (!g_has_lsfg) return g_set.modo == 7 ? 9u : 0u;
+static uint32_t want_kind(void) { if (MODO_IS_FSR(g_set.modo)) return 10u;
+  if (!g_has_lsfg) return g_set.modo == 7 ? 9u : 0u;
   return g_set.modo == 7 ? 9u : g_set.modo == 6 ? 8u : g_set.modo == 5 ? 7u : g_set.modo == 4 ? 5u : g_set.modo == 3 ? 6u : g_set.modo == 2 ? 4u : g_set.modo == 1 ? 1u + (uint32_t)g_set.fluxo : 0u; }
 static uint64_t kind_size(uint32_t kind) { return kind ? LP_PIPES[kind - 1]->total : MP_OFF_TOTAL; }
 /* espaco que sobra na lista do jogo a cada quadro (os quadros pulados acontecem quando falta) */
@@ -458,6 +481,11 @@ static int ext_scan(pid_t pid, FILE *f) {
   sz = sz * 4 / 3; char *map = malloc(sz);
   if (!map || sysctl(mib, 4, map, &sz, NULL, 0)) { free(map); return 0; }
   static struct ext_c c[256]; int nc = 0;
+#ifdef LPZ_FSR   /* FSR test: every different descriptor of a motion vector candidate (the scan keeps the first it meets) */
+  static struct { uint64_t base; uint32_t d[8], n; } var[96]; int nvar = 0;
+  static struct ext_c ali[64]; int nali = 0;
+  g_fsr_var_n[0] = g_fsr_var_n[1] = 0;
+#endif
   const uint32_t CH = 1 << 20; uint8_t *buf = malloc(CH);
   time_t t0 = time(NULL); uint64_t total = 0;
   for (char *p = map; buf && p < map + sz;) {
@@ -475,11 +503,22 @@ static int ext_scan(pid_t pid, FILE *f) {
         uint32_t w1 = wv[i + 1], w2 = wv[i + 2], w3 = wv[i + 3];
         if ((w3 >> 28) != 9) continue;
         uint32_t fmt = (w1 >> 20) & 0x1ff, sw = (w3 >> 20) & 0x1f;
+#ifdef LPZ_FSR   /* every texture the game describes in the memory around the vector texture found by the scan before */
+        if (g_ext_addr[0]) { uint64_t b0 = ((uint64_t)wv[i] << 8) | ((uint64_t)(w1 & 0xff) << 40);
+          uint32_t aw = ((w2 & 0x3fff) << 2 | w1 >> 30) + 1, ah = ((w2 >> 14) & 0x3fff) + 1;
+          if (b0 + (48ULL << 20) > g_ext_addr[0] && b0 < g_ext_addr[0] + (16ULL << 20) && aw >= 64 && ah >= 64) { int q;
+            for (q = 0; q < nali; q++) if (ali[q].base == b0 && ali[q].fmt == fmt && ali[q].w == aw && ali[q].h == ah && ali[q].sw == sw) { ali[q].n++; break; }
+            if (q == nali && nali < 64) ali[nali++] = (struct ext_c){b0, fmt, sw, aw, ah, 1, {0}}; } }
+#endif
         int col4k = (fmt == 56 || fmt == 50 || fmt == 36 || fmt == 71) && sw == 27;
         if (!((fmt == 29 && sw == 27) || (fmt == 22 && sw == 24) || col4k)) continue;
         uint32_t w = ((w2 & 0x3fff) << 2 | w1 >> 30) + 1, h = ((w2 >> 14) & 0x3fff) + 1;
         if (w < 1280 || h < 720 || w > 3840 || h > 2160 || (long)w * 9 - (long)h * 16 > (long)w / 8 || (long)h * 16 - (long)w * 9 > (long)w / 8) continue;
         uint64_t base = ((uint64_t)wv[i] << 8) | ((uint64_t)(w1 & 0xff) << 40);
+#ifdef LPZ_FSR
+        if (fmt == 29) { int q; for (q = 0; q < nvar; q++) if (var[q].base == base && !memcmp(var[q].d, wv + i, 32)) { var[q].n++; break; }
+          if (q == nvar && nvar < 96) { var[nvar].base = base; memcpy(var[nvar].d, wv + i, 32); var[nvar].n = 1; nvar++; } }
+#endif
         int j; for (j = 0; j < nc; j++) if (c[j].base == base && c[j].fmt == fmt) { c[j].n++; break; }
         if (j == nc && nc < 256) { c[nc] = (struct ext_c){base, fmt, sw, w, h, 1, {0}}; for (int q = 0; q < 8; q++) c[nc].d[q] = wv[i + q]; nc++; }
       }
@@ -527,6 +566,18 @@ static int ext_scan(pid_t pid, FILE *f) {
     fprintf(f, "  descritor:"); for (int q = 0; q < 8; q++) fprintf(f, " %08x", g_ext_desc[e][q]); fprintf(f, "\n");
     fprintf(f, "escolhido %s: %#lx %ux%u\n", e ? "profundidade" : "vetores", g_ext_addr[e], g_ext_w[e], g_ext_h[e]);
   }
+#ifdef LPZ_FSR
+  for (int q = 0; q < nali; q++)
+    fprintf(f, "  fsr: near the vectors: base=%#lx (%+ld KiB) format %u sw=%u %ux%u x%u\n", ali[q].base, (long)(ali[q].base - g_ext_addr[0]) / 1024, ali[q].fmt, ali[q].sw, ali[q].w, ali[q].h, ali[q].n);
+  /* the two most referenced descriptors of the vector texture that differ from the chosen one: refs -42, -43 */
+  memset(g_fsr_var, 0, sizeof g_fsr_var);
+  for (int q = 0; q < nvar; q++) if (var[q].base == g_ext_addr[0]) {
+    fprintf(f, "  fsr: vector descriptor x%u:", var[q].n); for (int z = 0; z < 8; z++) fprintf(f, " %08x", var[q].d[z]); fprintf(f, "\n");
+    if (!memcmp(var[q].d, g_ext_desc[0], 32)) continue;
+    int slot = var[q].n > g_fsr_var_n[0] ? 0 : var[q].n > g_fsr_var_n[1] ? 1 : -1;
+    if (slot == 0) { memcpy(g_fsr_var[1], g_fsr_var[0], 32); g_fsr_var_n[1] = g_fsr_var_n[0]; }
+    if (slot >= 0) { memcpy(g_fsr_var[slot], var[q].d, 32); g_fsr_var_n[slot] = var[q].n; } }
+#endif
   g_ext_addr[6] = 0;
   if (alt >= 0) { g_ext_addr[6] = c[alt].base; g_ext_w[6] = c[alt].w; g_ext_h[6] = c[alt].h; g_ext_sw[6] = c[alt].sw; for (int q = 0; q < 8; q++) g_ext_desc[6][q] = c[alt].d[q];
                   fprintf(f, "  outra candidata a profundidade: %#lx\n", g_ext_addr[6]); }
@@ -556,6 +607,24 @@ static int lsfg_rebuild(pid_t pid, FILE *f, struct mh_state *s) {
 }
 /* captura (diagnostico): no proximo quadro a secao de captura roda; depois copia os 3 recortes para arquivos */
 static int g_cap_n;
+#ifdef LPZ_FSR
+#include "upinject.h"   /* tools/fsr: the hook on the game's upscaler call, which shows the textures it is given */
+/* FSR test: every linear image of the sequence, whole and raw, to /data/lpz/fsr/ (checked on the PC by
+ * tools/fsr/check-luma.py). The file name carries the size and the format its descriptor had (56 becomes 50 in HDR). */
+static void fsr_dump(pid_t pid, FILE *f, struct mh_state *s, const struct lp_pipe *lp) {
+  mkdir("/data/lpz/fsr", 0777);
+  for (uint32_t i = 1; i < lp->nimages; i++) {
+    const struct lp_image *im = &lp->images[i]; if (im->sw) continue;
+    uint32_t fmt = im->fmt & 0xffffu; int cap = 0; for (int j = 0; j < 8; j++) if (lp->cap_img[j] && lp->cap_img[j] == (int)i) cap = 1;
+    if (g_hdr && fmt == 56 && !cap) fmt = g_disp_fmt;
+    uint64_t len = (uint64_t)im->w * im->h * ((fmt == 1 || fmt == 5) ? 1u : (fmt == 14 || fmt == 11) ? 2u : fmt == 71 ? 8u : 4u);   /* else: 32 bits */
+    char path[96]; snprintf(path, sizeof path, "/data/lpz/fsr/img%u_%ux%u_f%u.bin", i, im->w, im->h, fmt);
+    dump(pid, s->va + lp->off_images + im->off, len, path);
+    fprintf(f, "fsr: %s %lu bytes (hdr=%d)\n", path, (unsigned long)len, g_hdr);
+  }
+  dump(pid, s->va + lp->off_const, lp->consts_len, "/data/lpz/fsr/consts.bin");   /* the constant slots: FSR's counters are in one */
+}
+#endif
 static int cap_once(pid_t pid, FILE *f, struct mh_state *s, const char *pre, int quiet) {
   if (s->pipe_kind < 1 || s->pipe_kind > LP_NPIPES || !LP_PIPES[s->pipe_kind - 1]->cap_img[0]) {
     fprintf(f, "captura: so nos modos com captura\n"); notify("LPZ Framegen: capture needs a Guard mode"); return 0;
@@ -565,11 +634,17 @@ static int cap_once(pid_t pid, FILE *f, struct mh_state *s, const char *pre, int
     notify("LPZ Framegen: looking for game motion vectors...");
     if (ext_scan(pid, f)) lsfg_rebuild(pid, f, s);
   }
+#ifdef LPZ_FSR   /* the textures the game gave its upscaler in the last frames go into the tables this capture reads through */
+  if (lp == &FT && fsr_up_watch(pid, f, 500, 1)) lsfg_rebuild(pid, f, s);
+#endif
   uint32_t before = s->cap_done, one = 1, now = before;
   kernel_proc_copyin(pid, &one, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, cap_req), 4);
   for (int i = 0; i < 60 && now == before; i++) { usleep(50000); kernel_proc_copyout(pid, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, cap_done), &now, 4); }
   if (now == before) { fprintf(f, "captura: o quadro nao rodou\n"); return 0; }
   usleep(quiet ? 60000 : 200000);
+#ifdef LPZ_FSR
+  if (lp == &FT) { fsr_up_watch(pid, f, 200, 0); fsr_dump(pid, f, s, lp); return 1; }
+#endif
   static const char *nome0[8] = {"anterior", "atual", "gerado", "vetores", "profundidade", "x", "x", "x"};
   static const char *nome2[8] = {"anterior", "atual", "gerado", "cand0", "cand1", "cand2", "cand3", "x"};
   static const char *nome3[8] = {"anterior", "atual", "gerado", "gerado_zoom", "profundidade", "vetores", "x", "x"};
@@ -649,6 +724,42 @@ int main(void) {
   mkdir("/data/lpz", 0777); mkdir("/data/lpz/mh", 0777);
   FILE *f = fopen("/data/lpz/mihawk.txt", "w"); if (!f) return 1;
   setvbuf(f, NULL, _IONBF, 0);
+#if defined(LPZ_FSR) && defined(FSR_HOOK_MEASURE)
+  fprintf(f, "fsr: hook variant FSR_HOOK=measure (m2)\n");
+#elif defined(LPZ_FSR) && defined(FSR_HOOK_MARKER)
+  fprintf(f, "fsr: hook variant FSR_HOOK=marker (k1)\n");
+#elif defined(LPZ_FSR) && defined(FSR_HOOK_COPY) && defined(FSR_CP_FEED)
+  /* c7 (tools/fsr/stream-measure.md, step 6): c5 (FSR reads the copy, armed by trigger files) and what c6 added, each
+   * named when it is in the build: FSR_AUTO, FSR_CLEAR, FSR_HUD, FSR_EDGE, FSR_PROF */
+  fprintf(f, "fsr: hook variant FSR_HOOK=copy (c7: FSR reads the copy, %s, %s%s%s%s)\n",
+#ifdef FSR_CP_SELFARM
+          "armed automatically (FSR_AUTO=1)",
+#else
+          "armed by trigger files (FSR_AUTO=0)",
+#endif
+#ifdef FSR_CP_CLEAR
+          "the copy image cleared after use (FSR_CLEAR=1)",
+#else
+          "no clear of the copy image (FSR_CLEAR=0)",
+#endif
+#ifdef FSR_HUD_LAYER
+          ", HUD layer",
+#else
+          "",
+#endif
+#ifdef FSR_SEQ_EDGE
+          ", FSR_EDGE=1",
+#else
+          ", FSR_EDGE=0",
+#endif
+#ifdef FSR_PROF
+          ", FSR_PROF=1");
+#else
+          "");
+#endif
+#elif defined(LPZ_FSR) && defined(FSR_HOOK_COPY)
+  fprintf(f, "fsr: hook variant FSR_HOOK=copy (c3)\n");
+#endif
   settings_load();
   if (!access(MODE_GUARD, F_OK)) {                     /* a ultima montagem de modo nao chegou aos 15 s: caiu */
     FILE *gm = fopen(MODE_GUARD, "r"); int bad = -1; if (gm) { if (fscanf(gm, "%d", &bad) != 1) bad = -1; fclose(gm); }
@@ -752,6 +863,9 @@ int main(void) {
   if (g_guard_msg != -2) fprintf(f, "protecao: a montagem do tipo %d caiu na sessao anterior; voltando para o modo %d\n", g_guard_msg, g_set.modo);
   guard_set(s.pipe_kind);
   int ok = s.stage == 3 && g_stg ? pipe_upload(pid, f, &s) : 0;
+#ifdef LPZ_FSR
+  if (ok) fsr_up_install(pid, f);
+#endif
   /* a start refused with the game still running is not a crash: clear the marker, or the next start would switch this mode off */
   if (!ok && !RD()) { remove(MODE_GUARD); g_guard_on = 0; fprintf(f, "protecao: start refused cleanly (not a crash), marker cleared\n"); }
   if (ok && MODE == 1) {
@@ -802,8 +916,23 @@ int main(void) {
         struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
         menu_tick(pid, b, (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000, f);
         if (s.stage == 5 && s.pipe_kind >= 1 && s.pipe_kind <= LP_NPIPES && (q & 1) == 0) gpu_time_sample(pid, &s);
+#if defined(LPZ_FSR) && defined(FSR_HOOK_COPY) && defined(FSR_CP_FEED)
+#ifdef FSR_CP_CLEAR
+        if (s.stage == 5 && s.pipe_kind == FSR_MK_PIPE && g_lp == &FT) fsr_cp_fresh_sample(pid);   /* every list's fresh/stale record */
+#endif
+#ifdef FSR_PROF
+        if (s.stage == 5 && s.pipe_kind == FSR_MK_PIPE && g_lp == &FT) fsr_prof_sample(pid, &s);
+#endif
+#endif
       }
       if (t % 10 == 9) gpu_time_report(f);
+#if defined(LPZ_FSR) && defined(FSR_HOOK_COPY) && defined(FSR_CP_FEED)
+#ifdef FSR_CP_CLEAR
+      if (t % 10 == 9 && s.stage == 5 && s.pipe_kind == FSR_MK_PIPE) fsr_cp_fresh_report(pid, f);
+#else
+      if (t % 10 == 9 && s.stage == 5 && s.pipe_kind == FSR_MK_PIPE) fprintf(f, "fsr: copy: fresh copies not counted (FSR_CLEAR=0: no clear, no records)\n");
+#endif
+#endif
       RD(); ov_update(pid, &s);
       if (s.stage == 5 && want_kind() != s.pipe_kind && !g_menu_open) {   /* so depois de fechar o menu: nada de modos no caminho */
         guard_set(want_kind());   /* troca de modo pelo menu: desmonta e monta o outro */
@@ -820,8 +949,26 @@ int main(void) {
       if (!g_guard_on && g_guard_t < 0) { g_guard_t = t; g_guard_frames = s.gen_frames + s.solo_frames; g_guard_on = 1; }
       if (t == 30 && g_ib && s.gen_frames + s.solo_frames > 300) { remove("/data/lpz/ib_em_teste"); fprintf(f, "lista por ponteiro: ok\n"); }
       if (!access("/data/lpz/capturar", F_OK)) { remove("/data/lpz/capturar"); capture(pid, f, &s); RD(); }
+#if defined(LPZ_FSR) && defined(FSR_HOOK_MEASURE)
+      if (!access("/data/lpz/fsr_stream", F_OK)) { remove("/data/lpz/fsr_stream"); fsr_stream(pid, f, &s); RD(); }
+#elif defined(LPZ_FSR) && defined(FSR_HOOK_MARKER)
+      if (fsr_marker_poll(pid, f, &s)) RD();
+#elif defined(LPZ_FSR) && defined(FSR_HOOK_COPY)
+      if (fsr_copy_poll(pid, f, &s)) RD();
+#ifdef FSR_CP_FEED
+#ifdef FSR_CP_SELFARM
+      fsr_copy_tick(pid, f, &s, t, !g_guard_on && g_guard_t >= 0); RD();   /* c6: arms the copy by itself (upinject.h) */
+#endif
+#ifdef FSR_PROF
+      if (s.stage == 5 && s.pipe_kind == FSR_MK_PIPE && g_lp == &FT) fsr_prof_tick(f);
+#endif
+#endif
+#endif
       if (!access("/data/lpz/gravar", F_OK)) { remove("/data/lpz/gravar"); record(pid, f, &s); RD(); }
       if (t == 20 || (t > 0 && t % 120 == 0)) space_report(f, &s);
+#ifdef LPZ_FSR
+      if (t == 2 || t == 20 || t == 50 || (t > 0 && t % 120 == 0)) { fprintf(f, "t=%d\n", t); fsr_up_watch(pid, f, 700, 1); }
+#endif
       if (g_vg_hold && s.stage == 5 && t % 5 == 0 && s.pipe_kind >= 1 && s.pipe_kind <= LP_NPIPES && LP_PIPES[s.pipe_kind - 1]->need_ext) {
         uint64_t a0 = g_ext_addr[0], a1 = g_ext_addr[1], a2 = g_ext_addr[2];
         if (ext_scan(pid, f) && ext_ready() && g_ext_w[0] <= 2580 && g_ext_h[0] <= 1452) {
@@ -884,6 +1031,9 @@ int main(void) {
     }
   }
   if (pad_rc == 0) { int r2 = write_code(pid, MH_PAD_GOT, &pad_orig, 8); fprintf(f, "controle devolvido rc=%d\n", r2); }
+#ifdef LPZ_FSR
+  fsr_up_remove(pid, f);
+#endif
   SETI(req_stop, 1);
   for (i = 0; i < 50; i++) { usleep(100000); RD(); if (s.stage == 9 || s.stage == -1 || s.stage == -2 || s.stage == -4) break; }
   fprintf(f, "taxa de troca: 60Hz rc=%#x  volta 30Hz rc=%#x\n", s.rc_rate, s.rc_rate_back);

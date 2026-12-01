@@ -26,6 +26,7 @@ class PLCI(C.Structure): _fields_ = [("sType", C.c_int), ("pNext", P), ("flags",
 class SME(C.Structure): _fields_ = [("id", U32), ("off", U32), ("size", C.c_size_t)]
 class SI(C.Structure): _fields_ = [("n", U32), ("m", C.POINTER(SME)), ("size", C.c_size_t), ("data", P)]
 class PSSCI(C.Structure): _fields_ = [("sType", C.c_int), ("pNext", P), ("flags", U32), ("stage", U32), ("module", P), ("name", C.c_char_p), ("spec", C.POINTER(SI))]
+class RSS(C.Structure): _fields_ = [("sType", C.c_int), ("pNext", P), ("size", U32)]   # VkPipelineShaderStageRequiredSubgroupSizeCreateInfo
 class PCCI(C.Structure): _fields_ = [("sType", C.c_int), ("pNext", P), ("flags", U32), ("size", C.c_size_t), ("data", P)]
 class CPCI(C.Structure): _fields_ = [("sType", C.c_int), ("pNext", P), ("flags", U32), ("stage", PSSCI), ("layout", P), ("base", P), ("bi", C.c_int32)]
 
@@ -57,6 +58,9 @@ def main():
         data = (U32 * len(spec))(*spec)
         si = SI(len(spec), ents, 4 * len(spec), C.cast(data, P)); sip = C.pointer(si)
     stage = PSSCI(18, None, 0, 0x20, mod, b"main", sip)
+    if os.environ.get("RADVC_SUBGROUP_SIZE"):   # wave size to require (32 or 64). RADV_PERFTEST=cswave32 alone left FSR's
+        rss = RSS(1000225001, None, int(os.environ["RADVC_SUBGROUP_SIZE"]))   # optical flow search, which has subgroup
+        stage.pNext = C.cast(C.pointer(rss), P)                               # operations, at 64 lanes; the injector starts 32
     cache = P(); ok(vk.vkCreatePipelineCache(dev, C.byref(PCCI(17, None, 0, 0, None)), None, C.byref(cache)), "cache")
     pipe = P(); ok(vk.vkCreateComputePipelines(dev, cache, 1, C.byref(CPCI(29, None, 0, stage, pl, None, -1)), None, C.byref(pipe)), "pipeline")
     print("OK pipeline criado", file=sys.stderr)
