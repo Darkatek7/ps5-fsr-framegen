@@ -589,6 +589,10 @@ Still open before anything useful runs:
     game 33.3 to 36.3 ms a frame, 0 to 83% late (worst on a forested island). One capture at 228 px: HUD left alone,
     border repaired, line 5% / 3%. Not judged: the moving picture by eye, a left turn's HUD, the left and bottom
     edges, driving on a road.
+  - **f1 in SDR** (one run of 391 s, indoors): no HDR line in the log, 8-bit captures, armed at t=39, all fresh in
+    play, a pause menu recovered; the current frame's border repaired (100% equal to the third row and column), the
+    HUD pixels 100% the current frame. List 5.0 to 6.1 ms, game 33.3 to 33.7 ms a frame. check-hud's ghost measure
+    read "between the limits" (1.75) on a flat indoor scene whose control area is small.
 - **GPU time in heavier scenes.** In the marker run's scene (night, a house with a deck, cutscene cameras) the
   game no longer held 33.3 ms with the `fg` list's 7 ms: 34 to 37 ms on average and 43 to 90% of its frames late,
   from before the first marker was armed. The c4 run at the same house by day: 33.3 ms and 0 to 3% late before

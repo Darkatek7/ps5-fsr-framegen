@@ -12,8 +12,8 @@ passes in that place.
 ## What works
 
 - All of FSR 3's frame interpolation and optical flow (FidelityFX SDK v2.4.0, the MIT part) compiled on a PC to
-  code for the PS5's GPU and run on the console on every game frame: 22 optical-flow passes and 10
-  interpolation passes, on the game's own motion vectors and depth.
+  code for the PS5's GPU and run on the console on every game frame: 20 optical-flow passes (22 with the full
+  flow) and 10 interpolation passes, on the game's own motion vectors and depth.
 - SDR and HDR. In HDR the game's motion vectors no longer exist when the frame is shown, so a small block
   appended to the game's own command buffer copies them right after the game's upscaler ran.
 - The game's HUD layer is left alone (it is neither interpolated nor dragged along with the scene).
