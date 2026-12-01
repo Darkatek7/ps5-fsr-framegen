@@ -6,7 +6,7 @@ only the game's own frames (every second frame of the recording, each held for t
 same run, which two separate recordings never are.
 
   tools/media/compare.py <recording> <out.mp4> [--start S] [--dur S] [--slow N] [--parity 0|1|auto]
-                         [--hud X,Y,W,H] [--crop X,Y,W,H | --scale] [--gif out.gif] [--gifw W] [--hdr auto|0|1]
+                         [--hud X,Y,W,H] [--crop X,Y,W,H | --scale] [--gif out.gif] [--gifw W] [--hdr auto|0|1] [--white N] [--keep-repeats]
 
   --start, --dur   the part of the recording to use, in seconds (default 0 and 4)
   --slow N         every frame is shown N times as long (default 4; 1 is real speed: needs a 60 Hz player)
@@ -14,14 +14,16 @@ same run, which two separate recordings never are.
                    it frame by frame from the HUD: frame generation copies the HUD of the game frame that FOLLOWS a
                    generated frame, so a generated frame's HUD equals the next frame's and differs from the one before.
                    That needs a HUD that changes (a minimap while the camera turns) inside --hud.
-  --keep-repeats   a recording repeats a frame now and then (the console's recorder did about every two seconds, more
-                   often than the output stumbled by its log); such frames are left out unless this is given
+  --keep-repeats   a recording repeats a frame now and then: the recorder's own repeats, and the output's stumbles when
+                   the game misses a flip. They are left out unless this is given; give it for a comparison that is
+                   to show what the screen showed
   --hud X,Y,W,H    the HUD region for that test, in pixels of the recording scaled to 1920x1080 (default the
                    minimap's place, 60,880,620,180)
   --crop X,Y,W,H   the part of the 1920x1080 picture each half shows (default the middle 960x1080: sharp, not scaled);
                    --scale shows the whole picture in each half at half size instead (output 1920x540)
   --gif out.gif    also a GIF of the same, --gifw pixels wide (default 960), at 60 / N unique frames a second
   --hdr            the recording is PQ / BT.2020 and is tone-mapped to SDR (auto: from the stream's transfer function)
+  --white N        the HDR white level for that, in nits (default 200; lower is brighter)
 
 It needs ffmpeg and ffprobe (with zscale and tonemap for an HDR recording) and nothing else. It prints what it found:
 the frame rate, how many frames repeat the one before (a recording at 30 a second with doubled frames cannot show frame
@@ -46,9 +48,12 @@ def rate(s):
     return float(a) / float(b) if float(b) else 0.0
 
 
+WHITE = 200
+
+
 def tonemap(hdr):
-    # PQ BT.2020 -> SDR BT.709; the white level is a matter of taste, 200 nits reads like the SDR picture of this game
-    return ('zscale=t=linear:npl=200,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,'
+    # PQ BT.2020 -> SDR BT.709; the white level (--white, nits) is a matter of taste: lower is brighter
+    return ('zscale=t=linear:npl=%d,format=gbrpf32le,' % WHITE + 'zscale=p=bt709,tonemap=hable:desat=0,'
             'zscale=t=bt709:m=bt709:r=tv,format=yuv420p,') if hdr else ''
 
 
@@ -67,8 +72,8 @@ def sad(a, b):
 
 
 def classify(path, start, dur, hdr, hud, parity, keep_repeats):
-    """(kept frame numbers, is-the-game's-own flags for them, text). A repeated frame (the recorder's, or a stumble of
-    the output) is dropped unless keep_repeats. d[i] is the HUD's difference between kept frame i and i + 1: out of a
+    """(shown frame numbers, is-the-game's-own flags for them, text). A repeated frame (the recorder's, or a stumble of
+    the output) is left out unless keep_repeats; the kinds are decided without the repeats either way. d[i] is the HUD's difference between kept frame i and i + 1: out of a
     generated frame it is small (its HUD is the next game frame's), out of a game frame it is the HUD's change of one
     game frame. A repeat flips which frames are the game's, so the decision is made per frame, from the frames around
     it."""
@@ -83,11 +88,16 @@ def classify(path, start, dur, hdr, hud, parity, keep_repeats):
     lim = max(0.12, 0.1 * med)
     rep = [i + 1 for i in range(n - 1) if dw[i] < lim]
     if len(rep) > n // 3: return None, None, text + '; %d frames repeat the one before: this recording does not hold 60 different frames a second' % len(rep)
-    keep = list(range(n)) if keep_repeats else [i for i in range(n) if i not in set(rep)]
+    keep = [i for i in range(n) if i not in set(rep)]            # decided on these; a repeat is its original's kind
     text += '; %d frames repeat the one before%s' % (len(rep), '' if keep_repeats or not rep else ' and are left out')
     m = len(keep)
+    def result(own):
+        if not keep_repeats: return keep, own, text
+        kind, full = dict(zip(keep, own)), []
+        for i in range(n): full.append(kind[i] if i in kind else full[-1] if full else False)
+        return list(range(n)), full, text
     if parity in ('0', '1'):
-        return keep, [(j % 2) == int(parity) for j in range(m)], text
+        return result([(j % 2) == int(parity) for j in range(m)])
     d = [sad(fr[keep[j]], fr[keep[j + 1]]) for j in range(m - 1)]
     # v > 0: frame j looks generated (large change into it, small one out of it). s > 0: the EVEN kept frames are generated.
     v = [0.0] + [d[j - 1] - d[j] for j in range(1, m - 1)] + [0.0]
@@ -107,7 +117,7 @@ def classify(path, start, dur, hdr, hud, parity, keep_repeats):
     if first is None or sure < m // 2:
         return None, None, text + ': the HUD does not tell the two kinds of frames apart here (does it change? try a turn, or give --parity)'
     gen_even = [first if g is None else g for g in gen_even]
-    return keep, [not ((j % 2 == 0) == gen_even[j]) for j in range(m)], text
+    return result([not ((j % 2 == 0) == gen_even[j]) for j in range(m)])
 
 
 def main():
@@ -117,9 +127,11 @@ def main():
     ap.add_argument('--slow', type=int, default=4); ap.add_argument('--parity', default='auto')
     ap.add_argument('--hud', default='60,880,620,180'); ap.add_argument('--crop', default='480,0,960,1080')
     ap.add_argument('--scale', action='store_true'); ap.add_argument('--gif'); ap.add_argument('--gifw', type=int, default=960)
-    ap.add_argument('--keep-repeats', action='store_true')
+    ap.add_argument('--keep-repeats', action='store_true'); ap.add_argument('--white', type=int, default=200)
     ap.add_argument('--hdr', default='auto'); ap.add_argument('--left', default='30 FPS'); ap.add_argument('--right', default='60 FPS  FSR 3 frame generation')
     a = ap.parse_args()
+    global WHITE
+    WHITE = a.white
     st = probe(a.recording)
     fps = rate(st.get('avg_frame_rate') or st['r_frame_rate'])
     hdr = st.get('color_transfer') == 'smpte2084' if a.hdr == 'auto' else a.hdr == '1'
