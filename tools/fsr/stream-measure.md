@@ -1950,7 +1950,7 @@ once-a-second work; whatever blocks in that work leaves the menu deaf, and a pre
 - A capture at 289 px a frame: HUD left alone, the border repaired, the kept coverage equal to the rule.
 - **The start before (run 59) took the console down while the payload was being sent**, before the game was started
   (no heartbeat of the shell, `orbis_audiod` with ACM_FATAL_ERROR_ASYNC; `out/keep/klog-run59-send.txt`). The injector
-  does not run before the game does; the same payload was sent twice afterwards without anything. Cause unknown; the
+  does not run before the game does; the same payload was sent again afterwards (run 59b) without anything. Cause unknown; the
   console had been up for 2.6 hours of test runs.
 - After a fresh jailbreak the virtual controller belonged to no user: presses reached neither the game nor LPZ until
   `ps5_detach` and a press of PS.
