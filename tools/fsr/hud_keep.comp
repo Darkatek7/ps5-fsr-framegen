@@ -1,17 +1,14 @@
 #version 450
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The HUD coverage of this frame, kept for the next one (FSR_HUDPREV=1 of tools/fsr/sequence.py, tools/fsr/ffx-hudprev.patch).
-// Texel q of the R8 image is HUD when the game's HUD layer (read through the game's own descriptor, as hud_window.comp
+// Texel q of the R8 image is 1 when the game's HUD layer (read through the game's own descriptor, as hud_window.comp
 // reads it) passes ffx-hud.patch's test, max(r, g, b, a) > 0.02, at any of the layer texels (sx, sy) + q * (bw, bh) +
-// (0..bw-1, 0..bh-1): with 2 x 2 blocks a half-size image, conservative by up to one display pixel.
-// What is stored also keeps what the image held before (the coverage fi_interpolate of this frame read, the frame
-// before's): (2 * now + before) / 3, so 0, 1/3, 2/3 or 1. fi_interpolate tests > 1/2, which is "now" alone; a capture of
-// the image after the list has both (tools/fsr/check-screen.py). Built by tools/fsr/build.py (group "hc") into
-// out/fsr/hud_keep.*.
+// (0..bw-1, 0..bh-1), else 0: with 2 x 2 blocks a half-size image, conservative by up to one display pixel.
+// fi_interpolate_*_hudprev reads it (> 1/2) in the next list. Built by tools/fsr/build.py (group "hc") into out/fsr/hud_keep.*.
 #extension GL_EXT_samplerless_texture_functions : require
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(binding = 0) uniform texture2D layer;
-layout(binding = 1, r8) uniform image2D kept;
+layout(binding = 1, r8) uniform writeonly image2D kept;
 // six push dwords, every one used, for the reasons hud_window.comp gives (the injector passes a pass' own push as it is
 // only with 6 dwords, and RADV gives a kernel that leaves one unused fewer user registers than mklsfg.py expects)
 layout(push_constant) uniform Params { int sx, sy, bw, bh, w, h; } pc;
@@ -24,6 +21,5 @@ void main() {
 			vec4 c = texelFetch(layer, ivec2(pc.sx, pc.sy) + q * ivec2(pc.bw, pc.bh) + ivec2(x, y), 0);
 			now = now || max(max(c.r, c.g), max(c.b, c.a)) > 0.02;
 		}
-	bool before = imageLoad(kept, q).r > 0.5;
-	imageStore(kept, q, vec4(((now ? 2.0 : 0.0) + (before ? 1.0 : 0.0)) / 3.0, 0.0, 0.0, 0.0));
+	imageStore(kept, q, vec4(now ? 1.0 : 0.0, 0.0, 0.0, 0.0));
 }

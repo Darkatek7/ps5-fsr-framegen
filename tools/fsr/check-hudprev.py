@@ -25,7 +25,9 @@ kept image (must be hud bit for bit) and with the current layer's own coverage k
 pixels that differ from hud, which can only be next to the HUD, where the 2 x 2 coverage is wider than the layer).
 The MOVED case's hudprev run also gives fi_interpolate_atlas_hudprev (the console's kernel, the pyramid as one image)
 the same inputs: its output and inpainting mask must equal fi_interpolate_hudprev's bit for bit.
-Finally hud_keep.comp itself on lavapipe against fichain.keep_hud on a layer and an old image of random coverage.
+Finally hud_keep.comp and hud_pair.comp themselves on lavapipe against fichain.keep_hud and fichain.hud_pairs, on a
+layer of random discs with texels just under and just over the threshold and a kept image of random coverage (stored
+2048 wide, as on the console; hud_keep must leave the padding alone).
 Needs numpy, lavapipe and the kernels of build.py's groups fi, fihm, fihmp, fidm and hc (the image ps5fg-shaders;
 tools/fsr/build-test.sh builds them all)."""
 import os, struct, sys, time
@@ -191,11 +193,22 @@ def selftest():
         disc(lay, *rng.integers(0, [W, H]), int(rng.integers(3, 30)), tuple(int(x) for x in rng.integers(0, 256, 3)))
     lay[rng.random((H, W)) < 0.002] = (5, 5, 5, 5)                   # just under the threshold (5 / 255 < 0.02)
     lay[rng.random((H, W)) < 0.002] = (0, 0, 6, 0)                   # just over it, by colour alone
-    old = (rng.random((H // 2, W // 2)) < 0.3).astype(np.uint8) * rng.choice([170, 255], (H // 2, W // 2)).astype(np.uint8)
-    kept = ref.Img('r8', np.pad(old, ((0, 0), (0, 2048 - W // 2))))   # stored 2048 wide, as on the console
+    old = (rng.random((H // 2, W // 2)) < 0.3).astype(np.uint8) * 255
+    old_s = np.pad(old, ((0, 0), (0, 2048 - W // 2)))                  # stored 2048 wide, as on the console
+    pairs = ref.Img('r8ui', size=(512, H // 2))
+    ref.run('hud_pair', (fichain.cd(W // 8, 8), fichain.cd(H // 2, 8), 1), {'layer': ref.Img('rgba8', lay), 'kept': ref.Img('r8', old_s),
+            'pairs': pairs}, push=[0, 0, 2, 2, W // 2, H // 2])
+    want_p = fichain.hud_pairs(lay, old)
+    same_p = np.array_equal(pairs.data[:, :W // 8], want_p) and not pairs.data[:, W // 8:].any()
+    now, read = fichain.unpack_hud_pairs(pairs.data[:, :W // 8], W // 2)
+    print('hud_pair on lavapipe: %s fichain.hud_pairs (this frame %.2f%%, as read %.2f%%; unpacked %s keep_hud and the kept image)'
+          % ('equal to' if same_p else 'NOT equal to', 100 * now.mean(), 100 * read.mean(),
+             'equal to' if np.array_equal(now, fichain.keep_hud(lay) > 127) and np.array_equal(read, old > 127) else 'NOT equal to'))
+    need(same_p, 'hud_pair.comp is fichain.hud_pairs')
+    kept = ref.Img('r8', old_s)
     ref.run('hud_keep', (fichain.cd(W // 2, 8), fichain.cd(H // 2, 8), 1), {'layer': ref.Img('rgba8', lay), 'kept': kept},
             push=[0, 0, 2, 2, W // 2, H // 2])
-    got, want = kept.data, fichain.keep_hud(lay, old)
+    got, want = kept.data, fichain.keep_hud(lay)
     same = np.array_equal(got[:, :W // 2], want) and not got[:, W // 2:].any()
     print('hud_keep on lavapipe: %s fichain.keep_hud (values %s), the padding untouched' % ('equal to' if same else 'NOT equal to', sorted(set(np.unique(got).tolist()))))
     need(same, 'hud_keep.comp is fichain.keep_hud')

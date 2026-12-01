@@ -418,10 +418,9 @@ else:
             RES['hud_layer'] = -22
         if HUDPREV:
             # FSR_HUDPREV=1: the HUD coverage of the frame before, at half the display's size (texel q: the layer's 2 x 2
-            # block at 2q), kept by hud_keep after this list's FSR passes for the next list's fi_interpolate. Linear, so the
-            # injector's capture dumps it (after the list: then it holds this frame's coverage and, in its low third,
-            # the one fi_interpolate read; hud_keep.comp). A linear image's rows are 256-byte multiples: 2048 texels
-            # stored, 1920 described to nobody but the manifest. Zero at upload: no previous HUD in the first frame.
+            # block at 2q), kept by hud_keep after this list's FSR passes for the next list's fi_interpolate. Linear (rows of
+            # 256-byte multiples: 2048 texels stored, 1920 used), so the injector dumps it too, but some hundred milliseconds
+            # after the capture frame: what a capture judges is hud_pair's image below. Zero at upload: no previous HUD.
             HW2, HH2 = W // 2, H // 2
             RES['hud_prev'] = HUD_KEPT = named(IMG(2048, HH2, FMT_R8, lin=True), 'hud_previous', HW2, HH2, x=0, y=0, step=2,
                                                space='display', kind='r8', resource=-22)
@@ -616,11 +615,18 @@ else:
         if FEED and not HUDCAP and not SCREENCAP: CAP.append(FLIPV)
         assert len(CAP) <= 8, CAP
         if HUDPREV:
-            # FSR_HUDPREV=1: this frame's HUD coverage for the next list, after every reader of the kept image (fi_interpolate,
-            # and the capture section's copies) and before the copy image's clear, which stays the list's last pass.
-            hk = json.load(open(os.path.join(FSR_DIR, 'hud_keep.json')))
-            assert not hk['rejected'] and hk['push_bytes'] == 24, (hk['rejected'], hk['push_bytes'])   # six push dwords, as hud_window
-            EXTRA['fsr_hud_keep'] = (6, [b['vk'] for b in hk['bindings']])
+            # FSR_HUDPREV=1: in the capture frame, hud_pair (tools/fsr/hud_pair.comp) stores both coverages of the frame, this
+            # frame's (hud_keep's rule) and the one fi_interpolate read (the kept image), two bits a texel, into a capture
+            # image of 512x1080 R8UI (480 bytes used a row; 0.5 MiB). Then, in every list, this frame's coverage for the next
+            # list: hud_keep, after every reader of the kept image and before the copy image's clear, which stays last.
+            for nm in ('hud_pair', 'hud_keep'):
+                hk = json.load(open(os.path.join(FSR_DIR, nm + '.json')))
+                assert not hk['rejected'] and hk['push_bytes'] == 24, (nm, hk['rejected'], hk['push_bytes'])   # six push dwords, as hud_window
+                EXTRA['fsr_' + nm] = (6, [b['vk'] for b in hk['bindings']])
+            C_PAIRS = named(IMG(512, HH2, FMT_R8UI, lin=True), 'hud_previous_pairs', HW2 // 4, HH2, x=0, y=0, step=2, space='display',
+                            kind='hud_pairs', resource=-22)
+            passes.append(dict(k=K('fsr_hud_pair'), gx=cd(HW2 // 4, 8), gy=cd(HH2, 8), binds=[T(-22), T(HUD_KEPT), S(C_PAIRS)], mode=2,
+                               push=[0, 0, 2, 2, HW2, HH2], cap=1))
             HUDKEEP_PASS = len(passes)
             passes.append(dict(k=K('fsr_hud_keep'), gx=cd(HW2, 8), gy=cd(HH2, 8), binds=[T(-22), S(HUD_KEPT)], mode=2,
                                push=[0, 0, 2, 2, HW2, HH2]))
@@ -659,8 +665,8 @@ else:
         if OF != 'full': INFO['of'] = OF                  # FSR_OF: only when not full, so the default manifest stays as it was
         if HUD: INFO['hud'] = dict(layer=-22, threshold=0.02, kernels=sorted({fgcap.console_kernel(e['name']) for e in rec.passes if '_hud' in e['name']}),
                                    window=[HX, HY, HW, HH] if HUDCAP else None)
-        if HUDPREV: INFO['hud']['previous'] = dict(image='hud_previous', block=2, size=[HW2, HH2], keep_pass=HUDKEEP_PASS,
-                                                   values='(2 * this frame + the frame before) / 3, read > 1/2')   # absent without it
+        if HUDPREV: INFO['hud']['previous'] = dict(image='hud_previous', block=2, size=[HW2, HH2], keep_pass=HUDKEEP_PASS, pairs='hud_previous_pairs',
+                                                   bits='byte (x, y): kept texel (4x + i, y) this frame bit 2i, as read bit 2i + 1')   # absent without it
         if SCREENCAP: INFO['hud']['screen'] = dict(step=STEP, size=[SW, SH])   # only then: other manifests stay as they were
         if SCREENCAP: INFO['capture'] = 'screen'
     assert images[-1]['sw'] == 0                          # last in memory: an image only bounded copies write

@@ -509,15 +509,31 @@ class Chain:
         return self
 
 
-def keep_hud(layer, before=None, threshold=0.02):
-    """tools/fsr/hud_keep.comp in numpy: the HUD coverage of a layer ((H, W, 4) uint8) at half size, texel q HUD when any
-    of the layer's texels 2q + (0..1, 0..1) has a channel above the threshold (as the kernel tests it: in float, of the
-    unorm value), stored as round(255 * (2 * now + before) / 3) with before the old image's texel above 127."""
+def keep_hud(layer, threshold=0.02):
+    """tools/fsr/hud_keep.comp in numpy: the HUD coverage of a layer ((H, W, 4) uint8) at half size, 255 where any of the
+    layer's texels 2q + (0..1, 0..1) has a channel above the threshold (as the kernel tests it: in float, of the unorm
+    value), else 0."""
     h, w = layer.shape[0] // 2, layer.shape[1] // 2
     hud = (layer.astype(F32) / F32(255)).max(-1) > F32(threshold)
-    now = hud[:2 * h, :2 * w].reshape(h, 2, w, 2).any((1, 3))
-    old = np.zeros((h, w), bool) if before is None else before > 127
-    return np.round((2 * now.astype(F32) + old) / F32(3) * F32(255)).astype(np.uint8)
+    return hud[:2 * h, :2 * w].reshape(h, 2, w, 2).any((1, 3)).astype(np.uint8) * 255
+
+
+def hud_pairs(layer, kept, threshold=0.02):
+    """tools/fsr/hud_pair.comp in numpy: (H/2, ceil(W/8)) bytes, bit 2i of byte (x, y) keep_hud's texel (4x + i, y) of
+    the layer, bit 2i + 1 the kept image's texel above 127."""
+    now, read = keep_hud(layer, threshold) > 127, kept > 127
+    h, w = now.shape
+    n = (w + 3) // 4
+    bits = np.zeros((h, n * 4), np.uint8)
+    bits[:, :w] = now.astype(np.uint8) | (read.astype(np.uint8) << 1)
+    return (bits.reshape(h, n, 4) << np.array([0, 2, 4, 6], np.uint8)).sum(-1).astype(np.uint8)
+
+
+def unpack_hud_pairs(pairs, w):
+    """hud_pair.comp's bytes -> (this frame's coverage, the coverage read), (h, w) bool each."""
+    b = (pairs[..., None] >> np.array([0, 2, 4, 6], np.uint8)) & 3
+    b = b.reshape(pairs.shape[0], -1)[:, :w]
+    return (b & 1) == 1, (b & 2) == 2
 
 
 # helpers for looking at the results

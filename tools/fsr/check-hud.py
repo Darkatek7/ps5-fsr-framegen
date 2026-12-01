@@ -36,10 +36,10 @@ display's 10-bit words. The mask is the shader's test (ffx-hud.patch): a channel
            code) and the share of its texels exactly equal to the third row or column. FSR_BORDER=repair (manifest
            "border") replaces them by the third before FSR's passes, so a capture of that build must show the current
            frame "repaired" (every texel equal: 100%, about 0% darker); a stock capture shows the dark border.
-  previous information, only for a build with FSR_HUDPREV=1 (the manifest's hud.previous): the kept HUD coverage
-           (tools/fsr/hud_keep.comp, dumped whole after the list) inside the window, against hud_keep's rule applied to
-           the captured layer (tools/fsr/fichain.py keep_hud): equal in every texel, or not; and how much of the
-           coverage fi_interpolate read (the frame before's) lies where the current layer has none. A screen capture
+  previous information, only for a build with FSR_HUDPREV=1 (the manifest's hud.previous): the captured frame's own
+           HUD coverage as tools/fsr/hud_pair.comp stored it in the capture frame, inside the window, against
+           hud_keep's rule applied to the captured layer (tools/fsr/fichain.py keep_hud): equal in every texel, or not;
+           and how much of the coverage its fi_interpolate read (the frame before's) lies where the current layer has none. A screen capture
            (tools/fsr/check-screen.py) judges the rest.
 
 --selftest: a synthetic window (a textured scene panning, a static HUD of text-like blocks and discs with soft edges)
@@ -225,7 +225,9 @@ def load(folder, manifest, hdr):
         out[n] = a
     fmt, out['hud_layer'] = img('hud_layer')
     assert fmt == 'rgba8', fmt
-    if 'hud_previous' in E: out['hud_previous'] = ref.console(folder, E['hud_previous']).data   # FSR_HUDPREV=1
+    if 'hud_previous_pairs' in E:                         # FSR_HUDPREV=1
+        import fichain
+        out['hud_pairs'] = fichain.unpack_hud_pairs(ref.console(folder, E['hud_previous_pairs']).data, M['hud']['previous']['size'][0])
     fmt, v = img('game_vectors')
     out['vectors'] = np.ascontiguousarray(v).view('<f2').reshape(E['game_vectors']['h'], E['game_vectors']['w'], 2)
     return M, out
@@ -242,17 +244,17 @@ def check(folder, manifest, hdr, pngdir):
     print('HUD left alone' if good else 'not shown: %s' % r['verdict'])
     edge_line(c, win, (M['width'], M['height']), vec, M.get('edge', 0), M.get('inset', 0), M.get('border'))
     for n in ('current', 'output'): border_line(c[n], win, (M['width'], M['height']), n, M.get('border'))
-    if 'hud_previous' in c: previous_line(c['hud_previous'], c['hud_layer'], win)
+    if 'hud_pairs' in c: previous_line(*c['hud_pairs'], c['hud_layer'], win)
     return 0 if good else 1
 
 
-def previous_line(kept, layer, win):
-    """FSR_HUDPREV=1: the kept coverage in the window against hud_keep's rule on the captured layer (information)."""
+def previous_line(now, read, layer, win):
+    """FSR_HUDPREV=1: the captured frame's coverage (hud_pair.comp, unpacked: (H/2, W/2) bool each) in the window against
+    hud_keep's rule on the captured layer (information)."""
     import fichain
     x, y, w, h = win
     assert x % 2 == 0 and y % 2 == 0 and w % 2 == 0 and h % 2 == 0, win
-    k = kept[y // 2:(y + h) // 2, x // 2:(x + w) // 2].astype(np.int32)
-    now, read = k >= 128, ((k >= 43) & (k < 128)) | (k >= 213)
+    now, read = now[y // 2:(y + h) // 2, x // 2:(x + w) // 2], read[y // 2:(y + h) // 2, x // 2:(x + w) // 2]
     want = fichain.keep_hud(layer) >= 128
     m = hud_mask(layer)[::2, ::2] | hud_mask(layer)[1::2, ::2] | hud_mask(layer)[::2, 1::2] | hud_mask(layer)[1::2, 1::2]
     print('kept HUD coverage (FSR_HUDPREV=1) in the window: %s hud_keep\'s rule on the captured layer (%d of %d texels differ); '

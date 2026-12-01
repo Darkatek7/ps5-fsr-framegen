@@ -1308,7 +1308,7 @@ What a run has to show, HDR, as c10 (step 6b's procedure):
    (`check-of.py`, a moving picture); the off field by a build with `FSR_CAP=interp` on top (`check-fg.py --hdr`, its
    `flow` line).
 
-## The HUD of the previous frame (`FSR_HUDPREV=1`, h1)
+## The HUD of the previous frame (`FSR_HUDPREV=1`, h2)
 
 ### The defect
 
@@ -1328,10 +1328,13 @@ minimap's edge, where the previous frame had the icon. Inside the current layer'
   passes of flip k read it while it holds flip k-1's coverage. Zero at upload.
 - **One pass**: `tools/fsr/hud_keep.comp` writes flip k's coverage after FSR's last pass and after the capture section,
   before the copy image's clear (which stays the list's last pass). It reads the layer through the game's own
-  descriptor (-22), as `hud_window` does, six push dwords for the same reason. It also keeps what the image held: it
-  stores `(2 * now + before) / 3` (0, 85, 170, 255), and the interpolation tests `> 1/2`, which is "now" alone. So the
-  dump after the list (every linear image is dumped) holds both the captured frame's coverage and the coverage the
-  captured frame's `fi_interpolate` read, without a second image: the budget of `FSR_CAP=screen` had no room for one.
+  descriptor (-22), as `hud_window` does, six push dwords for the same reason; it stores 1 or 0, no read.
+- **The capture**: the injector dumps every linear image, but the ones that are not written by capture passes some
+  400 ms after the capture frame (`cap_once` waits, then watches the upscaler hook for 200 ms): the kept image in the
+  dump is a later frame's (h1's capture had that fault; h2 replaces it). So in the capture frame `tools/fsr/hud_pair.comp`
+  (a capture pass, before `hud_keep`) stores both coverages of the frame, its own (hud_keep's rule, the same
+  arithmetic) and the one its `fi_interpolate` read (the kept image), two bits a texel in a linear 512x1080 R8UI image
+  (480 bytes a row used, 0.5 MiB): `hud_previous_pairs`.
 - **One kernel swapped**: `fi_interpolate_atlas_hudprev` (`ffx-hudprev.patch` on top of `ffx-hud.patch`, build.py
   groups `fihp`, and `fihmp` for the PC; 15 bindings). A tap of the PREVIOUS frame is left out where that frame's kept
   coverage says HUD, exactly as ffx-hud.patch leaves out a tap on the current layer (the weight goes to
@@ -1343,7 +1346,7 @@ minimap's edge, where the previous frame had the icon. Inside the current layer'
   interpolated scene, not the current frame's pixel, which there is the scene of the wrong moment (half the motion
   off: an icon-shaped patch of displaced scene at a fast turn).
 - Memory: the release list's images grow from 173.1 to 175.2 MiB. `FSR_CAP=hud` sizes its window to what is left, as
-  it always did: 1536x896 (f1: 1536x1024), 219.1 MiB of 220; `FSR_CAP=screen` fits as it is (218.4 MiB of 220).
+  it always did: 1536x896 (f1: 1536x1024), 219.7 MiB of 220; `FSR_CAP=screen` fits as it is (219.0 MiB of 220).
 - The log's first line ends in `, FSR_HUDPREV=1`.
 
 ### On the PC (2026-12-01, lavapipe)
@@ -1369,35 +1372,39 @@ without that icon):
 - An all-zero kept image gives `fi_interpolate_hud`'s output bit for bit; the current layer's own coverage kept (a HUD
   that does not move) changes 29 pixels, all next to the HUD (the 2x2 coverage is up to a pixel wider than the layer).
 - `fi_interpolate_atlas_hudprev` (the console's) equals `fi_interpolate_hudprev` bit for bit on the same inputs.
-- `hud_keep.comp` on lavapipe equals `fichain.keep_hud` (numpy) on a layer of random discs with texels just under and
-  just over the threshold and a random old image; the padding columns 1920 to 2047 stay untouched.
+- `hud_keep.comp` and `hud_pair.comp` on lavapipe equal `fichain.keep_hud` and `fichain.hud_pairs` (numpy) on a layer
+  of random discs with texels just under and just over the threshold and a kept image of random coverage; hud_keep
+  overwrites every used texel and leaves the padding columns 1920 to 2047 alone.
 
 ### The checks
 
-- `check-screen.py` with a manifest that has `hud.previous`: (a) the keep pass against the captured layer (texel
-  (2x, 2y) of the layer must be kept where it is HUD; kept beside it is allowed and counted), (b) the coverage read where
-  the current layer has none: how much, and the output there against both frames; `prevhud.png`. Self-test cases: the
-  kept image as hud_keep makes it (consistent, HUD only in the previous frame found) and one texel off (not consistent).
-- `check-hud.py` with such a manifest (`FSR_CAP=hud`): the kept coverage in the window against `keep_hud` on the
-  captured layer, texel for texel (information line).
+- `check-screen.py` with a manifest that has `hud.previous` reads `hud_previous_pairs`: (a) the frame's own coverage
+  against the captured layer (texel (2x, 2y) of the layer must be kept where it is HUD; kept beside it is allowed and
+  counted), (b) the coverage read where the current layer has none (4 display pixels or more from it): how much, and
+  the output there against both frames; `prevhud.png`. Self-test cases: the pairs as hud_pair makes them (consistent,
+  HUD only in the previous frame found) and one texel off (not consistent). Through the real h2s manifest on a made-up
+  capture: loads and judges.
+- `check-hud.py` with such a manifest (`FSR_CAP=hud`): the frame's own coverage in the window against `keep_hud` on the
+  captured layer, texel for texel (information line); through the real h2 manifest on a made-up capture likewise.
 - Unchanged without the option: the release payload `05e0270a...`, with `FSR_CAP=screen` `5b09236c...`, the normal
   payloads (`097ef177...`, `a47e9215...`, `2f2c94fc...`), the release and s1 manifests, and every existing kernel's
   `.bin` and `.spv` (the HUD, edge and atlas variants compared with the main checkout's).
-- The list lint passes on h1 (2413 words a list, 99 passes) and h1s (2371, 98).
+- The list lint passes on h2 (2459 words a list, 100 passes) and h2s (2417, 99).
 
 ### Expected cost
 
-`hud_keep`: 1920x1080 threads, four RGBA8 fetches of the 4K layer (33 MB read), one byte read and one written: about
-0.1 ms. `fi_interpolate`: up to eight more R8 fetches a pixel (the previous frame's game and flow taps) from a 2 MiB image,
+`hud_keep`: 1920x1080 threads, four RGBA8 fetches of the 4K layer (33 MB read), one byte written: about 0.1 ms.
+`hud_pair` runs in the capture frame only. `fi_interpolate`: up to eight more R8 fetches a pixel (the previous frame's game and flow taps) from a 2 MiB image,
 mostly cache hits; code 6048 -> 6544 bytes: 0.1 to 0.2 ms more on its 1.5 to 2.1. In all 0.15 to 0.35 ms a list.
 
 ### Not run on the console yet
 
 What a run has to show, HDR, as f1:
-1. h1: first line `..., FSR_BORDER=repair, FSR_OF=lite, FSR_HUDPREV=1`, the copy armed by itself, the game unharmed;
+1. h2: first line `..., FSR_BORDER=repair, FSR_OF=lite, FSR_HUDPREV=1`, the copy armed by itself, the game unharmed;
    the list about 0.2 to 0.3 ms longer than f1's 5.4 to 6.0 ms.
-2. A capture (h1, `FSR_CAP=hud`): `check-hud.py --hdr` as before (HUD left alone), and its kept-coverage line "equal
-   to hud_keep's rule" (the keep pass ran, through the game's descriptor, into a linear R8 image).
-3. h1s (`FSR_CAP=screen`) at a fast turn past the minimap: `check-screen.py --hdr`: (a) consistent; (b) a non-zero
+2. A capture (h2, `FSR_CAP=hud`): `check-hud.py --hdr` as before (HUD left alone), and its kept-coverage line "equal
+   to hud_keep's rule" (hud_pair's rule on the game's descriptor, the same as hud_keep's), with a non-zero "as read"
+   where the HUD is (the kept image reached fi_interpolate's texture binding: hud_keep ran in the list before).
+3. h2s (`FSR_CAP=screen`) at a fast turn past the minimap: `check-screen.py --hdr`: (a) consistent; (b) a non-zero
    "HUD only in the previous frame" near the minimap's blips; and in `output.png` no piece of an icon beside the
    minimap where the previous frame had it (the f1 capture's anchor fragment), the regions still "the current frame".

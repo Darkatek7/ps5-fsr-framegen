@@ -1,0 +1,33 @@
+#version 450
+// SPDX-License-Identifier: GPL-3.0-or-later
+// FSR_HUDPREV=1's capture (tools/fsr/sequence.py): in the capture frame, before hud_keep.comp overwrites the kept image,
+// both HUD coverages of that frame in one small R8UI image: for kept texel (4 x + i, y), i = 0..3, bit 2 i of byte (x, y)
+// is this frame's coverage (hud_keep.comp's rule on the layer, the same arithmetic) and bit 2 i + 1 the coverage
+// fi_interpolate of this frame read (the kept image, > 1/2). A capture image of its own because the injector dumps the
+// sequence's other images some hundred milliseconds after the capture frame, by when the kept image is a later frame's.
+// Built by tools/fsr/build.py (group "hc") into out/fsr/hud_pair.*; tools/fsr/check-screen.py and check-hud.py read it.
+#extension GL_EXT_samplerless_texture_functions : require
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform texture2D layer;
+layout(binding = 1) uniform texture2D kept;
+layout(binding = 2, r8ui) uniform writeonly uimage2D pairs;
+// six push dwords, every one used, as hud_keep.comp: the layer's corner, its block, and the kept image's size in texels
+layout(push_constant) uniform Params { int sx, sy, bw, bh, w, h; } pc;
+void main() {
+	ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+	if (p.x * 4 >= pc.w || p.y >= pc.h) return;
+	uint bits = 0u;
+	for (int i = 0; i < 4; i++) {
+		ivec2 q = ivec2(p.x * 4 + i, p.y);
+		if (q.x >= pc.w) break;
+		bool now = false;
+		for (int y = 0; y < pc.bh; y++)
+			for (int x = 0; x < pc.bw; x++) {
+				vec4 c = texelFetch(layer, ivec2(pc.sx, pc.sy) + q * ivec2(pc.bw, pc.bh) + ivec2(x, y), 0);
+				now = now || max(max(c.r, c.g), max(c.b, c.a)) > 0.02;
+			}
+		bool read = texelFetch(kept, q, 0).r > 0.5;
+		bits |= (now ? 1u : 0u) << (2 * i) | (read ? 2u : 0u) << (2 * i);
+	}
+	imageStore(pairs, p, uvec4(bits, 0u, 0u, 0u));
+}

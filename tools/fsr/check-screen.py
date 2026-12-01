@@ -26,10 +26,10 @@ printed is in display pixels. Elements one display pixel wide can fall between t
              other: something neither frame shows) and "outside" (the share where a channel of the output lies outside
              [min(prev, cur) - t, max(prev, cur) + t]); t = 16 of 255, 64 of 1023. Sorted by far, then outside. A hint
              where to look, not a verdict: motion alone puts the output outside the per-pixel range at moving edges.
-  previous   only for a build with FSR_HUDPREV=1 (the manifest's hud.previous): the kept HUD coverage, dumped after the
-             list (tools/fsr/hud_keep.comp: a texel >= 128 is the captured frame's coverage, one of 85 or 255 the coverage
-             fi_interpolate of the captured frame read, the frame before's). Capture pixel (x, y) is display pixel
-             (2x, 2y), the corner of kept texel (x, y): (a) the keep pass against the captured layer: where the layer's
+  previous   only for a build with FSR_HUDPREV=1 (the manifest's hud.previous): the two HUD coverages of the captured
+             frame as tools/fsr/hud_pair.comp stored them in the capture frame (hud_previous_pairs): the frame's own
+             (hud_keep.comp's rule) and the one its fi_interpolate read (the kept image: the frame before's). Capture
+             pixel (x, y) is display pixel (2x, 2y), the corner of kept texel (x, y): (a) the keep rule against the captured layer: where the layer's
              captured texel is HUD the kept texel must be (else "missed"); kept where it is not is allowed (one of the
              other three texels of the block), and counted; (b) "HUD only in the previous frame": kept as read, not on
              the current layer, 4 display pixels or more away from it: how many, and the shares where the output equals the
@@ -142,25 +142,17 @@ def dilate(m, r):
     return out
 
 
-def kept_parts(kept):
-    """hud_keep.comp's values: (the captured frame's coverage, the coverage fi_interpolate read)."""
-    k = kept.astype(np.int32)
-    return k >= 128, ((k >= 43) & (k < 128)) | (k >= 213)
-
-
-def judge_previous(prev, cur, out, layer, kept, log=print, pngdir=None):
-    """FSR_HUDPREV=1's kept coverage (h, w) uint8, on the capture's grid; the frames as for judge."""
+def judge_previous(prev, cur, out, layer, now, read, log=print, pngdir=None):
+    """FSR_HUDPREV=1's two coverages of the captured frame, (h, w) bool each on the capture's grid (fichain.unpack_hud_pairs
+    of hud_pair.comp's image): its own and the one its fi_interpolate read. The frames as for judge."""
     P, full = rgb(prev); C, _ = rgb(cur); O, _ = rgb(out)
     t = 16 * full / 255
     m = hud_mask(layer)
-    now, read = kept_parts(kept)
-    odd = ~np.isin(kept, (0, 85, 170, 255))
     missed = m & ~now
-    r = dict(kept=float(now.mean()), read=float(read.mean()), missed=int(missed.sum()), extra=int((now & ~m).sum()), odd=int(odd.sum()))
-    log('kept HUD coverage (FSR_HUDPREV=1): this frame %.2f%%, as read (the frame before) %.2f%%; values other than 0, 85, 170, 255: %d'
-        % (100 * r['kept'], 100 * r['read'], r['odd']))
-    r['keep'] = 'consistent' if not missed.any() and not odd.any() else 'NOT consistent'
-    log('  (a) the keep pass against the captured layer: %s: %d captured HUD texels not kept%s, %d kept beside the captured texel '
+    r = dict(kept=float(now.mean()), read=float(read.mean()), missed=int(missed.sum()), extra=int((now & ~m).sum()))
+    log('kept HUD coverage (FSR_HUDPREV=1): this frame %.2f%%, as read (the frame before) %.2f%%' % (100 * r['kept'], 100 * r['read']))
+    r['keep'] = 'consistent' if not missed.any() else 'NOT consistent'
+    log('  (a) the keep rule against the captured layer: %s: %d captured HUD texels not kept%s, %d kept beside the captured texel '
         '(another texel of the 2 x 2 block)' % (r['keep'], r['missed'], ' (e.g. at display %s)' % (box(missed, 2)[:2],) if missed.any() else '', r['extra']))
     only = read & ~dilate(m, 2)                           # two capture pixels (4 display pixels) from the current layer
     eq_oc, eq_op = (O == C).all(-1), (O == P).all(-1)
@@ -295,8 +287,9 @@ def load(folder, manifest, hdr):
             if i.fmt == 'rgba8' and hdr: raise SystemExit('%s is 8-bit: an SDR capture, but --hdr was given' % n)
         else: assert i.fmt == 'rgba8', i.fmt
         out[n] = i.levels[0]
-    if 'hud_previous' in E:                               # FSR_HUDPREV=1 (absent in other builds)
-        out['hud_previous'] = ref.console(folder, E['hud_previous']).data
+    if 'hud_previous_pairs' in E:                         # FSR_HUDPREV=1 (absent in other builds)
+        import fichain
+        out['hud_now'], out['hud_read'] = fichain.unpack_hud_pairs(ref.console(folder, E['hud_previous_pairs']).data, M['hud']['previous']['size'][0])
     v = ref.console(folder, E['game_vectors']).levels[0]
     out['vectors'] = np.ascontiguousarray(v).view('<f2').reshape(E['game_vectors']['h'], E['game_vectors']['w'], 2)
     return M, E, out
@@ -309,9 +302,9 @@ def check(folder, manifest, hdr, pngdir, log=print, tiles_shown=None):
     log('capture %s: %dx%d, display pixel (%d x, %d y) of %dx%d%s' % (folder, w, h, step, step, M['width'], M['height'], ', HDR' if hdr else ''))
     vec = screen_vectors(c['vectors'], (w, h), (M['width'], M['height']), step)
     r = judge(c['previous'], c['current'], c['output'], c['hud_layer'], vec, step=step, log=log, pngdir=pngdir, tiles_shown=tiles_shown)
-    if 'hud_previous' in c:
-        assert step == 2 and c['hud_previous'].shape == (h, w), (step, c['hud_previous'].shape)   # kept texel (x, y) = capture pixel (x, y)
-        r['previous'] = judge_previous(c['previous'], c['current'], c['output'], c['hud_layer'], c['hud_previous'], log=log, pngdir=pngdir)
+    if 'hud_now' in c:
+        assert step == 2 and c['hud_now'].shape == (h, w), (step, c['hud_now'].shape)   # kept texel (x, y) = capture pixel (x, y)
+        r['previous'] = judge_previous(c['previous'], c['current'], c['output'], c['hud_layer'], c['hud_now'], c['hud_read'], log=log, pngdir=pngdir)
     return r
 
 
@@ -357,7 +350,9 @@ def selftest(hdr):
     # 5, 6: FSR_HUDPREV=1, the element 8 capture pixels lower in the previous frame; the output copies the current layer
     pm = scene(HX, HY + 8, prev)
     om = mid.copy(); om[lay(HX, HY)[..., 3] > 0] = c[lay(HX, HY)[..., 3] > 0]
-    def kept(now, read): return np.round((2 * now.astype(F) + read) / 3 * 255).astype(np.uint8)
+    def kept(now, read):                                       # hud_pair.comp's bytes
+        b = np.zeros((h, -(-w // 4) * 4), np.uint8); b[:, :w] = now.astype(np.uint8) | (read.astype(np.uint8) << 1)
+        return (b.reshape(h, -1, 4) << np.array([0, 2, 4, 6], np.uint8)).sum(-1).astype(np.uint8)
     good_k = kept(hud_mask(lay(HX, HY)), hud_mask(lay(HX, HY + 8)))
     cases.append(('kept coverage, moved element', pm, c, om, lay(HX, HY), mv_move,
                   lambda r: r['previous']['keep'] == 'consistent' and r['previous']['only_previous']['pixels'] > 0, good_k))
@@ -376,9 +371,9 @@ def selftest(hdr):
             for nm, a in (('previous', p_), ('current', c_), ('output', o_)):
                 put(nm, to10(a) if hdr else a, 50 if hdr else 56, x=0, y=0, step=step, kind='frame')
             put('hud_layer', l_, 56, x=0, y=0, step=step, kind='rgba8')
-            if k_: put('hud_previous', k_[0], 1, x=0, y=0, step=2, kind='r8')
+            if k_: put('hud_previous_pairs', k_[0], 5, x=0, y=0, step=2, kind='hud_pairs')
             man = os.path.join(tmp, 'manifest.json')
-            json.dump(dict(seq='fg', capture='screen', width=W, height=H, images=imgs), open(man, 'w'))
+            json.dump(dict(seq='fg', capture='screen', width=W, height=H, images=imgs, hud=dict(previous=dict(size=[w, h]))), open(man, 'w'))
             print('%s:' % name)
             pd = os.path.join(tmp, 'png') if not bad and name == cases[0][0] else None    # the PNGs once
             r = check(tmp, man, hdr, pd, log=lambda s: print('  ' + s), tiles_shown=3)

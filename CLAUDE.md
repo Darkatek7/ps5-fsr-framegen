@@ -110,7 +110,9 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   `check-screen.py` lists the layer's regions, static content the layer misses and a per-tile trouble map; not run
   on the console yet; and `FSR_HUDPREV=1`: `hud_keep.comp` keeps each frame's HUD coverage in a half-size R8 image and
   `ffx-hudprev.patch` leaves the previous frame's taps on its own HUD out too, so a HUD element that moved or faded is
-  not reprojected as scene; `check-hudprev.py --selftest` on the PC, not run on the console yet), `FSR_AUTO=0` (arming by trigger file only; the default arms by itself),
+  not reprojected as scene; a capture holds both coverages of the frame from `hud_pair.comp`, because the injector
+  dumps non-capture images about 400 ms after the capture frame; `check-hudprev.py --selftest` on the PC, not run on
+  the console yet), `FSR_AUTO=0` (arming by trigger file only; the default arms by itself),
   `FSR_CLEAR=0` (no clear of the copy image and no fresh count), `FSR_PROF=1` (a GPU clock after every pass;
   `/data/lpz/fsr_prof` writes `fsr_prof.txt`, `check-prof.py` labels it) and `FSR_EDGE=1` (`ffx-edge.patch`:
   **crashes the game on the console**, see "Still open"); `FSR_INSET=2` (FSR's rects inset by two texels,
