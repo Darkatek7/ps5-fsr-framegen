@@ -31,7 +31,7 @@ class PCCI(C.Structure): _fields_ = [("sType", C.c_int), ("pNext", P), ("flags",
 class CPCI(C.Structure): _fields_ = [("sType", C.c_int), ("pNext", P), ("flags", U32), ("stage", PSSCI), ("layout", P), ("base", P), ("bi", C.c_int32)]
 
 def ok(r, what):
-    if r != 0: raise SystemExit("%s falhou: %d" % (what, r))
+    if r != 0: raise SystemExit("%s failed: %d" % (what, r))
 
 def main():
     spv = open(sys.argv[1], "rb").read()

@@ -16,5 +16,5 @@ if __name__ == '__main__':
         try:
             old = open('out/%s.bin' % sid, 'rb').read()
         except OSError: old = b''
-        print(sid, len(c), 'em', at, 'igual ao .bin' if c == old else ('(sem .bin)' if not old else 'DIFERENTE do .bin %d' % len(old)))
+        print(sid, len(c), 'at', at, 'equal to the .bin' if c == old else ('(no .bin)' if not old else 'DIFFERENT from the .bin %d' % len(old)))
         if len(sys.argv) and '--write' in sys.argv: pass

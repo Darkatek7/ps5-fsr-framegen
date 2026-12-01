@@ -84,4 +84,4 @@ with open('cave.h', 'w', newline='\n') as f:
     f.write('#define CAVE_ADDR %#xULL\n#define CAVE_STATE %#xULL\n#define CAVE_HOOK %#xULL\n' % (CAVE, STATE, HOOK))
     f.write('static const uint8_t CAVE_CODE[%d] = {%s};\n' % (len(code), ','.join(str(x) for x in code)))
     f.write('static const uint8_t CAVE_CALL[5] = {%s};\nstatic const uint8_t CAVE_ORIG[5] = {0xe8, 0x06, 0x98, 0xa4, 0x00};\n' % ','.join(str(x) for x in hook))
-print(len(code), 'bytes; chamada', hook.hex())
+print(len(code), 'bytes; call', hook.hex())

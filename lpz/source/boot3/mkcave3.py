@@ -147,9 +147,9 @@ code += b'\xe9' + ((REG2 - (CAVE + len(code) + 5)) & 0xffffffff).to_bytes(4, 'li
 hook = b'\xe8' + ((CAVE - (HOOK + 5)) & 0xffffffff).to_bytes(4, 'little')                 # call CAVE
 assert len(code) <= 0x400, len(code)                                                     # free space up to the end of the page
 old = open('cave_3buf.h').read()
-assert ('CAVE_CALL[5] = {%s}' % ','.join(str(x) for x in hook)) in old, 'chamada diferente da versao anterior'
+assert ('CAVE_CALL[5] = {%s}' % ','.join(str(x) for x in hook)) in old, 'call differs from the previous version'
 with open('cave.h', 'w', newline='\n') as f:
     f.write('#define CAVE_ADDR %#xULL\n#define CAVE_STATE %#xULL\n#define CAVE_HOOK %#xULL\n' % (CAVE, STATE, HOOK))
     f.write('static const uint8_t CAVE_CODE[%d] = {%s};\n' % (len(code), ','.join(str(x) for x in code)))
     f.write('static const uint8_t CAVE_CALL[5] = {%s};\nstatic const uint8_t CAVE_ORIG[5] = {0xe8, 0x06, 0x98, 0xa4, 0x00};\n' % ','.join(str(x) for x in hook))
-print(len(code), 'bytes; chamada', hook.hex())
+print(len(code), 'bytes; call', hook.hex())
