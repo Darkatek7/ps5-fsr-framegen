@@ -957,7 +957,17 @@ int main(void) {
 #if defined(LPZ_FSR) && defined(FSR_MENU_IDLE)
     g_fsr_menu_live = 1;                             /* from here on the watches tick the menu too (upinject.h) */
 #endif
+#if defined(LPZ_FSR) && defined(FSR_HOOK_COPY) && defined(FSR_CP_SELFARM)
+    /* From here on the log goes through the buffered handle, written out once a second (below): a line on the
+     * unbuffered one is a write of its own, and each holds this loop, and with it the menu, for tens of milliseconds
+     * (a ladder stage's 90 lines took about 6 s; the reports every 10 s a few tenths, enough to lose a short press).
+     * What a second's work wrote is on the disk one second later; the lines after the loop go out with fclose. */
+    if (g_fsr_blog) f = g_fsr_blog;
+#endif
     for (int t = 0; ; t++) {
+#if defined(LPZ_FSR) && defined(FSR_HOOK_COPY) && defined(FSR_CP_SELFARM)
+      fflush(f);
+#endif
       for (int q = 0; q < 100; q++) {                /* controller: 100 reads per second */
         usleep(10000);
         uint32_t b = 0; kernel_proc_copyout(pid, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, pad_buttons), &b, 4);
