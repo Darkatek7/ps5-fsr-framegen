@@ -142,7 +142,8 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   `tools/recon/out/`, which is ignored.
 - `tools/media/compare.py <recording> <out.mp4>` makes the README's comparison from one 60 Hz recording with frame
   generation on: left the game's own frames held twice, right every frame; it finds which frames are the game's from
-  the HUD. Tried on a synthetic clip only. Recordings are game footage: under `out/` only.
+  the HUD, frame by frame, and leaves a recording's repeated frames out. Tried on a synthetic clip and on one clip
+  of the console's recorder. Recordings are game footage: under `out/` only.
 - Tests are the host programs `tools/fsr/test-*.c` (the hook routines, with a PM4 interpreter), the check scripts'
   `--selftest` and the list lint. There is no linter.
 
@@ -204,6 +205,14 @@ checkout `~/ps5-mcp`, which holds the console's address). Use its tools, not ad-
 - A capture: create `/data/lpz/capturar` first, then hold the stick about 8 s; shorter holds capture after the
   camera has stopped. The window of the HUD captures is the top right of the screen, so only the top and right
   edges are ever judged.
+- **The console's recorder holds the generated frames** (run 61, HDR): a clip is VP9 in WebM, 1920x1088, 10-bit PQ,
+  59.94 frames a second, under `/user/av_contents/video/NPXS40087/PPSA38500/<n>/`, and consecutive frames differ: the
+  scene moves every frame, the HUD every second one. About every two seconds it repeats a frame (more often than the
+  output stumbled by the log); `tools/media/compare.py` leaves those out and decides frame by frame which are the
+  game's. Through the MCP: Create, Right, Cross starts a recording, Create, Cross, Circle stops it; a double press
+  saves the recent gameplay instead. **While the Create menu is open the game does not call its upscaler**: those
+  10-second lines are not fresh, so cut a clip's first and last seconds. Deleting a clip over FTP leaves a blank
+  tile in the Media Gallery.
 - **The game's code pages are execute-only.** Code put into them (LPZ's routine, the upscaler hook) cannot read
   its own bytes: no tables, no string constants, no `.rodata` next to the code. A hook that indexed two
   three-byte tables crashed the game at its first call (`App Crash`, reason `0xa0020328`), several runs in a row;
@@ -664,7 +673,9 @@ Still open before anything useful runs:
   - **The contour line beside a near object** (`FSR_SIL=1`, PC only). In its narrowed form (the field entry's depth
     for the previous frame's test only) it removes the repeated outline beside the character in the PC chain on
     console captures; the first form was worse at fences that move faster than the background and must not be
-    used. Not run on the console (h10m: kernel and cost).
+    used. On the console (h10m, HDR, four captures) the mask equals the patched kernel in 100% of the 665 to 1978
+    texels a capture where the two kernels differ, and the pass takes 0.33 to 0.42 ms; the picture with it has not
+    been judged.
 - **GPU time in heavier scenes.** In the marker run's scene (night, a house with a deck, cutscene cameras) the
   game no longer held 33.3 ms with the `fg` list's 7 ms: 34 to 37 ms on average and 43 to 90% of its frames late,
   from before the first marker was armed. The c4 run at the same house by day: 33.3 ms and 0 to 3% late before

@@ -10,10 +10,12 @@ same run, which two separate recordings never are.
 
   --start, --dur   the part of the recording to use, in seconds (default 0 and 4)
   --slow N         every frame is shown N times as long (default 4; 1 is real speed: needs a 60 Hz player)
-  --parity         which frames of the recording are the game's own: 0 the even ones, 1 the odd ones, auto (default)
-                   finds it from the HUD: frame generation copies the HUD of the game frame that FOLLOWS a generated
-                   frame, so a generated frame's HUD equals the next frame's and differs from the one before. That needs
-                   a HUD that changes (a minimap while the camera turns) inside --hud.
+  --parity         which frames of the part are the game's own: 0 the even ones, 1 the odd ones, auto (default) finds
+                   it frame by frame from the HUD: frame generation copies the HUD of the game frame that FOLLOWS a
+                   generated frame, so a generated frame's HUD equals the next frame's and differs from the one before.
+                   That needs a HUD that changes (a minimap while the camera turns) inside --hud.
+  --keep-repeats   a recording repeats a frame now and then (the console's recorder did about every two seconds, more
+                   often than the output stumbled by its log); such frames are left out unless this is given
   --hud X,Y,W,H    the HUD region for that test, in pixels of the recording scaled to 1920x1080 (default the
                    minimap's place, 60,880,620,180)
   --crop X,Y,W,H   the part of the 1920x1080 picture each half shows (default the middle 960x1080: sharp, not scaled);
@@ -22,8 +24,8 @@ same run, which two separate recordings never are.
   --hdr            the recording is PQ / BT.2020 and is tone-mapped to SDR (auto: from the stream's transfer function)
 
 It needs ffmpeg and ffprobe (with zscale and tonemap for an HDR recording) and nothing else. It prints what it found:
-the frame rate, how many consecutive frames are equal (a recording at 30 a second with doubled frames cannot show frame
-generation), and the HUD differences that decide the parity. Recordings are game footage: keep them out of the
+the frame rate, how many frames repeat the one before (a recording at 30 a second with doubled frames cannot show frame
+generation), and the HUD differences that decide which frames are the game's. Recordings are game footage: keep them out of the
 repository."""
 import argparse, json, subprocess, sys
 
@@ -64,23 +66,48 @@ def sad(a, b):
     return sum(abs(p - q) for p, q in zip(a, b)) / len(a)
 
 
-def find_parity(path, start, dur, hdr, hud):
-    """(parity or None, text). d[i] is the HUD's difference between frame i and i + 1; into a game frame (from the
-    generated one before it) it is small, out of a game frame it is the HUD's change of one game frame."""
+def classify(path, start, dur, hdr, hud, parity, keep_repeats):
+    """(kept frame numbers, is-the-game's-own flags for them, text). A repeated frame (the recorder's, or a stumble of
+    the output) is dropped unless keep_repeats. d[i] is the HUD's difference between kept frame i and i + 1: out of a
+    generated frame it is small (its HUD is the next game frame's), out of a game frame it is the HUD's change of one
+    game frame. A repeat flips which frames are the game's, so the decision is made per frame, from the frames around
+    it."""
     fr = gray_frames(path, start, dur, hdr, hud, (124, 36))
     whole = gray_frames(path, start, dur, hdr, (0, 0, 1920, 1080), (96, 54))
-    if len(fr) < 8: return None, 'only %d frames in that part' % len(fr)
-    d = [sad(fr[i], fr[i + 1]) for i in range(len(fr) - 1)]
-    dw = [sad(whole[i], whole[i + 1]) for i in range(len(whole) - 1)]
-    same = sum(1 for v in dw if v < 0.05)
-    ev = sum(d[0::2]) / len(d[0::2]); od = sum(d[1::2]) / len(d[1::2])
-    text = ('%d frames; consecutive frames that are equal over the whole picture: %d of %d; HUD difference from an even frame to '
-            'the next %.3f, from an odd one %.3f (of 255)' % (len(fr), same, len(dw), ev, od))
-    if same > len(dw) // 3: return None, text + ': a third or more of the frames are repeats, this recording does not hold 60 different frames a second'
-    lo, hi = min(ev, od), max(ev, od)
-    if hi < 0.2 or lo > 0.6 * hi: return None, text + ': the HUD does not tell the two kinds of frames apart here (does it change? try a turn, or give --parity)'
-    # small difference even -> odd: the even frame is generated and the odd one is the game's
-    return (1 if ev < od else 0), text
+    n = min(len(fr), len(whole))
+    if n < 16: return None, None, 'only %d frames in that part' % n
+    dw = [sad(whole[i], whole[i + 1]) for i in range(n - 1)]
+    med = sorted(dw)[len(dw) // 2]
+    text = '%d frames; the whole picture changes by %.2f of 255 from frame to frame (median)' % (n, med)
+    if med < 0.3: return None, None, text + ': the picture hardly moves in this part, nothing to compare'
+    lim = max(0.12, 0.1 * med)
+    rep = [i + 1 for i in range(n - 1) if dw[i] < lim]
+    if len(rep) > n // 3: return None, None, text + '; %d frames repeat the one before: this recording does not hold 60 different frames a second' % len(rep)
+    keep = list(range(n)) if keep_repeats else [i for i in range(n) if i not in set(rep)]
+    text += '; %d frames repeat the one before%s' % (len(rep), '' if keep_repeats or not rep else ' and are left out')
+    m = len(keep)
+    if parity in ('0', '1'):
+        return keep, [(j % 2) == int(parity) for j in range(m)], text
+    d = [sad(fr[keep[j]], fr[keep[j + 1]]) for j in range(m - 1)]
+    # v > 0: frame j looks generated (large change into it, small one out of it). s > 0: the EVEN kept frames are generated.
+    v = [0.0] + [d[j - 1] - d[j] for j in range(1, m - 1)] + [0.0]
+    s = [v[j] if j % 2 == 0 else -v[j] for j in range(m)]
+    R = 12
+    gen_even, sure, flips, last = [], 0, 0, None
+    for j in range(m):
+        lo, hi = max(0, j - R), min(m, j + R + 1)
+        S = sum(s[lo:hi]); A = sum(abs(x) for x in v[lo:hi])
+        if A > 0.5 and abs(S) > 0.3 * A: cur = S > 0; sure += 1
+        else: cur = last
+        if last is not None and cur is not None and cur != last: flips += 1
+        gen_even.append(cur); last = cur if cur is not None else last
+    first = next((g for g in gen_even if g is not None), None)
+    text += '; HUD change out of a frame: %.2f and %.2f of 255 for the two kinds; decided for %d%% of the frames, the kind of frame changes sides %d times' % (
+        sum(sorted(d)[:len(d) // 2]) / max(1, len(d) // 2), sum(sorted(d)[len(d) // 2:]) / max(1, len(d) - len(d) // 2), 100 * sure // m, flips)
+    if first is None or sure < m // 2:
+        return None, None, text + ': the HUD does not tell the two kinds of frames apart here (does it change? try a turn, or give --parity)'
+    gen_even = [first if g is None else g for g in gen_even]
+    return keep, [not ((j % 2 == 0) == gen_even[j]) for j in range(m)], text
 
 
 def main():
@@ -90,6 +117,7 @@ def main():
     ap.add_argument('--slow', type=int, default=4); ap.add_argument('--parity', default='auto')
     ap.add_argument('--hud', default='60,880,620,180'); ap.add_argument('--crop', default='480,0,960,1080')
     ap.add_argument('--scale', action='store_true'); ap.add_argument('--gif'); ap.add_argument('--gifw', type=int, default=960)
+    ap.add_argument('--keep-repeats', action='store_true')
     ap.add_argument('--hdr', default='auto'); ap.add_argument('--left', default='30 FPS'); ap.add_argument('--right', default='60 FPS  FSR 3 frame generation')
     a = ap.parse_args()
     st = probe(a.recording)
@@ -98,23 +126,37 @@ def main():
     print('%s: %sx%s %s %s, %.3f frames a second, transfer %s%s' % (a.recording, st['width'], st['height'], st['codec_name'], st['pix_fmt'], fps,
                                                                  st.get('color_transfer', '?'), ' (tone-mapped to SDR)' if hdr else ''))
     if not 59 <= fps <= 61: sys.exit('the recording is not at 60 frames a second: it cannot show every generated frame')
-    if a.parity == 'auto':
-        par, text = find_parity(a.recording, a.start, a.dur, hdr, [int(v) for v in a.hud.split(',')])
-        print(text)
-        if par is None: sys.exit(1)
-        print('the game\'s own frames are the %s ones of this part' % ('odd' if par else 'even'))
-    else: par = int(a.parity)
-    crop = 'scale=960:540:flags=lanczos' if a.scale else 'crop=%s:%s:%s:%s' % tuple(a.crop.split(',')[i] for i in (2, 3, 0, 1))
-    font = "fontsize=34:fontcolor=white:borderw=3:bordercolor=black@0.8:x=28:y=h-64"
-    # left: the game's frames, each for two refreshes; right: every frame. Both slowed by showing a frame --slow times.
-    graph = ('[0:v]%sscale=1920:1080:flags=bicubic,fps=60,%s,setsar=1,split[a][b];'
-             '[a]select=\'eq(mod(n\\,2)\\,%d)\',setpts=N/30/TB,fps=60,setpts=%d*PTS,fps=60,drawtext=text=\'%s\':%s[l];'
-             '[b]setpts=N/60/TB,setpts=%d*PTS,fps=60,drawtext=text=\'%s\':%s[r];'
-             '[l][r]hstack=shortest=1,drawbox=x=iw/2-1:y=0:w=2:h=ih:color=white@0.9:t=fill[v]'
-             % (tonemap(hdr), crop, par, a.slow, a.left, font, a.slow, a.right, font))
-    src = ['-ss', str(a.start), '-t', str(a.dur), '-i', a.recording]
-    run(['ffmpeg', '-v', 'error', '-y'] + src + ['-filter_complex', graph, '-map', '[v]', '-an', '-c:v', 'libx264', '-preset', 'slow', '-crf', '17',
-                                                   '-pix_fmt', 'yuv420p', '-movflags', '+faststart', a.out])
+    keep, own, text = classify(a.recording, a.start, a.dur, hdr, [int(v) for v in a.hud.split(',')], a.parity, a.keep_repeats)
+    print(text)
+    if keep is None: sys.exit(1)
+    print('%d frames shown, %d of them the game\'s own' % (len(keep), sum(own)))
+    if a.scale: crop, hw, hh = 'scale=960:540:flags=lanczos', 960, 540
+    else:
+        x, y, w, h = [int(v) for v in a.crop.split(',')]
+        crop, hw, hh = 'crop=%d:%d:%d:%d' % (w, h, x, y), w, h
+    # every frame of the part, one half's size, in order; the halves are put together here: the right half is the frame,
+    # the left half the last frame before it that is the game's own
+    dec = subprocess.Popen(['ffmpeg', '-v', 'error', '-ss', str(a.start), '-t', str(a.dur), '-i', a.recording, '-vf',
+                            '%sscale=1920:1080:flags=bicubic,%s,format=rgb24' % (tonemap(hdr), crop), '-vsync', 'passthrough', '-f', 'rawvideo', '-'],
+                           stdout=subprocess.PIPE)
+    font = "fontsize=34:fontcolor=white:borderw=3:bordercolor=black@0.8:y=h-64"
+    vf = ("drawtext=text='%s':%s:x=28,drawtext=text='%s':%s:x=w/2+28,drawbox=x=iw/2-1:y=0:w=2:h=ih:color=white@0.9:t=fill,fps=60"
+          % (a.left, font, a.right, font))
+    enc = subprocess.Popen(['ffmpeg', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', '%dx%d' % (2 * hw, hh), '-r', '60/%d' % a.slow,
+                            '-i', '-', '-vf', vf, '-an', '-c:v', 'libx264', '-preset', 'slow', '-crf', '17', '-pix_fmt', 'yuv420p',
+                            '-movflags', '+faststart', a.out], stdin=subprocess.PIPE)
+    size, row = hw * hh * 3, hw * 3
+    kept = dict((f, j) for j, f in enumerate(keep))
+    left, i = None, 0
+    while True:
+        buf = dec.stdout.read(size)
+        if len(buf) < size: break
+        j = kept.get(i); i += 1
+        if j is None: continue
+        if own[j] or left is None: left = buf
+        enc.stdin.write(b''.join(left[r:r + row] + buf[r:r + row] for r in range(0, size, row)))
+    enc.stdin.close()
+    if enc.wait() or dec.wait(): sys.exit('ffmpeg failed')
     o = probe(a.out)
     print('%s: %sx%s, %.1f s at %.0f frames a second' % (a.out, o['width'], o['height'], float(o.get('duration') or 0), rate(o['avg_frame_rate'])))
     if a.gif:

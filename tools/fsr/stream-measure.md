@@ -1684,10 +1684,29 @@ passes, the mask's kernel variant test has 2989 texels where the two kernels dif
 0%. With the option off nothing changed: `... FSR_HUDPREV=1 FSR_CAP=screen` without `FSR_SIL` gives dee16566...,
 `tools/docker-build.sh` 097ef177..., a47e9215..., 2f2c94fc....
 
+### On the console (run 61, h10m, HDR, 2026-12-01; `out/keep/check-fg-run61-sil-*.txt`)
+
+h10m is the release configuration plus `FSR_HUDPREV=1 FSR_HUDFALL=1 FSR_SIL=1` with `FSR_CAP=disocc FSR_WIN=2304x512
+FSR_PROF=1` (the window is the picture's middle band). The accept rule was set before the run: the variant line names
+the patched kernel in 90% or more of at least 100 differing texels in two captures, and the mask pass stays under
+0.50 ms.
+
+- **The console runs the patched kernel.** Four captures at night at a filling station, the character, pillars and
+  pumps in the band (two turns right, one left, one strafe): `disocc ok` in each, the mask equal to the PC's in
+  99.9987 to 99.9999% of 1.14 to 1.17 million texels, and where `dm_sil` and `dm` differ (665 to 1978 determined
+  texels a capture) the console equals `dm_sil` in 100.00% and `dm` in 0.00%.
+- **Cost:** the mask pass 0.333 ms standing and 0.417 ms turning (227 lists each; 0.23 to 0.42 ms without the patch
+  in c7c's profiles, other scenes). `fi_interpolate` with `FSR_HUDPREV` and `FSR_HUDFALL` 2.31 and 2.37 ms; the sum
+  of the passes 6.11 and 6.46 ms with the profile's clocks and the capture section in the list.
+- The run: no failed check, armed at t=36, every 10-second line in play all fresh except while the console's Create
+  menu was open (below); the list 5.86 to 6.46 ms, the game 33.3 to 33.7 ms a frame, 0.8 to 22.6% late (the most
+  while walking among trees, with a list maximum of 8.27 ms).
+- What this does not show: the picture. The quality case is the PC's (above); nobody has seen the moving picture
+  with the option.
+
 ### Not checked
 
-- On the console: nothing of FSR_SIL. sil1 (the first version) was never run; h5m, h5s and h5 replace it.
-- GPU time of the extra branch (estimated well under 0.01 ms, not measured: h5m has `FSR_PROF=1`).
+- sil1 (the first version) was never run on the console and must not be.
 - HDR: all PC numbers are on SDR captures and synthetic 8-bit frames; the mask is depth-only, colour enters only
   through fi_interpolate's choices.
 - A cure for class 4 (the dilated static entry) and for gaps narrower than the parallax (inherent to two frames).
