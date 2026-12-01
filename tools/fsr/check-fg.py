@@ -712,6 +712,7 @@ def synthetic(c, M, folder):
     os.makedirs(folder, exist_ok=True)
     for f in os.listdir(folder): os.remove(os.path.join(folder, f))
     for e in M['images']:
+        if 'item' not in e: continue                      # not of the chain: the copy's images (check-copy.py)
         v = np.ascontiguousarray(read(e))
         v = v.reshape(e['h'], e['w'], -1).view(np.uint8).reshape(e['h'], e['w'] * (v.size // (e['h'] * e['w'])) * v.itemsize)
         raw = np.zeros((e['stored_h'], v.shape[1] // e['w'] * e['stored_w']), np.uint8)

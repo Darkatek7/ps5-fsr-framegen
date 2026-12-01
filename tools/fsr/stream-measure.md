@@ -922,7 +922,7 @@ tables, the constants and the list (2363 words, 102 passes, the lint passes) are
 The manifests differ in the kernel's name (two passes) and `dm`. The payloads also differ in the longer log line.
 
 In the code, 8 of the 36 `v_fma_f32` become 4 more `v_add_f32` (1015 instructions, now 1011). Every instruction
-form of the new kernel also occurs in c7c's stock mask kernel, which has run on the console since run 27.
+form of the new kernel also occurs in c7c's stock mask kernel, which runs in every `FSR_SEQ=fg` build since the first (run 27's capture judged it).
 
 ### On the PC (2026-12-01, lavapipe, the HDR `in` captures of run 38, frames as captured in 8 bits)
 
@@ -944,8 +944,12 @@ a mask texel where uv + 2 v (or uv - 2 v) is off the screen and uv + v (uv - v) 
 
 The counts of changed pixels are the analysis' with the stock mip-chain kernels: the HUD variants with an empty layer change
 nothing. The camera at rest (in5) changes no pixel; at 10 pixels a frame (in4) 233 pixels change, all near the edge.
-What lies outside the strip but near: the generated frame's pixels whose mask is read bilinearly across a changed
-texel, and inpainting, which carries a changed pixel's colour further. These are differences, not errors: the PC has
+Outside the strip, looked at on in2 only: of the 2099 changed pixels not near a strip texel, 99.8% (stock) and 100%
+(patched) have a nonzero inpainting mask, against 2.7% of all pixels, so inpainting carries the change further. The
+pixels near but outside the strip are most likely those whose mask is read bilinearly across a changed texel (not
+tested). Of the mask texels changed outside their strip (62 previous, 218 current), 82% and 26% lie on cells without
+a valid field entry, where the kernel reads the inpainted vector, not the one the strip test uses. The remaining
+current-channel ones are not explained (the analysis suspected int truncation against floor at the edge). These are differences, not errors: the PC has
 no true mid frame of a game capture. That the patched picture is better there rests on the synthetic turn and on the
 doubled wire of run41-cap1 being gone (the analysis, stock mip-chain kernels).
 
@@ -965,15 +969,17 @@ chain with the mask's variant and checks its atlas kernel.
 ### Not run on the console yet
 
 What a run of c9 (or c10) has to show, HDR, as c7c (step 6b's procedure):
-1. The game survives the first minute after frame generation comes on. An earlier patched kernel (`FSR_EDGE=1`, c6 and
-   c7a) killed it two generated frames in for a reason not found, although nothing on the PC told it apart from the
+1. The game survives the first minute after frame generation comes on. An earlier patched kernel (`FSR_EDGE=1`, c6, c6prof
+   and c7a) killed it two generated frames in for a reason not found, although nothing on the PC told it apart from the
    stock kernel either. Here the new kernel has the stock kernel's registers and bindings and only instruction forms
    that already run, but so did that one.
 2. First line `fsr: hook variant FSR_HOOK=copy (c7: ..., HUD layer, FSR_EDGE=0, FSR_DM=1)`, `LSFG listas: 2363`, the
    copy armed by itself, the fresh count all fresh in play.
 3. With c9m, captures at a fast horizontal turn: `check-fg.py --hdr <capture> fsrtest_c9m_manifest.json` with the mask
    stage `ok` and its `kernel variant` line naming `fi_disocclusion_mask_dm` at 90% or more of at least 100 texels (a
-   slow turn says "not told apart"). The kernels must be the c9 build's (`LSFG_FSR_DIR`).
+   slow turn says "not told apart"). The kernels must be the c9 build's (`LSFG_FSR_DIR`). On the PC, `check-fg.py
+   --selftest --hdr` of run38-in6 through c9m's manifest gives 8140 such texels, the own kernel 100%, the other 0%
+   (and 8201 with the manifest's `dm` set to 0: the stock kernel 100%).
 4. With c9 (its HUD capture), captures at a fast turn: `check-hud.py --hdr` still "HUD left alone", and in the window
    the fragments' strip, half the motion to the full motion inside the edge the picture comes in from, without a
    doubled object. Watching the picture while turning: no fragments in that strip. The dashes along silhouettes away
