@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* LPZ recon - read-only and quick: the third-buffer registration record (mkcave3.py) and the frame-gen state of the
  * running game, written to /data/lpz/state3.txt. Never writes to the game. */
 #include <sys/types.h>

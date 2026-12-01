@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* LPZ recon - read-only: hex dump of small ranges of the running game's memory to /data/lpz/peek.txt.
  * Ranges come from /data/lpz/peek.cfg, one "address length" pair per line (hex, absolute addresses). */
 #include <sys/types.h>

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* LPZ recon - read-only: is the memory LPZ borrows inside the game really unused?
  * Samples the frame-gen state page and the code area of the injected routine several times and
  * writes to /data/lpz/regwatch.txt, per 0x100-byte row: bytes that are not zero in the first sample

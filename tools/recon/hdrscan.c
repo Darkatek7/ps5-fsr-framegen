@@ -1,4 +1,5 @@
-/* LPZ HDR recon - read-only: copies data out of the running GTA VI and writes /data/lpz/hdrscan*.  Never writes to the game. */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* LPZ HDR recon - read-only: copies data out of the running game (PPSA38500) and writes /data/lpz/hdrscan*.  Never writes to the game. */
 #include <sys/types.h>
 #include <sys/sysctl.h>
 #include <sys/user.h>

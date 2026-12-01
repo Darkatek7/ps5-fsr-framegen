@@ -1,5 +1,81 @@
 <img src="assets/icon.svg" width="64" height="64" alt="">
 
-# ps5fgandus
+# ps5-fsr-framegen
 
-Created in [T3 Code](https://t3.codes).
+AMD FidelityFX Super Resolution 3 **frame generation** (frame interpolation plus optical flow) injected into a
+running game on a jailbroken PS5. Experimental: one title, one firmware, a test build.
+
+It is built on [LPZ-Framegen](https://github.com/Lilpez/LPZ-Framegen), which is imported under `lpz/` and does the
+injection, the menu and the display handling. LPZ runs its own interpolators; this project puts the FidelityFX
+passes in that place.
+
+## What works
+
+- All of FSR 3's frame interpolation and optical flow (FidelityFX SDK v2.4.0, the MIT part) compiled on a PC to
+  code for the PS5's GPU and run on the console on every game frame: 22 optical-flow passes and 10
+  interpolation passes, on the game's own motion vectors and depth.
+- SDR and HDR. In HDR the game's motion vectors no longer exist when the frame is shown, so a small block
+  appended to the game's own command buffer copies them right after the game's upscaler ran.
+- The game's HUD layer is left alone (it is neither interpolated nor dragged along with the scene).
+- Every stage is compared with the same shaders run on the PC (lavapipe) or with a model of the pass
+  (`tools/fsr/check-*.py`).
+
+## What does not
+
+- Tested on **one console**: a PS5 Slim on firmware 13.00, title `PPSA38500` version 01.002.001. Addresses are
+  tied to that title version. No PS5 Pro.
+- About 7.5 ms of GPU time per game frame at 4K. In heavy scenes the game no longer holds its 30 frames a second.
+- At very fast camera turns FSR's usual artefacts show at object edges and near the screen border.
+- No scene change detection, fixed camera constants, no FSR upscaler yet, FSR's HDR colour settings untouched.
+- FSR 4 is not possible: it ships only as signed Windows binaries.
+
+`CLAUDE.md` is the project's lab notebook: what was measured, on which run, and what is still open.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `lpz/` | LPZ-Framegen, imported with `git subtree` (GPL-3.0-or-later). Changes for FSR are behind `LPZ_FSR`. |
+| `tools/fsr/` | Building FSR's passes for the PS5's GPU, the pass sequence, the hook behind the game's upscaler, the PC reference and the check scripts. |
+| `tools/recon/` | Read-only probes. |
+| `tools/sdk/`, `tools/radv22/` | Container images for the builds. |
+
+## Building
+
+Docker is all that is needed.
+
+```sh
+tools/docker-build.sh                 # LPZ as upstream builds it -> out/lpz_framegen.elf
+tools/fsr/docker-build.sh fi of       # FSR's passes -> out/fsr/
+FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy FSR_HUD=layer tools/fsr/build-test.sh   # -> out/lpz_framegen_fsrtest.elf
+```
+
+The test build is LPZ with one more mode (`modo=fsrteste`, `preset=3` in `/data/lpz/config.txt`). Without
+`-DLPZ_FSR` the payloads are byte for byte the normal LPZ build. See `lpz/README.md` for how LPZ is installed
+and started.
+
+## What is not in this repository
+
+No game files, no dumps or disassembly, no frame captures, no firmware, nothing from Sony's SDK. The payloads are
+built with the open [ps5-payload-sdk](https://github.com/ps5-payload-dev/sdk). FSR's sources are fetched from
+AMD's repository at build time and patched (`tools/fsr/*.patch`).
+
+The payload patches the memory of a running game. It compares the original bytes before every write and refuses
+on a mismatch, but it is test software: use it on your own console, with a game you own, at your own risk.
+
+## Credits and licences
+
+- [LPZ-Framegen](https://github.com/Lilpez/LPZ-Framegen) by Lilpez: GPL-3.0-or-later.
+- [PS5_MihawkGen](https://github.com/mihawk-99/PS5_MihawkGen) by mihawk-99, the neural interpolator LPZ runs:
+  GPL-3.0-or-later (`lpz/third_party/`).
+- [ps5-framegen](https://github.com/Swordpdf/ps5-framegen) and [ps5-mvfg](https://github.com/Swordpdf/ps5-mvfg)
+  by Swordpdf: FSR 3's optical flow on PS5 hardware, and the same game's inputs found another way. Read as
+  references.
+- [FidelityFX SDK](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK) by AMD: MIT. Not included; fetched
+  at build time.
+- [Mesa](https://www.mesa3d.org/) RADV compiles the shaders.
+
+This repository as a whole is licensed under the GNU General Public License, version 3 or later: see `LICENSE`.
+
+"PlayStation" and "PS5" are trademarks of Sony Interactive Entertainment. "AMD", "FidelityFX" and "FSR" are
+trademarks of Advanced Micro Devices. This project is not affiliated with or endorsed by either.

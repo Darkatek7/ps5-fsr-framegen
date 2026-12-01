@@ -1,5 +1,6 @@
 #!/bin/sh
-# Build lpz_framegen.elf from lpz/source on Linux (inside the gtavi-ps5-sdk / lpz-build container).
+# Build lpz_framegen.elf from lpz/source on Linux, inside the SDK container (tools/sdk/Dockerfile).
+# SPDX-License-Identifier: GPL-3.0-or-later
 # usage (from the repo root):  tools/docker-build.sh        -> out/lpz_framegen.elf
 set -e
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
