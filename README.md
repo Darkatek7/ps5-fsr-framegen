@@ -24,8 +24,11 @@ passes in that place.
 
 - Tested on **one console**: a PS5 Slim on firmware 13.00, title `PPSA38500` version 01.002.001. Addresses are
   tied to that title version. No PS5 Pro.
-- About 7.5 ms of GPU time per game frame at 4K. In heavy scenes the game no longer holds its 30 frames a second.
-- At very fast camera turns FSR's usual artefacts show at object edges and near the screen border.
+- 7 to 8 ms of GPU time per game frame at 4K. In heavy scenes the game no longer holds its 30 frames a second
+  (about 27 at the heaviest place tried).
+- At very fast camera turns there are artefacts: stepped object edges, a thin line near the screen border (the
+  game's frames have a dark border; the fix for it, `FSR_EDGE=1`, crashes the game on the console) and short
+  displaced fragments.
 - No scene change detection, fixed camera constants, no FSR upscaler yet, FSR's HDR colour settings untouched.
 - FSR 4 is not possible: it ships only as signed Windows binaries.
 
@@ -72,7 +75,7 @@ on a mismatch, but it is test software: use it on your own console, with a game 
   by Swordpdf: FSR 3's optical flow on PS5 hardware, and the same game's inputs found another way. Read as
   references.
 - [FidelityFX SDK](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK) by AMD: MIT. Not included; fetched
-  at build time.
+  at build time. The patches and the pass models here derive from its sources: `tools/fsr/LICENSE-FidelityFX-SDK.txt`.
 - [Mesa](https://www.mesa3d.org/) RADV compiles the shaders.
 
 This repository as a whole is licensed under the GNU General Public License, version 3 or later: see `LICENSE`.
