@@ -129,7 +129,8 @@ def fallback_case(need):
     ratio near 1, where hudprev's is near 0); fi_interpolate's output and mask equal hudprev's everywhere else, i.e. every
     pixel that differs lies within VF/2 + 2 of the left or right screen edge (none beside the object); with an empty
     layer and kept image the two kernels give the same generated frame bit for bit; fi_interpolate_atlas_hudfall (the
-    console's) equals fi_interpolate_hudfall bit for bit."""
+    console's) equals fi_interpolate_hudfall bit for bit. And text in the middle of the screen (glyphs with 2 to 6 pixel
+    gaps) at 16 pixels a frame: both samples of a gap's pixel may lie on the HUD, none off screen: hudfall equals hudprev."""
     VF = 100
     rng = np.random.default_rng(23)
     canvas = np.repeat(np.repeat(rng.integers(30, 226, (H // 4 + 1, (W + 2 * VF) // 4 + 1, 3)), 4, 0), 4, 1)[:H, :W + 2 * VF].astype(F)
@@ -189,6 +190,24 @@ def fallback_case(need):
     print('  empty layer and kept image: hudfall %s hudprev (the generated frame and the mask)' % ('equal to' if same else 'NOT equal to'))
     need(same, 'fallback: with no HUD the kernel is fi_interpolate_hudprev bit for bit')
     need(atlas_equal(hf, 'hudfall'), 'fi_interpolate_atlas_hudfall is fi_interpolate_hudfall')
+    # text in the middle of the screen (glyphs with 2 to 6 pixel gaps and holes) at a walk's 16 pixels a frame: both samples
+    # of a gap's pixel can lie on glyphs, but neither off screen: nothing may change
+    LT = np.zeros((H, W, 4), np.uint8)
+    for y in (400, 440):
+        x = 600
+        for i in range(40):
+            LT[y:y + 16, x:x + 10] = (235, 235, 235, 255); LT[y + 4:y + 12, x + 3:x + 7] = 0
+            x += 10 + 2 + i % 5
+    s_p, s_c = sc[:, 0:W].copy(), sc[:, 16:16 + W].copy()
+    p16, c16 = composite(s_p, LT), composite(s_c, LT)
+    mv16 = np.broadcast_to(F([16 * RW / W, 0]), (RH, RW, 2)).astype(np.float16)
+    dp16 = np.full((RH, RW), 0.01, F)
+    def run16(fall):
+        return fichain.Chain(p16, c16, mv16, dp16, game=GAME, log=quiet, snapshots=False, hud=LT, dm=True, hud_prev=fichain.keep_hud(LT),
+                             hud_fall=fall).run().get('output')
+    same = np.array_equal(run16(False), run16(True))
+    print('  text with 2 to 6 pixel gaps at 16 pixels a frame: hudfall %s hudprev' % ('equal to' if same else 'NOT equal to'))
+    need(same, 'fallback: gaps inside text (both samples on the HUD) are left as they were')
 
 
 def selftest():

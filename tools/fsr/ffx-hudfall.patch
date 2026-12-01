@@ -11,10 +11,10 @@ nothing of the scene nearer than the far side of the strip (HUD texels give it n
 in every generated frame and textured in every real one. Everything is behind FFX_FRAMEINTERPOLATION_HUD_FALLBACK (with
 FFX_FRAMEINTERPOLATION_HUD_LAYER); without it the shaders preprocess to the same text.
 - fi_interpolate: where one frame is rejected by the HUD test alone (accepted by the mask and on screen, every tap on the
-  HUD, the previous frame's kept coverage included) and the other frame's game-vector sample lies off screen, or is
-  rejected by the HUD test alone as well, the output is the current frame's pixel with inpainting weight 0, as on the
-  HUD itself. Nowhere else does anything change: a frame on the HUD whose partner is rejected by the disocclusion mask
-  (on screen) is inpainted as before.
+  HUD, the previous frame's kept coverage included) and the other frame's game-vector sample lies off screen, the output
+  is the current frame's pixel with inpainting weight 0, as on the HUD itself. So only within half the motion of a
+  screen edge. Nowhere else does anything change: a frame on the HUD whose partner is rejected by the disocclusion mask
+  (on screen) or lies on the HUD as well (a gap inside text, between two elements) is inpainted as before.
 - The colour pyramid then takes those pixels with full weight, as every interpolated one: inpainted pixels near them
   change through it.
 
@@ -39,10 +39,10 @@ FFX_FRAMEINTERPOLATION_HUD_LAYER); without it the shaders preprocess to the same
          fDisocclusionFactor.x *= FfxFloat32(!(fPrevColorGame.fBilinearWeightSum == 0.0f && fPrevColorGame.fHudWeightSum > 0.0f));
          fDisocclusionFactor.y *= FfxFloat32(!(fCurrColorGame.fBilinearWeightSum == 0.0f && fCurrColorGame.fHudWeightSum > 0.0f));
 +#if defined(FFX_FRAMEINTERPOLATION_HUD_FALLBACK)
-+        // one frame rejected by the HUD alone, the other one's sample off screen (or on the HUD alone too): neither frame
-+        // has the scene here, and inpainting would fill it from far away (the flat strip between a HUD element and the
-+        // screen's edge at a fast turn). The current frame's pixel instead, below.
-+        bHudFallback = (bPrevHudOnly && (bCurrHudOnly || gameMv.bNegOutside)) || (bCurrHudOnly && gameMv.bPosOutside);
++        // one frame rejected by the HUD alone, the other one's sample off screen: neither frame has the scene here, and
++        // inpainting would fill it from far away (the flat strip between a HUD element and the screen's edge at a fast
++        // turn). The current frame's pixel instead, below. Not where both lie on the HUD (gaps inside text and icons).
++        bHudFallback = (bPrevHudOnly && gameMv.bNegOutside) || (bCurrHudOnly && gameMv.bPosOutside);
 +#endif
  #endif
  

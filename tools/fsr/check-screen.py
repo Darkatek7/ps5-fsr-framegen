@@ -398,9 +398,9 @@ def check(folder, manifest, hdr, pngdir, log=print, tiles_shown=None):
     r['pockets'] = judge_pockets(c['previous'], c['current'], c['output'], c['hud_layer'], vec, step=step, read=c.get('hud_read'),
                                  log=log, pngdir=pngdir)
     if M.get('hud', {}).get('fallback'):
-        log('  FSR_HUDFALL=1 (ffx-hudfall.patch): where one frame\'s sample is on the HUD and the other\'s off screen or on the HUD too, '
-            'the output is the current frame: expect out=cur near 100% in every area above ("previous off", "current off", "both on '
-            'the HUD") and none flat; the prediction uses the game\'s vector at the pixel, FSR its scattered field, so not exactly 100%')
+        log('  FSR_HUDFALL=1 (ffx-hudfall.patch): where one frame\'s sample is on the HUD and the other\'s off screen the output is the '
+            'current frame: expect out=cur near 100% and none flat in the "previous off" and "current off" areas ("both on the HUD" '
+            'areas stay as they were); the prediction uses the game\'s vector at the pixel, FSR its scattered field, so not exactly 100%')
     if 'hud_now' in c:
         assert step == 2 and c['hud_now'].shape == (h, w), (step, c['hud_now'].shape)   # kept texel (x, y) = capture pixel (x, y)
         r['previous'] = judge_previous(c['previous'], c['current'], c['output'], c['hud_layer'], c['hud_now'], c['hud_read'], log=log, pngdir=pngdir)
