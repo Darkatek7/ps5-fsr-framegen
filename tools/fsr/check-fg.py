@@ -680,9 +680,9 @@ FAULTS = {                                                  # name: (stage that 
 FAULT_OF = dict(ofield=('full', 'lite'), ofodd=('lite',), ofnonzero=('off',))   # the faults a mode can have (others: all)
 
 
-def simulate(inputs, game, fault, rng, log, dm=False, of='full'):
+def simulate(inputs, game, fault, rng, log, dm=False, of='full', sil=False):
     """The chain on the PC with the console's truncation and the fault. Returns the Chain. dm: the mask's half-vector
-    kernel (ffx-dm.patch). of: FSR_OF (fichain's of=)."""
+    kernel (ffx-dm.patch). of: FSR_OF (fichain's of=). sil: FSR_SIL=1's mask kernel (ffx-sil.patch)."""
     prev, cur, mv, dp = inputs
     T = {'fi_reconstruct_and_dilate': ['dilated_motion_vectors'], 'fi_game_motion_vector_field': ['game_motion_vector_field_x', 'game_motion_vector_field_y'],
          'fi_optical_flow_vector_field': ['optical_flow_motion_vector_field_x', 'optical_flow_motion_vector_field_y'],
@@ -732,9 +732,9 @@ def simulate(inputs, game, fault, rng, log, dm=False, of='full'):
             hooks.setdefault(label, []).append(hurt)
             if how == 'stale':                              # another frame pair's fields: the background moved differently
                 sp, sc = np.roll(prev, 9, 1), np.roll(cur, -5, 0)
-                s = Sim(sp, sc, mv[::-1].copy(), dp, game=g, log=lambda *a: None, dm=dm, of=of); s.hooks = {}
+                s = Sim(sp, sc, mv[::-1].copy(), dp, game=g, log=lambda *a: None, dm=dm, of=of, sil=sil); s.hooks = {}
                 s.run(); stale = s
-    c = Sim(prev, cur, mv, dp, game=g, log=lambda *a: None, dm=dm, of=of)
+    c = Sim(prev, cur, mv, dp, game=g, log=lambda *a: None, dm=dm, of=of, sil=sil)
     c.hooks = hooks
     return c.run()
 
@@ -779,7 +779,7 @@ def synthetic(c, M, folder):
     open(os.path.join(folder, 'consts.bin'), 'wb').write(bytes(consts))
 
 
-def manifest(W, H, RW, RH, stages, window, game, dm=False, of='full'):
+def manifest(W, H, RW, RH, stages, window, game, dm=False, of='full', sil=False):
     """A manifest as tools/fsr/sequence.py writes it for FSR_SEQ=fg (the console's image numbers aside)."""
     imgs, i = [], 0
     for it in fgcap.plan(W, H, RW, RH, stages, window, of):
@@ -793,7 +793,7 @@ def manifest(W, H, RW, RH, stages, window, game, dm=False, of='full'):
     return dict(seq='fg', width=W, height=H, images=imgs, render=[RW, RH], const_slot=8, counter_slot=14, stages=stages,
                 pyramid_slots=dict(game=12, color=13), dm=1 if dm else 0,
                 game={k: list(v) if isinstance(v, tuple) else v for k, v in dict(fichain.GAME, **game).items()},
-                constants={r[0]: list(r[1]) for r in rows}, **({} if of == 'full' else dict(of=of)))
+                constants={r[0]: list(r[1]) for r in rows}, **({} if of == 'full' else dict(of=of)), **(dict(sil=1) if sil else {}))
 
 
 def to10(a, rng):
@@ -807,7 +807,8 @@ def selftest(args, hdr=False):
     lavapipe), optionally followed by the manifest of an FSR_SEQ=fg build, whose images the capture then has.
     FG_FAULTS: the faults to try (comma list; "none" for the clean capture alone). FG_GAME (JSON): values of fichain.GAME
     for the synthetic capture, e.g. {"rect_inset": 2} for the constants of FSR_INSET=2. FG_DM=1: the chain and the
-    manifest with the mask's half-vector kernel (FSR_DM=1); a given fg manifest decides that by its "dm"."""
+    manifest with the mask's half-vector kernel (FSR_DM=1), FG_SIL=1 with FSR_SIL=1's (needs FG_DM=1); a given fg manifest
+    decides both by its "dm" and "sil"."""
     global FILTER, HDR
     FILTER = 'lavapipe'                                     # the captures here are lavapipe's (texture_filter)
     HDR = hdr
@@ -830,12 +831,14 @@ def selftest(args, hdr=False):
         M = json.load(open(args[2]))
         assert M['seq'] == 'fg' and (M['width'], M['height'], tuple(M['render'])) == (W, H, (RW, RH)), 'the fg manifest is of other sizes'
         game = {k: tuple(v) if isinstance(v, list) else v for k, v in M['game'].items()}
-        dm = bool(M.get('dm', 0)); of = M.get('of', 'full')
+        dm = bool(M.get('dm', 0)); of = M.get('of', 'full'); sil = bool(M.get('sil', 0))
     else:
         dm = os.environ.get('FG_DM', '') not in ('', '0')
+        sil = os.environ.get('FG_SIL', '') not in ('', '0')
+        assert dm or not sil, 'FG_SIL=1 needs FG_DM=1'
         of = os.environ.get('FG_OF') or 'full'
         assert of in ('full', 'lite', 'off'), 'FG_OF: full, lite or off'
-        M = manifest(W, H, RW, RH, fgcap.stages_of(of), window, game, dm, of)
+        M = manifest(W, H, RW, RH, fgcap.stages_of(of), window, game, dm, of, sil)
         json.dump(M, open(os.path.join(out, 'manifest.json'), 'w'), indent=1)
     rng = np.random.default_rng(11)
     bad = []
@@ -844,7 +847,7 @@ def selftest(args, hdr=False):
     faults = [f for f in faults if of in FAULT_OF.get(f, (of,))]            # what this FSR_OF can have
     for fault in [None] + faults:
         t = time.time()
-        c = simulate((prev, cur, mv, dp), game, fault, rng, print, dm, of)
+        c = simulate((prev, cur, mv, dp), game, fault, rng, print, dm, of, sil)
         folder = os.path.join(out, 'capture-%s' % (fault or 'clean'))
         synthetic(c, M, folder)
         lines = []
@@ -860,7 +863,7 @@ def selftest(args, hdr=False):
         if fault is None:
             print('\n'.join('    ' + l for l in lines if l.lstrip().startswith(('ok', 'FAIL', 'NOTE', '->', 'dilate', 'recon', 'gfield', 'gpyr', 'ofield', 'disocc', 'interp', 'cpyr', 'inpaint', 'check-fi', 'gfield_model', 'second', 'constants', 'counters', 'flow', 'FSR_OF')) or 'compared' in l))
         if not good: bad.append(fault or 'clean')
-    print('selftest%s%s%s %s' % (' (HDR)' if hdr else '', ' (FSR_DM=1)' if dm else '', '' if of == 'full' else ' (FSR_OF=%s)' % of, 'ok: the clean capture passes every stage, each fault fails its stage and only that' if not bad else 'FAILED: ' + ', '.join(bad)))
+    print('selftest%s%s%s%s %s' % (' (HDR)' if hdr else '', ' (FSR_DM=1)' if dm else '', ' (FSR_SIL=1)' if sil else '', '' if of == 'full' else ' (FSR_OF=%s)' % of, 'ok: the clean capture passes every stage, each fault fails its stage and only that' if not bad else 'FAILED: ' + ', '.join(bad)))
     return 1 if bad else 0
 
 

@@ -20,7 +20,8 @@ on the pyramid its own kind of pass made: original into original, atlas into atl
   readers     fi_disocclusion_mask, fi_interpolate, fi_debug_view (game vector pyramid), fi_inpainting (colour
               pyramid): outputs bit for bit equal, and different from a run with an empty pyramid; also
               fi_disocclusion_mask_dm against fi_disocclusion_mask_atlas_dm (ffx-dm.patch, FSR_DM=1) when the build
-              holds them (groups fidm, fiadm)
+              holds them (groups fidm, fiadm), and the same for fi_disocclusion_mask_dm_sil (ffx-sil.patch, FSR_SIL=1;
+              groups fisil, fiasil)
   depends     4K only: per level, how many output texels change when that level of the pyramid is zeroed; each of
               levels 0..9 must change some (level 10 is 1x1 and on no reader's screen at these sizes)
 The second configuration is small and odd so that the atlas' layout formula meets its corner cases: heights that
@@ -270,11 +271,21 @@ def readers(tag, W, H, RW, RH, cbfi, field, gchain, gatlas, cchain, catlas, rng,
     ]
     if os.path.exists(os.path.join(ref.FSR_DIR, 'fi_disocclusion_mask_dm.json')):      # FSR_DM=1's pair (build.py fidm, fiadm)
         RUNS.append(('fi_disocclusion_mask_dm',) + RUNS[0][1:])
+    if os.path.exists(os.path.join(ref.FSR_DIR, 'fi_disocclusion_mask_dm_sil.json')):  # FSR_SIL=1's pair (build.py fisil, fiasil)
+        holes = depth.copy(); holes[(rx[1] // 11 + rx[0] // 13) % 4 == 0] = 0     # estimate holes: the branch FSR_SIL adds
+        sil_in = lambda: dict(RUNS[0][3](), r_reconstructed_depth_interpolated_frame=Img('r32ui', holes.view(np.uint32)))
+        RUNS.append(('fi_disocclusion_mask_dm_sil', dispatch_r, 'game', sil_in, ['rw_disocclusion_mask']))
+        RUNS.append(('fi_disocclusion_mask_dm', dispatch_r, 'game', sil_in, ['rw_disocclusion_mask']))
+    sil_out = None
     for name, groups, kind, inputs, outs in RUNS:
         chain, atlas = (gchain, gatlas) if kind == 'game' else (cchain, catlas)
         a = ref.run(name, groups, dict(inputs(), r_inpainting_pyramid=chain))
-        b = ref.run(name[:-3] + '_atlas_dm' if name.endswith('_dm') else name + '_atlas', groups, dict(inputs(), r_inpainting_pyramid=atlas))
+        b = ref.run(name.replace('fi_disocclusion_mask_dm', 'fi_disocclusion_mask_atlas_dm') if '_dm' in name else name + '_atlas', groups, dict(inputs(), r_inpainting_pyramid=atlas))
         eq = all(same(a[o].levels[0], b[o].levels[0]) for o in outs)
+        if name == 'fi_disocclusion_mask_dm_sil': sil_out = a[outs[0]].levels[0]
+        if name == 'fi_disocclusion_mask_dm' and inputs is not RUNS[0][3] and sil_out is not None:
+            nd = ndiff(sil_out, a[outs[0]].levels[0])
+            check(nd > 0, 'readers: fi_disocclusion_mask_dm_sil differs from _dm on estimate holes in %d texels (its branch ran)' % nd)
         empty = Img('rgba16f', size=(chain.w, chain.h), mips=chain.mips)
         z = ref.run(name, groups, dict(inputs(), r_inpainting_pyramid=empty))
         nz = sum(ndiff(a[o].levels[0], z[o].levels[0]) for o in outs)

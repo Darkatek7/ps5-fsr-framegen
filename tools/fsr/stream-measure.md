@@ -1514,6 +1514,11 @@ walkturn 12989 -> 4645, run 2761 -> 1229, turnslow 412 -> 412. Pixels changed by
 4277 / 6748 (strafe-l), 7922 / 5216 (walk), 17264 / 23592 (walkturn, a near picket fence in front). In the crops the
 line beside the shirt (strafe-l) and the dark fragments under the forearm (walk) are gone, and so is the vertical step at
 x = W - |v|/2 in one crop of strafe-l's right edge; the walkturn fence gaps change without a clear better or worse.
+The real captures have no true mid frame: the "both rejected" counts restate the mechanism (they must fall when the mask
+accepts more), and the pixels changed elsewhere are the only view there of whether the rest of the picture suffers,
+without a measure of better or worse. That the picture improves is shown by the synthetic scenes and the crops; the
+synth2 scene, made before this change for the edge line, is the evidence not fitted to it. "Near the character" is a
+depth threshold (the 90th percentile of the middle third's depth), which can also take in other near content.
 
 ### The switches on this content (each one change against the released chain)
 
@@ -1531,8 +1536,19 @@ x = W - |v|/2 in one crop of strafe-l's right edge; the walkturn fence gaps chan
 - On the console: nothing of this. What sil1 should show, HDR as f1: first line ending `FSR_DM=1, FSR_SIL=1,
   FSR_BORDER=repair, FSR_OF=lite)`, the same list length as f1 (2367 words), the copy armed by itself, the game
   unharmed; with `FSR_CAP=screen` while strafing past a fence, no outline repeated half the motion beside the character.
-- The atlas kernel was built and accepted, not run on lavapipe (the mask's atlas variant differs from the mip-chain one
-  only in how it reads the field's inpainting pyramid). `check-fg.py --selftest` was not run with a sil manifest.
+- The atlas kernel (the one the payload carries) runs on lavapipe in `check-atlas.py`, which now also compares
+  `fi_disocclusion_mask_dm_sil` with `fi_disocclusion_mask_atlas_dm_sil` (bit for bit equal at 4K and at the odd size,
+  also on an estimate with holes, where the sil kernel differs from `_dm` in 63827 and 234 texels: its branch runs). All
+  numbers above come from the mip-chain kernel.
+- `check-fg.py --selftest` with `FG_DM=1 FG_SIL=1 FG_OF=lite` (new: `FG_SIL`): the clean capture passes every stage, the
+  mask's kernel variant test tells the two kernels apart (1227 texels, 100% sil, 0% dm), and every fault fails its own
+  stage; with the faults "constant" and "stale" the inpainting stage is in addition "inconclusive" (123 texels where it
+  acts, limit 200): with the cure the 640x360 scene has almost nothing left to inpaint. The same selftest without
+  `FG_SIL` passes as before. On the console the test is `mask_variant` on a sil1 capture.
+- Sky: the sky's depth is 0 as well, so the new branch also runs where the estimate is real sky. There the field entry's
+  priority (P = 14 for 4.2e5 m) gives about 3.4e5 m, and no tap lies between that and the sky's own 4.2e5 m: by the
+  arithmetic nothing changes; no capture with sky beside the character was looked at.
+- The slowest motion run was 20.7 px a frame; how slow the line still appears is not measured.
 - What is left beside a silhouette, stock FSR in both versions: the antialiased edge itself takes its background from
   the wrong frame (the largest share of the remaining error), thin gaps that neither frame shows are inpainted, and a
   rest of both-rejected texels on the uncovered side (about 3000 pixels at 61 px a frame on the synthetic scene) whose
