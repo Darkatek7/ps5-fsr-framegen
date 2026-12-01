@@ -1890,3 +1890,67 @@ a `fi_interpolate` of 1.5 to 2.1 ms. Not measured.
 - Unblending the translucent minimap would give the true content under the HUD, since the scene is partly visible
   through it. The game's blend in HDR is not known, so it was not tried.
 - The atlas kernel was compared on lavapipe only. `FSR_CAP=hud` with the option was not built.
+
+## The menu in the first minute, an FSR 3 preset, a mode change (m1 to m3, 2026-12-01)
+
+### What the owner saw
+
+LPZ's menu did not react right after the game's start (the combination needs a hold of 400 ms; "switching the fps
+counter off does not work"). The injector's main loop reads the controller 100 times a second and then does its
+once-a-second work; whatever blocks in that work leaves the menu deaf, and a press that begins and ends inside is lost.
+
+### Where the time went
+
+- m1 ticked the menu inside the two watches (`fsr_up_watch`, `fsr_cp_watch`): not enough. Run 58: of five open/close
+  cycles sent during the ladder two opened and one closed; the 10-second lines showed 870 of 1170 flips not seen, about
+  10 s of standing loop a stage, where the watches are 2 to 3.5 s.
+- m3 measured a stage (`... held the loop for N ms: tables, blocks, watch, its report, writing the lines`), wrote the
+  stage's lines through a second, fully buffered handle on the log, and rebuilt LPZ's tables only when the descriptors
+  changed. Run 59b, both starts alike: a stage holds the loop for 2.0 to 3.6 s, of that 0.5 s looking for calls of the
+  upscaler and 1.5 to 3.0 s the watch (both tick the menu), 0.04 to 0.1 s the blocks, 0 to 4 ms the report and the
+  lines; the first stage's rebuild of the tables is 0.06 s. So the 6 s a stage that went were the 90 lines on the
+  unbuffered handle: **a line on the unbuffered log is a write of its own, tens of milliseconds each.**
+- Since then the whole main loop logs through the buffered handle, written out once a second (the reports every 10 s
+  were a few such lines in a row, enough to lose a short press in normal operation); the texture scan (7 s at t = 35
+  and 125 after the vectors are ready) ticks the menu too.
+
+### What m3 does (all behind `LPZ_FSR`; the normal payloads byte for byte the same)
+
+- `fsr_menu_idle` (upinject.h): the menu's tick every 10 ms from the watches' poll loops and from the scan. A poll of
+  the copy's watch must not come a flip late (an append whose tag is overwritten unseen counts as not executed: the kill
+  switch), so in such a tick `menu_logic.h` puts off the settings file and the toast (`g_menu_defer`) and the tick
+  writes no log line; `fsr_menu_pay` does it after the watch's last poll and logs `menu: used while a watch held the
+  loop: ...`.
+- **An FSR 3 preset and mode entry.** The menu could leave the FSR mode (Preset, or Advanced > Mode) but had no way
+  back: the mode was reachable only through the config. "FSR 3" is now preset 4 (behind "Custom", so LPZ's preset
+  numbers stay) and the last entry of the modes; `preset=3 modo=fsrteste`, the first release's config, reads as it.
+  A render resolution other than 60% says "FSR 3 needs 60%" (the copy refuses any other size).
+- **The copy is disarmed before a mode change** (`fsr_copy_leave`, before `pipe_switch` frees the sequence's memory):
+  a block of the copy names the control area and the copy image in that memory, and until now the routine went on
+  appending blocks after the mode was gone. Disarm, 300 ms for the blocks already appended, back to waiting, the guard
+  file removed (a change inside the ladder is not a crash; before, the file stayed and the next start did not arm).
+  When the mode comes back the stages that passed are skipped and `run` arms it again. The revert of a failed switch
+  goes back to the FSR mode (it went to mode 1).
+
+### On the console (run 59b, m3, HDR; `out/keep/mihawk-run59-m3*.txt`)
+
+- The ladder passed in both starts (seven stages, ARMED, armed and healthy; no incomplete, failed or refused stage),
+  with menu cycles sent into it in the second start. Wall time from s1 to ARMED 47 to 60 s, the scan and the cycles
+  included (the log's `t=` stands still while the loop is held: "armed at t=39" was never 39 s).
+- Open/close cycles (the combination 700 ms, Circle 80 ms), one a tool call: during the ladder 7 of 8 fully effective,
+  three of them with their event inside a watch (the log's `menu: used while a watch ...` line); the one without any
+  event fell, by order and clock, on the texture scan, the only sample of the scan's tick. After arming 10 of 10.
+- Leaving and coming back, armed and healthy: `the mode changes (armed and healthy): disarmed (armed now 0, appends
+  4576)`, the switch to MihawkGen + Guard ok, the game on for 70 s; back to FSR 3: `mode guard: mode 10 ok`, six stages
+  `passed before, skipped`, `run` passed, ARMED, armed and healthy after 20 s (638 appends), every 10-second line
+  fresh; the config then `preset=4 modo=fsrteste`. In that `run` the menu was open (frame generation paused): no flip
+  list had the copies (`none 18`), which the verdict does not need.
+- One d-pad press of 120 ms was lost in normal operation (in MihawkGen + Guard, whose list takes 10 ms): the buffered
+  loop log came after this run.
+- A capture at 289 px a frame: HUD left alone, the border repaired, the kept coverage equal to the rule.
+- **The start before (run 59) took the console down while the payload was being sent**, before the game was started
+  (no heartbeat of the shell, `orbis_audiod` with ACM_FATAL_ERROR_ASYNC; `out/keep/klog-run59-send.txt`). The injector
+  does not run before the game does; the same payload was sent twice afterwards without anything. Cause unknown; the
+  console had been up for 2.6 hours of test runs.
+- After a fresh jailbreak the virtual controller belonged to no user: presses reached neither the game nor LPZ until
+  `ps5_detach` and a press of PS.
