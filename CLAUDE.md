@@ -37,7 +37,9 @@ The owner writes German: answer in German. Code, comments, commit messages and d
 specifiers and the code tokens proven unchanged by script). Still Portuguese, on purpose: identifiers, the config
 keys and values (`modo`, `fila_max`, `fsrteste`, ...), the file names on the console (`modo_em_teste`, `capturar`,
 `tropecos.txt`, ...) and the overlay's "JOGO" / "TELA" (the shader's font has no other letters, and its kernel
-would change). Keep new text English.
+would change). Keep new text English. The FSR test build calls itself "FSR Framegen" in toasts and in the menu's title
+(`lpz/source/name.h`, behind `LPZ_FSR`; same length as upstream's name, and against the build before it the code is
+instruction for instruction the same, only the string pool is ordered anew).
 
 ## Rules
 

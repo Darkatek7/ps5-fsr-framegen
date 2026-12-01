@@ -16,6 +16,7 @@
 #include <unistd.h>
 #include <signal.h>
 #include <ps5/kernel.h>
+#include "../name.h"
 typedef struct { uint32_t app_id; uint64_t u1; uint32_t app_type; char title_id[10]; char u2[0x3c]; } app_info_t;
 int sceKernelGetAppInfo(pid_t pid, app_info_t *info);
 int sceNotificationSend(int userId, bool isLogged, const char *payload);
@@ -77,8 +78,8 @@ int main(void) {
   logf2("lpz framegen auto: resident");
   /* what the frame gen needs from the GTA VI FPS Unlocker now comes with LPZ itself (boot3). If it is running alongside,
    * it may unlock the FPS (its default is fps=60) and fight over the same fixes: warn. */
-  if (unlocker_running()) { logf2("warning: GTA VI FPS Unlocker running alongside (not needed)"); notify("LPZ Framegen: GTA VI FPS Unlocker is not needed - remove it from autoload"); }
-  notify("LPZ Framegen: automatic frame generation active");
+  if (unlocker_running()) { logf2("warning: GTA VI FPS Unlocker running alongside (not needed)"); notify(FG_NAME ": GTA VI FPS Unlocker is not needed - remove it from autoload"); }
+  notify(FG_NAME ": automatic frame generation active");
   for (int ciclo = 1; ; ciclo++) {
     char line[160];
     /* 1. no game: launch boot3 (it waits for the game forever) */
@@ -105,7 +106,7 @@ int main(void) {
                ciclo, pid, ok, hdr, st[11], st[10], st[30], st[1], st[8], *(unsigned long *)&st[20]); logf2(line);
       snprintf(line, sizeof line, "  attribute: %08x %08x %08x %08x %08x %08x %08x %08x", st[12], st[13], st[14], st[15], st[16], st[17], st[18], st[19]); logf2(line); }
     if (hdr) {
-      notify("LPZ Framegen: off in HDR (hdr=0 in /data/lpz/config.txt)");
+      notify(FG_NAME ": off in HDR (hdr=0 in /data/lpz/config.txt)");
     } else if (ok) {
       sleep(8);                                     /* let the start-up settle */
       if (find_game() == pid) {
@@ -113,7 +114,7 @@ int main(void) {
         snprintf(line, sizeof line, "cycle %d: frame gen launched rc=%d", ciclo, r); logf2(line);
       }
     } else {
-      notify("LPZ Framegen: third buffer missing, frame generation not started");
+      notify(FG_NAME ": third buffer missing, frame generation not started");
     }
     /* 3. wait for the game to close */
     while (find_game() == pid) sleep(2);

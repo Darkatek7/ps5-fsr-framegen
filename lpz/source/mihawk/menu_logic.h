@@ -173,7 +173,7 @@ static void ui_build(void) {
   memset(g_ui, 0, sizeof g_ui);
   *(uint32_t *)g_ui = g_menu_open ? 1u : 0u;
   char v[64];
-  ui_line(0, 5, g_page ? "  LPZ FRAMEGEN  >  Advanced" : "  LPZ FRAMEGEN");
+  ui_line(0, 5, g_page ? "  " FG_NAME_UP "  >  Advanced" : "  " FG_NAME_UP);
   ui_line(1, 3, "  GTA VI  ·  frame generation to 60 FPS");
   if (!g_page) {
     const struct preset *pr = &PRESETS[g_set.preset];
@@ -252,7 +252,7 @@ static void menu_tick(pid_t pid, uint32_t b, uint64_t now_ms, FILE *log) {
   } else if (!g_combo_fired && g_hold_fg_ms && now_ms - g_hold_fg_ms >= 400) {
     g_combo_fired = 1; g_set.fg = !g_set.fg; settings_save();
     changed = live = 1;
-    notify(g_set.fg ? "LPZ Framegen: frame generation ON" : "LPZ Framegen: frame generation OFF");
+    notify(g_set.fg ? FG_NAME ": frame generation ON" : FG_NAME ": frame generation OFF");
     if (log) fprintf(log, "shortcut: frame gen %d\n", g_set.fg);
   } else if (g_menu_open && !(b & (BT_L1 | BT_R1))) {
     /* navigation (with repeat while holding up/down) */

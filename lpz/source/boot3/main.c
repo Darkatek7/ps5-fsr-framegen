@@ -20,6 +20,7 @@
 #include <unistd.h>
 #include <time.h>
 #include <ps5/kernel.h>
+#include "../name.h"
 #ifdef FOUR_BUF
 #include "cave4.h"   /* Private version: third and fourth buffer (extra frame when the game is late) */
 #else
@@ -196,9 +197,9 @@ int main(void) {
   g_log = fopen("/data/lpz/boot3.txt", "w"); if (!g_log) return 1;
   setvbuf(g_log, NULL, _IONBF, 0);
   fprintf(g_log, "lpz framegen boot3: waiting for GTA VI to start\n");
-  if (find_game() > 0) { fprintf(g_log, "the game is already open: close it and run again\n"); fclose(g_log); notify("LPZ Framegen: close GTA VI and run again"); sleep(1); _exit(1); }
+  if (find_game() > 0) { fprintf(g_log, "the game is already open: close it and run again\n"); fclose(g_log); notify(FG_NAME ": close GTA VI and run again"); sleep(1); _exit(1); }
 #ifndef WAIT_FOREVER
-  notify("LPZ Framegen: ready. Start GTA VI");
+  notify(FG_NAME ": ready. Start GTA VI");
 #endif
   long start = ms_now(); pid_t pid = -1;
 #ifdef WAIT_FOREVER
@@ -206,7 +207,7 @@ int main(void) {
 #else
   while (ms_now() - start < 600000) { pid = find_game(); if (pid > 0) break; usleep(1000); }
 #endif
-  if (pid <= 0) { fprintf(g_log, "the game did not start within 10 min\n"); fclose(g_log); notify("LPZ Framegen: timed out"); sleep(1); _exit(1); }
+  if (pid <= 0) { fprintf(g_log, "the game did not start within 10 min\n"); fclose(g_log); notify(FG_NAME ": timed out"); sleep(1); _exit(1); }
   fprintf(g_log, "pid=%d found after %ld ms\n", pid, ms_now() - start);
   int r = 0, tries = 0;
   for (; tries < 5000; tries++) {                       /* up to ~5 s of attempts */
@@ -231,7 +232,7 @@ int main(void) {
     apply_fix_group(pid, &g_res_fix, 1, "internal resolution (TAA2U)");
     if (frozen) kill(pid, SIGCONT); }
   fclose(g_log);
-  notify(r == 1 ? "LPZ Framegen: third buffer + 128 MB pool ready" : "LPZ Framegen: not applied, see heap.txt");
+  notify(r == 1 ? FG_NAME ": third buffer + 128 MB pool ready" : FG_NAME ": not applied, see heap.txt");
   /* Leave with _exit, not by returning: on a return the SDK's crt unloads the libraries it loaded for this
    * payload (sceKernelStopUnloadModule) before the process exits, while a thread started by the notify above
    * may still be running in one of them -> SIGSEGV in "SceLibcI_Thr" at an unmapped address. The second gives
