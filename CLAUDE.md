@@ -124,6 +124,10 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   pixel reached a texel, the mask's depth estimate comes from the field entry, against the contour line beside the
   character), `FSR_STILL=1` (`ffx-still.patch`, with `FSR_DM=1`: the mask rejects the previous frame where its sample
   lands on something that stands still on screen, against the copy of the car's rear on the road; PC only so far),
+  `FSR_SHADOW=1` (with `FSR_HUDFALL=1` and the optical flow: `shadow_decide.comp` decides per 16 x 16 block on the
+  flow's luma pyramids where the picture stands still under moving game vectors, the car's shadow, and
+  `ffx-shadow.patch` makes `fi_interpolate` take the matching game sample or the blend there; capture stage `shadow`;
+  PC only so far),
   `FSR_BORDER=repair` (`border_repair.comp`: the game frames' dark
   outer two rows and columns replaced by the third at the start of every list; not with `FSR_EDGE` or
   `FSR_INSET`; `check-border.py`) and `FSR_OF=lite` or `off` (the optical flow without level 0's search and
@@ -699,6 +703,14 @@ Still open before anything useful runs:
     foot), the mask pass costs 0.03 to 0.04 ms more (0.36 / 0.46 ms), menus, a pause and a preset change recovered,
     no failed check. **The picture while driving is not judged on the console**: an agent cannot drive through the
     virtual controller (two attempts, the character killed once and arrested once); driving needs the owner.
+  - **The car's shadow** (`FSR_SHADOW=1`, g2, PC only; the same six captures). The shadow stands still on screen while
+    the game's vectors move, so both game samples land beside it. A decision per 16 x 16 block on the optical flow's luma
+    pyramids (levels 4 and 3, log luma, a 3 x 3 vote) and, where it fires, the game sample whose luma matches the still
+    content or the blend of the frames. The shadow zone's mean error falls from 16 to 110 codes (`FSR_STILL`) to 1.6
+    to 8.6 (the floor 0.25). Costs: false fires on a bridge's railing posts (drive-6), beside a still character when a
+    smooth background passes (synthetic h61 and nf36: a few thousand pixels more off), sh61's fence. Found on the way:
+    a capture must copy the inpainting mask before `fi_inpainting`, which sets it to 1 where it inpaints. Builds g2m
+    and g2 (`out/fsrtest_g2_READY.txt`); stream-measure.md, "The car's shadow".
   - **v0.2.0 in SDR** (run 63, h10, two sessions of about 5 minutes): no HDR line, the ladder passed twice, armed
     at t=36, every line in play fresh, the list 5.6 to 6.1 ms, the game 33.3 to 34.0 ms a frame; three captures at a
     fast turn "HUD left alone", the border repaired; screenshots normal. The owner's "the ground mirrors completely"

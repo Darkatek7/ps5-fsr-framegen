@@ -2218,3 +2218,233 @@ must show: `out/fsrtest_g1_READY.txt`.
 - The thresholds (0.15, 4 texels, 1.25) are set on these six captures; the "changed outside" counts are not judged
   pixel by pixel.
 - Content drawn in front of a nearer depth (see the inconsistent synthetic scene above).
+
+## The car's shadow (`FSR_SHADOW=1`, g2)
+
+### What is wrong
+
+In the chase camera the car's shadow lies on the road and moves with the car: it stands still on screen while the
+game's vectors there are the road's, 50 to 140 display pixels a frame on the run 62 captures. `fi_interpolate` samples
+the previous frame half a vector one way and the current frame half a vector the other way. Both samples then land
+beside the shadow, and the generated frame shows its edge twice or the whole shadow displaced. With `FSR_STILL` the zone
+below the car takes the current frame alone, so the shadow is drawn once but displaced ("The shadow" above). Below the
+shadow, where the current frame's sample is off the screen and the previous frame's is in the shadow, there is a dark
+band at the bottom of the frame. Nothing in the vectors or the depth tells that the shadow does not move with the road,
+and FSR's own similarity test does not help. `NormalizedDot3` divides by the longer colour, so it is sensitive to
+brightness. A zero flow leaves no entry in the optical flow's field. And `fDisoccludedFactor` forces the game path's
+similarity to 1 wherever one frame is rejected, which is the case in that zone.
+
+### The measure (PC, lavapipe, the six SDR `in` captures of run 62 taken while driving)
+
+The shadow zone is every display pixel where three things hold:
+
+- the low-pass content (luma boxed over 17 x 17 pixels) is the same in both frames (difference under 6 of 255);
+- the field moves (|2h| at least 16 display pixels);
+- at least one game-path sample on the screen, previous at p + h or current at p - h, differs from that still content
+  by more than 20.
+
+The zone is opened by a 15 x 15 square, so only large regions count, and the minimap's rectangle is left out. There the
+truth is taken as Z, the mean of the two frames' low-pass luma at p. The error is |box17(luma(out)) - Z|, scored at
+least 9 pixels inside the zone so that the box reads nothing outside it. An oracle that writes the zero-motion blend in
+the zone has a mean error of 0.25 by construction: the floor. "Far" counts the pixels more than 64 pixels from the zone
+that the change moves by more than 4 and 24 codes (largest channel).
+
+### The change
+
+- **`tools/fsr/shadow_decide.comp`** (one wave of 8 x 4 blocks a group, 5168 bytes, 6 bindings, 32 lanes, accepted;
+  build.py group `hc`). It decides per block of 16 x 16 display pixels, on the optical flow's luma pyramids. Level 4
+  (240 x 135) is the decision grid and level 3 a finer check. Luma is compared as 16 log2(luma + 8): illumination is a
+  factor, and in HDR the pyramid holds the PQ signal, which is close to logarithmic already. The terms for a block q,
+  with v the dilated vector at its centre in display pixels and h = v / 2:
+  - e0 = |Lp(q) - Lc(q)|;
+  - D, the largest distance of the on-screen game samples Lp(q + h) and Lc(q - h) from their mean z;
+  - rg, the mean of |Lc(q) - Lp(q + v)| and |Lp(q) - Lc(q - v)| (the game's vector does not explain the frames at q).
+
+  Score = ramp(rg over max(4, 2 e0)) x ramp(D over the same) x ramp(|v| over 16), ramps of 4 (8 for |v|) units. The
+  score is 0 in three cases: e0 > 6; a level-3 texel of the block differs by more than 8; or one of five dilated vectors
+  in the block is shorter than half of v. The last is something that stands still in the block itself (a character's
+  edge, the car), which FSR's own path and `FSR_STILL` handle. The weight is w = sat(2.5 m - 0.75), with m the 3 x 3
+  mean of the score. Output: one word a block, R = 255 w and G and B the two frames' level-4 luma, in a buffer whose
+  rows are the grid's width rounded up to 64 words.
+- **`tools/fsr/ffx-shadow.patch`** (on top of every other patch; behind `FFX_FRAMEINTERPOLATION_STILL_SHADOW`, inert
+  without it). In `fi_interpolate`, after the optical flow's mix, it filters the decision bilinearly at the pixel. Where
+  w > 0 it compares each accepted, on-screen game sample's level-4 luma (at p + h and p - h) with Z, the pixel's mean
+  of the two. If the better one is within 3 units, it takes that sample's colour (`fRaw`). Otherwise it takes the
+  blend of the two frames at the pixel. The result is mixed in by w, and the inpainting weight is multiplied by 1 - w.
+  The buffer is binding 11 of the pass, a structured buffer, because a texture would not fit
+  `fi_interpolate_atlas_hudfall`'s descriptor table (752 bytes of 768). Kernels:
+  - `fi_interpolate_atlas_hudfall_shadow`, the console's: 7792 bytes, 16 bindings, accepted;
+  - `fi_interpolate_hudfall_shadow` and `fi_interpolate_shadow`, for the PC.
+
+  build.py groups `fihfs`, `fihmfs`, `fis`; they must come last in a build command.
+- **Plumbing.**
+  - `sequence.py` and `build-test.sh`: `FSR_SHADOW=1`. It needs `FSR_HUDFALL=1`, whose kernel it is built on, and the
+    optical flow (not `FSR_OF=off`).
+  - The decision is a linear R32UI image of 256 x 135, bound raw ('B'). `shadow_decide` runs once per history variant
+    (mode 5 + h) on that variant's pyramid and the one before, right before `fi_interpolate`: three passes, of which a
+    list runs one.
+  - Manifest `"shadow": 1`; `FSR_SEQ_SHADOW` in `fsr_copy.h`; the injector's first line names `FSR_SHADOW=1`.
+  - fichain `shadow=True`; fgcap's stage `shadow` (inputs: levels 3 and 4 of both luma pyramids and the dilated
+    vectors; output: `still_shadow`), and the interp stage then also reads the decision.
+  - check-fg's rule "shadow": G and B equal and R within one code in 99.5% of the determined blocks; how many blocks
+    fired is printed. `FG_SHADOW=1`, with the faults `shadow` (the buffer as nothing wrote it) and `shadowr` (5% of the
+    weights 3 codes off).
+- **A fix to the capture, found by the `shadowr` fault.** Stock `fi_inpainting` stores alpha 1 into the inpainting mask
+  wherever it inpaints (`StoreFrameinterpolationOutput`), so the frame's mask at its end is not the one the colour
+  pyramid and `fi_inpainting` read where it lay between 0 and 1. The capture now copies the mask after its second run of
+  `fi_interpolate`. Before this, such masks were 0 or 1 in every check, so no capture could have shown it. It changes
+  only builds that capture the mask, none of those named below.
+
+### How the rule was found (numpy on the PC chain's images, then the kernel)
+
+- **Per pixel:** fires on 5% of the picture and speckles on the sunlit road (the earlier section).
+- **On level 3** (480 x 270): worse on the synthetic fence (sh61).
+- **Linear luma:** fires on railings and fences whose texture differs only a little in brightness. The log domain
+  separates them by a threshold of 4: railings differ by 0.6 to 2 units, a car's shadow by about 34 in SDR. In HDR it
+  is about 13 (PQ codes on run57-of-walk: lit ground 120, the character's shadow 62 to 69). Inferred, not measured on a
+  driving capture in HDR.
+- **Illumination transfer** (the moving texture times the shadow's ratio, or plus its difference): halos at the shadow's
+  edges, worse numbers.
+- **The zero-motion blend alone:** blurs the moving texture under the shadow. Taking the game sample that matches the
+  still content keeps it sharp.
+- **A stronger vote (gain 3, offset 1.5):** loses too much of the shadow.
+- **Both vector directions unexplained** (rg as the minimum, not the mean), tried against the synthetic losses below:
+  - the synthetic shadow scenes keep `FSR_STILL`'s error (sh61 7.50, sh120 9.50, shv60 6.28);
+  - the drives get worse (drive-4 mean 4.89 -> 6.61, drive-6 5.86 -> 9.84).
+
+  Not used.
+
+### Numbers (PC, the kernel)
+
+Shadow zone, display pixels off by more than 8 and 16 (mean error), v0.2.0 + `FSR_STILL` against the same plus
+`FSR_SHADOW`; v0.2.0's mean; far changes against `FSR_STILL`, more than 4 and 24 codes:
+
+| capture | zone (scored) | v0.2.0 mean | `FSR_STILL` | with `FSR_SHADOW` | far >4 / >24 |
+|---|---|---|---|---|---|
+| drive-1 (driveway, slow) | 139636 (66260) | 17.93 | 52659 / 41117 (16.17) | 2894 / 1146 (1.59) | 10334 / 2725 |
+| drive-2 (straight road) | 259730 (141650) | 37.09 | 127765 / 90185 (59.97) | 30870 / 12947 (8.55) | 19452 / 19427 |
+| drive-3 (straight road) | 192828 (87937) | 55.99 | 84449 / 83709 (97.44) | 13268 / 7610 (6.38) | 346 / 284 |
+| drive-4 (bridge) | 128186 (50381) | 79.21 | 49689 / 46061 (90.01) | 8743 / 3579 (4.89) | 1942 / 1366 |
+| drive-5 (curve) | 144061 (80960) | 50.63 | 77815 / 73400 (78.76) | 4028 / 1965 (2.28) | 2781 / 732 |
+| drive-6 (curve) | 118049 (37041) | 66.75 | 36458 / 35259 (110.03) | 8251 / 4503 (5.86) | 4769 / 1831 |
+
+The floor is 0.25. On drive-2 the kernel fires in 907 blocks (2.8% of the grid). `FSR_STILL` alone is worse than v0.2.0
+here: v0.2.0's 50/50 blend of two displaced shadows is closer to the still shadow's low-pass than one displaced
+shadow.
+
+What the far changes are:
+
+- **drive-2:** mostly the frame's bottom strip below the shadow, where `FSR_STILL` left the dark band. That is an
+  improvement, but the measure counts it as a change.
+- **drive-1:** small spots.
+- **drive-6:** small light blobs on the posts of the bridge's left railing and near a waypoint marker. These are false
+  fires on periodic posts (e0 about 0.4, D about 30, rg about 23: a post lands on the next post), visible in the crops.
+
+The earlier ghost measure on drive-2 (the zone outside the shadow zone, more than 24 codes off) rises from 465 to 7704
+pixels. They lie at the shadow's left edge and where a moving lane dash crosses the shadow. There the measure's truth
+(the current frame's sample) is itself wrong at the still edge, and the lane dash under the shadow is partly doubled or
+in the wrong place. Below the shadow on drive-2 there is a blurred dark rectangle with two pipe-like squares, where both
+frames are rejected, inpainting fills, and the rule did not fire. `FSR_STILL` had a dark band there; this is no new kind
+of fault.
+
+Regression:
+
+- **On foot**, the SDR `in` captures of run 52 and run38-in6, far changes against `FSR_STILL`, more than 4 / 24
+  codes:
+
+  | capture | far >4 / >24 | blocks fired (numpy rule) |
+  |---|---|---|
+  | strafe-l | 61 / 0 | 13 |
+  | strafe-r, strafe-r2, walk2, walkturn, run, turnslow | 0 / 0 | 0 |
+  | walk | 1218 / 0 | 21 |
+  | run38-in6 | 30700 / 10776 | 339 (1.05%) |
+
+  run38-in6 fires around the arm, the umbrella's edge, the glass door and the HUD's money display (left alone on the
+  console by the HUD layer). Its own shadow-measure zone improves from 51.39 to 20.29. The arm's crop shows no obvious
+  harm. There is no truth to score these changes against.
+- **The synthetic shadow scenes** (a still shadow of a rounded box, 420 x 200 plus 60 px rounding, on a textured
+  background moving at 20, 61 and 120 px and diagonally at 60). Against the true mid frame, pixels off by more than 8
+  and 24 codes (mean), shadow region / the rest, `FSR_STILL` -> `FSR_SHADOW`:
+  - sh20: 31394 / 18414 (2.88) -> 30873 / 17571 (2.61); rest unchanged.
+  - sh61: 118960 / 52498 (7.51) -> 100314 / 48349 (6.83); rest 476716 / 331023 (2.89) -> 484650 / 339140 (3.02), a
+    loss.
+  - sh120: 196637 / 83785 (9.51) -> 151342 / 61191 (7.09); rest 3.77 -> 3.76.
+  - shv60: 122867 / 49289 (6.28) -> 64219 / 19834 (2.80); rest unchanged.
+
+  The periodic fence of sh61 (period 70 px at 61 px of motion) is the adversarial case.
+- **The synthetic third-person scenes** of "The contour line" (tp.py, `FSR_STILL` against the same plus `FSR_SHADOW`).
+  - Unchanged in every region: h7, h20, walk, nf20, nfp60, nfn40, nfp30v, near20.
+  - Changed, beside the near object where the background slides by a still character or fence and has little
+    texture at level 4:
+    - h61: all 3.18 -> 3.28; the band beside the character "near" 7869 -> 11892 pixels over 24 codes (mean 5.65 ->
+      10.89).
+    - nf36: all 2.85 -> 3.05; "only one frame shows it" 62303 -> 76025 over 24.
+    - d43: all 2.21 -> 2.22.
+  - Better: h120, all 4.19 -> 4.18, "neither" 14608 -> 11605.
+
+  So the rule can fire where a smooth background passes behind a still object. The 3 x 3 vote limits that, and the
+  still-in-block test catches only blocks the object itself covers.
+
+### The secondary items (not changed)
+
+- **The car's lower rim** (the exhaust pipes and the plate's lower edge drawn as road) is decided by the game vector
+  field, before `fi_interpolate`: the rule does not reach it, by design (its still-in-block test leaves the car's blocks
+  to FSR).
+- **drive-4's light blurred blocks** where the exhaust pipes are come from inpainting where both frames are rejected
+  (the earlier section). The rule fires only where the block's luma is the same in both frames, which the pipes' blocks
+  are not. Not looked at further.
+
+### The proofs (PC)
+
+- `check-fg.py --selftest` passes:
+  - with `FG_DM=1 FG_SIL=1 FG_STILL=1 FG_SHADOW=1 FG_OF=lite`, the synthetic scene: every fault fails its stage and only
+    that, `shadow` and `shadowr` the shadow stage. The scene has no still shadow, so it fired in 0 blocks;
+  - with the default options;
+  - through g2m's manifest on run62-drive-2, in SDR and `--hdr`: the stage equal in 99.996% of 25807 compared blocks
+    (one block differs between two lavapipe runs with different fills), G and B in 100%, 907 blocks fired; the faults
+    fail it.
+- `check-atlas.py`, all checks hold:
+  - `fi_interpolate_atlas_hudfall_shadow` equals `fi_interpolate_hudfall_shadow` bit for bit on a decision buffer of
+    random weights and lumas, and reads pyramid levels 0 to 9;
+  - it differs from `fi_interpolate_hudfall` where a weight is above 0 (8806677 texels at 4K): the branch runs in the
+    console's form.
+- `listlint.py` passes in every build. Its `--selftest` on g2's lists is in `out/fsrtest_g2_READY.txt`; on g2m's (a
+  capture with `FSR_PROF`) it stops as it does on g1m's and h10m's.
+- Without the option nothing changed, before and after:
+  - the v0.2.0 command: 76679332b9b98868...;
+  - the same plus `FSR_STILL=1`: 88cfb943f2d64d8b...;
+  - `tools/docker-build.sh`: 097ef177..., a47e9215..., 2f2c94fc....
+
+### Cost (estimate, not measured)
+
+- **`shadow_decide`:** 4320 groups of one wave. Each group scores 60 blocks for its 32 (the 3 x 3 vote's border) with
+  about 30 fetches a block from small images: about 2 million fetches, a few hundredths of a millisecond.
+- **`fi_interpolate`:** four buffer loads per pixel everywhere (the bilinear filter of the decision; the buffer is
+  138 KB, in cache) and eight more loads and four log2 where w > 0 (2 to 5% of the picture while driving). That is
+  roughly a tenth of a millisecond on a pass of 1.8 to 2.1 ms.
+- **Memory and list:** +0.19 MiB of images; g2's list is 2505 words against g1's 2459. With `FSR_PROF=1`, g2m measures
+  both (`fsr_prof.txt`).
+
+### Builds g2m and g2 (2026-12-02, not run on the console)
+
+v0.2.0 plus `FSR_STILL=1 FSR_SHADOW=1`:
+
+- g2m: with `FSR_CAP=shadow FSR_WIN=2304x320 FSR_WINY=944 FSR_PROF=1` (the decision whole, the luma levels, the
+  dilated vectors over render rows 944 to 1263);
+- g2: with the default HUD capture.
+
+What each run must show: `out/fsrtest_g2_READY.txt`.
+
+### Not checked
+
+- **The console:** whether it runs `shadow_decide` and the patched `fi_interpolate`, at what cost, and the picture while
+  driving.
+- **The interp stage on a console capture:** check-fg cannot judge it in a build with the HUD layer (as before); what
+  shows the patched interpolation ran on the console is the picture. The shadow stage shows the decision ran.
+- **HDR:** every number is on SDR captures. The thresholds in the log domain were set on SDR, and HDR luma is PQ codes,
+  whose shadow contrast is smaller (about 13 against 34 units). The rule may fire less in HDR.
+- **The on-foot changes** have no truth on the real captures. The synthetic losses (h61, nf36, sh61's rest) are real
+  and small; no variant tried removed them without losing the shadow.
+- **Other content that stands still on screen while the vectors move:** the shadows of other vehicles driving alongside,
+  the shadow of a character the camera follows, clouds' shadows, screen-space effects.
+- **The thresholds** (4, 6, 8 units, the vote 2.5 / 0.75, the pick tolerance 3) were set on these captures.
