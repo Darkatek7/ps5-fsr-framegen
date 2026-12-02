@@ -96,7 +96,7 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   `in` to try a larger pool cut. `FSR_SEQ=fg` is FSR's complete interpolation (optical flow, all ten
   interpolation passes with the pyramid atlas, four clears; 222 MiB, a 256 MiB cut; SDR only, `lista_ib` off):
   it runs on the console (below). Its pass list is generated from `fichain.py`'s
-  (`fgcap.py`), `FSR_CAP`/`FSR_WIN` choose the captured stages and window, and `check-fg.py <folder> <manifest>`
+  (`fgcap.py`), `FSR_CAP`/`FSR_WIN` choose the captured stages and window (`FSR_WINY`: the window's top render row), and `check-fg.py <folder> <manifest>`
   judges a capture stage by stage (`--selftest`: every injected fault fails its own stage). `FSR_HOOK=measure`
   builds the experimental upscaler hook and injector diagnostics for recording the game's command buffer.
   The first measuring build read constants from execute-only game code and crashed. The revised hook keeps
@@ -122,7 +122,9 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   constants only: removes the edge line, costs accuracy elsewhere), `FSR_DM=1` (`ffx-dm.patch`: the disocclusion
   mask's off-screen test on the half vector), `FSR_SIL=1` on top of that (`ffx-sil.patch`: where no current-frame
   pixel reached a texel, the mask's depth estimate comes from the field entry, against the contour line beside the
-  character; PC only so far), `FSR_BORDER=repair` (`border_repair.comp`: the game frames' dark
+  character), `FSR_STILL=1` (`ffx-still.patch`, with `FSR_DM=1`: the mask rejects the previous frame where its sample
+  lands on something that stands still on screen, against the copy of the car's rear on the road; PC only so far),
+  `FSR_BORDER=repair` (`border_repair.comp`: the game frames' dark
   outer two rows and columns replaced by the third at the start of every list; not with `FSR_EDGE` or
   `FSR_INSET`; `check-border.py`) and `FSR_OF=lite` or `off` (the optical flow without level 0's search and
   filter, or none at all; pass list only). v0.1.0 (f1) is
@@ -687,6 +689,16 @@ Still open before anything useful runs:
     road under the bumper is nearly as far away as the bumper). Next: an `in` capture while driving (SDR, in3), the
     PC chain on it with one thing changed at a time. The shadow may be inherent: the game's vectors describe the
     road, not the shadow on it.
+  - **The car's rear on the road** (`FSR_STILL=1`, g1, PC only; six SDR `in` captures while driving, run 62). Not
+    `FSR_SIL` and not the constants: stock FSR and v0.1.0 have the copy as well, and the field of view or the flow
+    change it by under 1%. The mask's previous-frame test compares the road with itself: the reconstructed previous
+    depth at the sample is the road scattered from below with its current depth, in front of the car (4.00 against
+    4.40 m). `ffx-still.patch` rejects the previous frame where the current frame's dilated vector at the sample is
+    near zero against the texel's own and the thing there is not clearly farther; display pixels below the car off by
+    more than 24 codes fall from 5004 to 67828 a capture to 57 to 5561 (the oracle's floor), the on-foot captures and
+    the synthetic scenes are unchanged or nearly. Left: the car's lower rim drawn as road (stock), and the shadow,
+    inherent (the vectors are the road's; the flow does not change it). Builds g1m and g1 for the console
+    (`out/fsrtest_g1_READY.txt`); stream-measure.md, "The car's rear on the road".
 - **GPU time in heavier scenes.** In the marker run's scene (night, a house with a deck, cutscene cameras) the
   game no longer held 33.3 ms with the `fg` list's 7 ms: 34 to 37 ms on average and 43 to 90% of its frames late,
   from before the first marker was armed. The c4 run at the same house by day: 33.3 ms and 0 to 3% late before
