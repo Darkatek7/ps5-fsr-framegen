@@ -14,6 +14,10 @@
  * sequence's publication until the copy is armed, the whole ladder on LPZ's "game only" lists, a mode change away and
  * back, the kill switch and the guard file (held for good), fsr_copy_noauto (not held); the gate's counters and the
  * read-only cut probe.
+ * With -DFSR_CUT (and the routine built with it): FSR_CUT=1, each append's record holds the input's qword +0x38 (pad[0]),
+ * the reset byte where the call had it and 32 appends later, in the same record, not; without it pad stays 0. In every
+ * build: when the simulated GPU writes a block's tag, record n % 32 already holds that n (with FSR_CUT: and the qword),
+ * the order the gate (gate_copy_cut) relies on. With -DFSR_FG_WAIT too: the gate's third counter in the report.
  * The watch windows run in real time: a few minutes.
  * (tools/fsr/test-mkhook.c covers FSR_HOOK=marker, test-uphook.c FSR_HOOK=measure.)
  */
@@ -44,7 +48,8 @@
 #define WORKERS 4
 static uint8_t *workers[WORKERS], *chunks[WORKERS], *alloc;
 static uint8_t *ctx, *chunk;
-static uint64_t *cb, in[22];
+static uint64_t *cb;
+static uint64_t in[22];                  /* apply's input block */
 static struct fsr_pub *const pub = (void *)FSR_PUB_ADDR;
 static struct mh_state *const st = (void *)MH_STATE_ADDR;
 static int sim;                          /* 1: the injector's reads drive game frames, the GPU and LPZ's flip list */
@@ -161,6 +166,9 @@ static uint32_t *gpu_ts(uint32_t *at, uint64_t a) {
 #pragma GCC diagnostic pop
 #if defined(TEST_FEED) && defined(FSR_FG_WAIT)  /* FSR_WAIT=1 and FSR_GATE=1 (gateinject.h): what it takes from LPZ's menu code */
 #define FSR_SEQ_GATE 1
+#ifdef FSR_CUT
+#define FSR_SEQ_CUT 1                            /* as sequence.py writes fsr_copy.h for FSR_CUT=1 */
+#endif
 static struct { int fg; } g_set = {1};
 #define FG_NAME "FSR Framegen"
 static char toast[256]; static unsigned toasts, applies;
@@ -261,6 +269,19 @@ static int gpu_no_restore, gpu_mask_reg;             /* faults: the restore's lo
 static int gpu_count_pairs;                          /* LOAD_SH_REG_INDEX counts pairs, not dwords (not known which) */
 static int gpu_split;                                /* a block stops after its second clock until a read of the GPU slots (run 34's race) */
 static uint32_t dispatches, ours_dispatched, foreign, at_dispatch[0x400];   /* foreign: a game dispatch found our program */
+static uint32_t tags_written, tags_rec_bad;          /* a block's tag written; and record n % 32 did not hold n (FSR_CUT: or the qword) then */
+static void tag_check(uint64_t a, uint64_t v) {      /* the gate's order: the routine's record is complete before the GPU writes the tag */
+  if (!gpu_slots || a < gpu_slots || a >= gpu_slots + FSR_CP_NSLOT * sizeof(struct fsr_cp_gpu)) return;
+  uint32_t s = (uint32_t)((a - gpu_slots) / sizeof(struct fsr_cp_gpu)), n = (uint32_t)v;
+  if ((a - gpu_slots) % sizeof(struct fsr_cp_gpu) != __builtin_offsetof(struct fsr_cp_gpu, tag) || (uint32_t)(v >> 32) != (FSR_CP_TAG | s)) return;
+  const struct fsr_cp_rec *r = (const void *)(gpu_slots - FSR_CP_GPU + FSR_CP_REC + (uint64_t)(n % FSR_CP_NREC) * sizeof *r);
+  tags_written++;
+#ifdef FSR_CUT
+  if (r->n != n || r->pad[0] != in[7]) tags_rec_bad++;
+#else
+  if (r->n != n || r->pad[0]) tags_rec_bad++;
+#endif
+}
 static uint32_t *R(uint32_t r) { assert(r >= 0xb000 && r < 0xc000); return &reg[(r - 0xb000) >> 2]; }
 static void *M(uint64_t a, size_t n) { if (!mapped(a, n, alloc, ALLOC)) { fprintf(stderr, "GPU access outside LPZ's allocation: %#lx\n", a); abort(); } return (void *)a; }
 static const uint32_t *gpu_exec(const uint32_t *w, const uint32_t *end, int split) {   /* returns where it stopped */
@@ -274,7 +295,8 @@ static const uint32_t *gpu_exec(const uint32_t *w, const uint32_t *end, int spli
     case 0x42: assert(len == 2); break;                                   /* PFP_SYNC_ME */
     case 0x49:                                                            /* RELEASE_MEM */
       assert(len == 8); a = (uint64_t)w[3] | (uint64_t)w[4] << 32;
-      switch (w[2] >> 29) { case 1: *(uint32_t *)M(a, 4) = w[5]; break; case 2: *(uint64_t *)M(a, 8) = (uint64_t)w[5] | (uint64_t)w[6] << 32; break;
+      switch (w[2] >> 29) { case 1: *(uint32_t *)M(a, 4) = w[5]; break;
+                            case 2: tag_check(a, (uint64_t)w[5] | (uint64_t)w[6] << 32); *(uint64_t *)M(a, 8) = (uint64_t)w[5] | (uint64_t)w[6] << 32; break;
                             case 3: *(uint64_t *)M(a, 8) = clock_now++; break; default: abort(); }
       if (split && w[2] >> 29 == 3 && a >= gpu_slots && a < gpu_slots + FSR_CP_NSLOT * sizeof(struct fsr_cp_gpu) &&
           (a - gpu_slots) % sizeof(struct fsr_cp_gpu) == __builtin_offsetof(struct fsr_cp_gpu, c1)) return w + len;   /* c1 written; sync and tag not */
@@ -596,13 +618,23 @@ static void test_wait(void) {
   puts("PASS FSR_WAIT off: the kill switch, the guard file and a hook not installed keep frame generation off (line, toast); the user's own");
   puts("     setting off: no toast; fsr_copy_noauto: not held");
   /* FSR_GATE's report: differences of the GPU's counters, from whatever the memory held, across a wrap */
-  { uint32_t *c = (uint32_t *)(lp_img_addr(FSR_CP_CTL_IMG) + FSR_CP_GATE); c[0] = 0xfffffff0u; c[1] = 7;
+  { uint32_t *c = (uint32_t *)(lp_img_addr(FSR_CP_CTL_IMG) + FSR_CP_GATE); c[0] = 0xfffffff0u; c[1] = 7; c[2] = 0xfffffffeu;
     FILE *lg = tmpfile(); assert(lg);
-    fsr_gate_report(1, lg); c[0] += 300; c[1] += 25; fsr_gate_report(1, lg);
+    fsr_gate_report(1, lg); c[0] += 300; c[1] += 25; c[2] += 4; fsr_gate_report(1, lg);
     rewind(lg); size_t len = fread(text, 1, sizeof text - 1, lg); text[len] = 0; fclose(lg);
+#ifdef FSR_CUT
+    MUST("fsr: gate: 300 lists ran the gate, 25 of them without a fresh copy: the current frame shown there; "
+         "4 at a camera cut (the newest copy's reset byte): the current frame shown there too\n");
+#else
     MUST("fsr: gate: 300 lists ran the gate, 25 of them without a fresh copy: the current frame shown there\n");
+#endif
     const char *p = strstr(text, "fsr: gate:"); assert(p && !strstr(p + 1, "fsr: gate:")); }
+#ifdef FSR_CUT
+  puts("PASS FSR_GATE report: the first read sets the base, the next one says the differences (across the counters' wrap),");
+  puts("     FSR_CUT's third counter (the lists at a camera cut) in the same line");
+#else
   puts("PASS FSR_GATE report: the first read sets the base, the next one says the differences (across the counters' wrap)");
+#endif
   /* the cut probe (read-only): the reset byte (+0x3d) and field-of-view jumps (+0x48) of the published input blocks */
   { memset(&g_cut, 0, sizeof g_cut); pub->seq = 2;
     const float fv[] = {0.80f, 0.81f, 0.81f, 0.50f, 0.50f}; const uint8_t rb[] = {0, 0, 1, 0, 0}; uint32_t b;
@@ -743,6 +775,8 @@ int main(int argc, char **argv) {
   ARM(1);
   select_worker(0); reset_chunk(); gpu_at[0] = cb[2];
   uint64_t up0 = cb[2];
+  const uint64_t in7 = in[7];
+  in[7] = in7 | 1ull << 40;              /* the call of a camera cut: the reset byte (+0x3d) set */
   assert(one_call() == (long)nw);
   const uint32_t *got = (const uint32_t *)(up0 + 4 * APPLY_WORDS);
   for (uint32_t i = 0; i < nw; i++) {
@@ -753,6 +787,11 @@ int main(int argc, char **argv) {
   const struct fsr_cp_rec *rec = (const void *)(ctl + FSR_CP_REC + 1 * sizeof *rec);
   assert(rec->n == 1 && rec->hist == st->hist && rec->flips == st->calls && rec->ctx == (uintptr_t)ctx && rec->up == up0 + 4 * APPLY_WORDS);
   assert(rec->at == (up0 + 4 * APPLY_WORDS - cb[0]) / 4 && rec->flags == 1);
+#ifdef FSR_CUT
+  assert(rec->pad[0] == in[7] && (uint8_t)(rec->pad[0] >> 40) == 1 && !rec->pad[1] && !rec->pad[2]);   /* FSR_CUT: the qword, byte 5 set */
+#else
+  assert(!rec->pad[0] && !rec->pad[1] && !rec->pad[2]);
+#endif
   assert(pub->cp.armed == 0 && pub->cp.n == 1 && !refused_total() && !st->cap_req);
   assert(pub->cp.ret > (uintptr_t)call_hook && pub->cp.ret < (uintptr_t)call_hook + 0x200);
   ((uint32_t *)(alloc + TEX_OFF))[0] = 0x12345678;
@@ -765,6 +804,8 @@ int main(int argc, char **argv) {
 #endif
   const struct fsr_cp_gpu *g1 = (const void *)(ctl + FSR_CP_GPU + sizeof *g1);
   assert(g1->tag == ((uint64_t)(FSR_CP_TAG | 1) << 32 | 1) && g1->sync == 1 && g1->c1 > g1->c0);
+  assert(tags_written == 1 && !tags_rec_bad);   /* the record was complete (with the reset byte, FSR_CUT) when the tag was written */
+  in[7] = in7;
   assert(one_call() == 0 && pub->cp.n == 1);
   puts("PASS armed for one: the exact block of slot 1 with n patched in after apply's words, record; on the GPU the copy ran with");
 #ifdef TEST_FEED
@@ -823,6 +864,40 @@ int main(int argc, char **argv) {
   reset_chunk(); assert(one_call() == (long)nw && pub->cp.n == 3 && pub->cp.armed == FSR_MK_RUN);
   ARM(0);
   puts("PASS kill switch: the routine jumps to apply (no check counted, nothing appended); continuous arming does not count down");
+
+  /* FSR_CUT: the record ring. Append 4 is a cut's call (the reset byte set): its record 4 holds the qword; the next 32
+   * appends are not, and the 32nd of them (n = 36) writes record 4 again, the byte clear: a record 32 appends old no
+   * longer says "cut". Without FSR_CUT every record's pad stays 0. */
+  {
+    const uint64_t in7 = in[7];
+    const struct fsr_cp_rec *r4 = (const void *)(ctl + FSR_CP_REC + 4 * sizeof *r4);
+    ARM(FSR_MK_RUN);
+    in[7] = in7 | 0x80ull << 40; reset_chunk(); assert(one_call() == (long)nw && pub->cp.n == 4);
+    in[7] = in7;
+#ifdef FSR_CUT
+    assert(r4->n == 4 && r4->pad[0] == (in7 | 0x80ull << 40));
+#else
+    assert(r4->n == 4 && !r4->pad[0]);
+#endif
+    for (uint32_t k = 5; k <= 36; k++) {
+      reset_chunk(); assert(one_call() == (long)nw && pub->cp.n == k);
+      const struct fsr_cp_rec *r = (const void *)(ctl + FSR_CP_REC + (k % FSR_CP_NREC) * sizeof *r);
+#ifdef FSR_CUT
+      assert(r->n == k && r->pad[0] == in7 && !(uint8_t)(r->pad[0] >> 40));
+      if (k < 36) assert(r4->n == 4 && (uint8_t)(r4->pad[0] >> 40) == 0x80);
+#else
+      assert(r->n == k && !r->pad[0]);
+#endif
+    }
+    assert(r4->n == 36 && !(uint8_t)(r4->pad[0] >> 40));
+    ARM(0);
+  }
+#ifdef FSR_CUT
+  puts("PASS FSR_CUT record ring: a cut's append keeps the input's qword +0x38 (the reset byte) in record n % 32, the 32 appends");
+  puts("     after it hold the byte clear, and the 32nd of them writes that record again: n 36, the byte clear");
+#else
+  puts("PASS record ring without FSR_CUT: 33 appends, every record's pad 0");
+#endif
 
   /* the injector, from the trigger files' requests: the ladder, every stage judged from what the GPU wrote */
   fclose(log);
@@ -968,6 +1043,15 @@ int main(int argc, char **argv) {
 #if defined(TEST_FEED) && defined(FSR_FG_WAIT)
   test_wait();
 #endif
+  printf("PASS the record before the tag: %u tags written by blocks on the simulated GPU, each with record n %% 32 complete%s\n",
+         tags_written, tags_rec_bad ? "" : " (n and the pad)");
+  if (tags_rec_bad) { fprintf(stderr, "%u tags written while their record did not hold n%s\n", tags_rec_bad,
+#ifdef FSR_CUT
+                              " and the input's qword"
+#else
+                              " (or its pad was not 0)"
+#endif
+                              ); abort(); }
   if (argc == 3) {
     install(argv[2], hook_page, 0x936B800ULL, 0x400);
     pub->calls = 0;

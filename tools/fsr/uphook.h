@@ -129,7 +129,8 @@ _Static_assert(sizeof(struct fsr_mk_rec) == 32 && FSR_MK_REC + FSR_MK_SLOTS * 32
 #define FSR_CP_CLEARED 0x6000ULL         /* uint64_t[2]: both slots' tags as the list found them right after it cleared the copy image */
 #define FSR_CP_FRESH   0x6040ULL         /* struct fsr_cp_fresh[6]: list k * 3 + h when it began */
 #define FSR_CP_GATE    0x6200ULL         /* uint32_t[2], FSR_GATE=1: lists the gate pass ran in, and those it showed the current
-                                          * frame in (tools/fsr/gate_copy.comp counts them; upward from what the memory held) */
+                                          * frame in (tools/fsr/gate_copy.comp counts them; upward from what the memory held);
+                                          * FSR_CUT=1: a third, the lists it showed the current frame in at a camera cut */
 #define FSR_CP_MAXW    1024u             /* words of a block at most */
 #define FSR_CP_MARGIN  1024u             /* dwords left free beyond the block and the game's reserved words */
 #define FSR_CP_NPATCH  4u                /* positions in a block that receive n */
@@ -139,14 +140,16 @@ struct fsr_cp_rec {                      /* one append, as the routine saw it */
   uint32_t n, hist;                      /* n is written last; hist: LPZ's mh_state.hist at the append */
   uint64_t flips, ctx, up;               /* LPZ's flip count (mh_state.calls) at the append, the context, where the words went */
   uint32_t at, flags;                    /* the same in dwords from the chunk's bottom; ctx + 0x1e6a0 */
-  uint64_t pad[3];
+  uint64_t pad[3];                       /* FSR_CUT: pad[0] is the upscaler's input qword +0x38 as published for the call
+                                          * (fsr_pub.in[7]); its byte 5, input +0x3d, is the game's reset (a camera cut).
+                                          * tools/fsr/gate_copy.comp (GATE_CUT) reads it at record + 40. Else 0. */
 };
 struct fsr_cp_gpu { uint64_t c0, c1, tag; uint32_t sync, pad[9]; };   /* clocks before and after the work, the tag last */
 struct fsr_cp_flip { uint64_t tag[FSR_CP_NSLOT], clock, pad; };       /* both slots' tags as a list of LPZ's found them */
 struct fsr_cp_fresh { uint64_t cleared[FSR_CP_NSLOT], now[FSR_CP_NSLOT], clock, pad[3]; };   /* the tags after the last clear; now; clock */
 _Static_assert(sizeof(struct fsr_cp_fresh) == 64 && FSR_CP_END <= FSR_CP_CLEARED && FSR_CP_CLEARED + 16 <= FSR_CP_FRESH &&
                FSR_CP_FRESH + 6 * 64 <= 0x10000, "the fresh records lie in the control area's image, behind what the routine bounds");
-_Static_assert(FSR_CP_FRESH + 6 * 64 <= FSR_CP_GATE && FSR_CP_GATE + 8 <= 0x10000, "the gate's counters: behind the fresh records");
+_Static_assert(FSR_CP_FRESH + 6 * 64 <= FSR_CP_GATE && FSR_CP_GATE + 12 <= 0x10000, "the gate's counters: behind the fresh records");
 struct fsr_cp {
   uint64_t va, ctl;                      /* LPZ's allocation (mh_state.va) and the control area in it; va 0: no appends */
   uint32_t nwords, armed, kill, n;       /* words of every slot's block; appends still allowed; kill != 0: pass-through; appends made */
@@ -156,7 +159,8 @@ struct fsr_cp {
   uint32_t desc[8];                      /* the motion vector descriptor the copy's table holds; apply must get the same */
   uint64_t ret;                          /* where apply returns to in the game, from the last armed call */
 };
-_Static_assert(sizeof(struct fsr_cp_rec) == 64 && sizeof(struct fsr_cp_gpu) == 64 && sizeof(struct fsr_cp_flip) == 32 &&
+_Static_assert(sizeof(struct fsr_cp_rec) == 64 && __builtin_offsetof(struct fsr_cp_rec, pad) == 40 && FSR_CP_REC == 0 && FSR_CP_NREC == 32 &&
+               sizeof(struct fsr_cp_gpu) == 64 && sizeof(struct fsr_cp_flip) == 32 &&
                FSR_CP_REC + FSR_CP_NREC * 64 <= FSR_CP_GPU && FSR_CP_GPU + FSR_CP_NSLOT * 64 <= FSR_CP_FLIP &&
                FSR_CP_FLIP + 6 * 32 <= FSR_CP_CAPREC && FSR_CP_CAPREC + 32 <= FSR_CP_CAPLIST && FSR_CP_CAPLIST + 32 <= FSR_CP_SAVE &&
                FSR_CP_SAVE + FSR_CP_NSLOT * 3 * FSR_CP_SAVE_SZ <= FSR_CP_HEAD && FSR_CP_HEAD <= FSR_CP_PAIRS &&

@@ -46,7 +46,8 @@ the same with the hold's gate: <pass>_dm_sil_still2_hold and <pass>_atlas_dm_sil
 "fisilpz", "fisilstillpz", "fiasilpz" and "fiasilstillpz" add ffx-prevz.patch (the previous frame's test on the previous
 list's kept depth and vectors): <pass>_dm_sil[_still]_prevz and <pass>_atlas_dm_sil[_still]_prevz (FSR_PREVZ=2), and
 "fisil[still]pza" and "fisil[still]pzb" its tests one at a time (PC). "hc" is this directory's own GLSL kernels (*.comp), each <name>.* in
-the output, with its push constants.
+the output, with its push constants, and the kernels of HC_VARIANTS: one of those sources again with a define
+(gate_copy_cut: gate_copy.comp with GATE_CUT, FSR_CUT=1).
 
 Output: out/fsr/<pass>.{spv,json,txt,bin,cache} and a table. The exit status is 0 only if every pass is accepted.
 Nothing here runs on the console and nothing under lpz/ is written."""
@@ -201,6 +202,9 @@ GROUPS['filight'] = dict(GROUPS['fi'], name='fi', suffix='_light', patch=HUDPREV
 GROUPS['fihflight'] = dict(GROUPS['fihf'], suffix='_atlas_hudfall_light', patch=GROUPS['fihf']['patch'] + ('ffx-light.patch',),
                            defs=GROUPS['fihf']['defs'] + LIGHT)
 GROUPS['hc'] = dict(glsl=True, optional=True)             # tools/fsr/*.comp
+# hc: a kernel built from another one's source with defines (name -> source, defines); the source's own kernel is built
+# as before, without them
+HC_VARIANTS = {'gate_copy_cut': ('gate_copy.comp', ['-DGATE_CUT=1'])}   # FSR_CUT=1: the gate also shows a camera cut
 RADV_ENV = dict(RADV_PERFTEST='cswave32', RADV_FORCE_FAMILY='navi21')
 
 
@@ -294,11 +298,11 @@ def accept(stem, meta):
     return why, dict(code_bytes=len(code), lds=len(re.findall(r'\bds_', dis)), rsrc1=word(0xcc), rsrc2=rsrc2)
 
 
-def build(group, name, src):
+def build(group, name, src, defs=()):
     g = GROUPS[group]
     stem = os.path.join(OUT, name)
     if g.get('glsl'):
-        cmd = [GLSLANG, '-V', '--target-env', 'vulkan1.1', src, '-o', stem + '.raw.spv']
+        cmd = [GLSLANG, '-V', '--target-env', 'vulkan1.1'] + list(defs) + [src, '-o', stem + '.raw.spv']
     else:
         inc = ['-I' + os.path.join(KIT, 'api', 'internal', 'gpu'), '-I' + os.path.join(KIT, g['dir'], 'include', 'gpu')]
         cmd = [GLSLANG, '-D', '-V', '--source-entrypoint', 'CS', '-e', 'main', '-S', 'comp', '--target-env', 'vulkan1.1',
@@ -331,7 +335,8 @@ def main():
     for group in want:
         g = GROUPS[group]
         if g.get('glsl'):
-            jobs = [(f[:-len('.comp')], os.path.join(HERE, f)) for f in sorted(os.listdir(HERE)) if f.endswith('.comp')]
+            jobs = [(f[:-len('.comp')], os.path.join(HERE, f), ()) for f in sorted(os.listdir(HERE)) if f.endswith('.comp')]
+            jobs += [(v, os.path.join(HERE, f), tuple(d)) for v, (f, d) in sorted(HC_VARIANTS.items())]
         else:
             d = os.path.join(KIT, g['dir'], 'internal', 'shaders')
             jobs = []
@@ -340,9 +345,9 @@ def main():
                 stem = f[len(g['prefix']):-len('.hlsl')]          # "..._pass" or "..._pass_v5"; "pass" alone is the interpolation
                 if 'only' in g and stem not in g['only']: continue
                 jobs.append((g.get('name', group) + '_' + ('interpolate' if stem == 'pass' else stem.replace('_pass', '')) + g.get('suffix', ''),
-                             os.path.join(d, f)))
-        for name, src in jobs:
-            why, m = build(group, name, src)
+                             os.path.join(d, f), ()))
+        for name, src, defs in jobs:
+            why, m = build(group, name, src, defs)
             total += 1; bad += bool(why)
             if m and 'code_bytes' in m:
                 b = m['bindings']

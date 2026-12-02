@@ -255,6 +255,15 @@ static __attribute__((noinline)) int ins(volatile struct fsr_pub *p, uint64_t ct
   r->n = 0; r->hist = hist; r->flips = st->calls; r->ctx = ctx; r->up = up;
   r->at = (uint32_t)((up - bottom) / 4); r->flags = flags;
   if (p->cp.cap) { p->cp.cap = 0; ((volatile struct mh_state *)st)->cap_req = 1; }   /* LPZ's next flip list captures */
+#ifdef FSR_CUT
+  /* FSR_CUT=1: the input's qword +0x38 (its byte +0x3d is the game's reset, set at a camera cut) for the gate pass of LPZ's
+   * list (tools/fsr/gate_copy.comp), from the copy fsr_apply published for this call right before it (reading the input
+   * itself again here does not fit the routine's bytes). The record, n last, is complete before the routine returns to the
+   * game, and so before the game can hand the buffer to the GPU, whose tag for this append comes after the copy. The
+   * sfence: LPZ's allocation is written like the list words blob.c fences before the GPU reads them. */
+  r->pad[0] = p->in[7];
+  __asm__ volatile("sfence" ::: "memory");
+#endif
   __atomic_store_n(&r->n, n, __ATOMIC_RELEASE);
   return FSR_CP_NREASON;
 }

@@ -182,6 +182,9 @@ assert not LIGHT or (SEQ == 'fg' and HUDFALL and not HOLD and not SHADOW and not
 GATE = os.environ.get('FSR_GATE', '') not in ('', '0')    # FSR_GATE=1: no fresh copy, the current frame (gate_copy.comp)
 assert os.environ.get('FSR_GATE', '') in ('', '0', '1'), 'FSR_GATE: 1, 0 or nothing'
 assert not GATE or CLEAR, 'FSR_GATE=1 needs FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy with the copy image\'s clear (not FSR_CLEAR=0)'
+CUT = os.environ.get('FSR_CUT', '') not in ('', '0')      # FSR_CUT=1: the gate shows the current frame at a camera cut too
+assert os.environ.get('FSR_CUT', '') in ('', '0', '1'), 'FSR_CUT: 1, 0 or nothing'
+assert not CUT or GATE, 'FSR_CUT=1 needs FSR_GATE=1'
 passes.clear(); del images[3:]; CAP = []
 # formats LPZ has no use for; the numbers are the hardware's (GFX10_FORMAT_* in Mesa's gfx10-rsrc.json)
 FMT_R8UI = 5; BPP[FMT_R8UI] = 1                            # 8_UINT: FSR's luma
@@ -713,15 +716,23 @@ else:
             cp = {k: int(v, 0) for k, v in re.findall(r'#define\s+(FSR_CP_\w+)\s+(0x[0-9a-fA-F]+|\d+)(?:ULL|u)?\b', uh)}
             assert 'struct fsr_cp_gpu { uint64_t c0, c1, tag; uint32_t sync, pad[9]; }' in uh and cp['FSR_CP_NSLOT'] == 2, \
                 'gate_copy.comp reads two slots\' tags at +16 of 64-byte records (uphook.h changed)'
-            gj = json.load(open(os.path.join(FSR_DIR, 'gate_copy.json')))
+            # FSR_CUT=1: gate_copy.comp built with GATE_CUT also reads the newest copy's record (struct fsr_cp_rec), from
+            # FSR_CP_REC on, 16 dwords each, 32 of them, the reset byte in dword 11 (pad[0] at +40): constants in the kernel
+            assert not CUT or (cp['FSR_CP_REC'] == 0 and cp['FSR_CP_NREC'] == 32 and re.search(
+                r'struct fsr_cp_rec \{[^}]*uint32_t n, hist;[^}]*uint64_t flips, ctx, up;[^}]*uint32_t at, flags;[^}]*uint64_t pad\[3\];', uh)), \
+                'gate_copy.comp (GATE_CUT) reads record n % 32 at FSR_CP_REC + 64 n, its pad[0] at +40 (uphook.h changed)'
+            GATE_K = 'gate_copy_cut' if CUT else 'gate_copy'
+            gj = json.load(open(os.path.join(FSR_DIR, GATE_K + '.json')))
             assert not gj['rejected'] and gj['push_bytes'] == 24 and [b['kind'] for b in gj['bindings']] == ['texture', 'image', 'buffer'], (gj['rejected'], gj['push_bytes'])
-            EXTRA['fsr_gate_copy'] = (6, [b['vk'] for b in gj['bindings']])
+            EXTRA['fsr_' + GATE_K] = (6, [b['vk'] for b in gj['bindings']])
             GATE_PASS = len(passes)
-            passes.append(dict(k=K('fsr_gate_copy'), gx=cd(W, 32), gy=cd(H, 32), binds=[T(GAME_CUR), S(GAME_GEN), ('B', CP_CTL)], mode=2,
+            passes.append(dict(k=K('fsr_' + GATE_K), gx=cd(W, 32), gy=cd(H, 32), binds=[T(GAME_CUR), S(GAME_GEN), ('B', CP_CTL)], mode=2,
                                push=[W | H << 16, (cp['FSR_CP_GPU'] + 16) // 4, 64 // 4, cp['FSR_CP_CLEARED'] // 4, cp['FSR_CP_GATE'] // 4, cp['FSR_CP_TAG']]))
             with open(os.path.join(OUT_DIR, 'fsr_copy.h'), 'a') as f:
                 f.write('/* FSR_GATE=1: a list without a fresh copy shows the current frame (gate_copy.comp, pass %d) */\n'
                         '#define FSR_SEQ_GATE 1\n' % GATE_PASS)
+                if CUT: f.write('/* FSR_CUT=1: and so does a list whose newest copy is of a camera cut (gate_copy_cut, the routine\'s record) */\n'
+                                '#define FSR_SEQ_CUT 1\n')
         # FSR_CAP=pair (stream-measure.md, "Which frames the history variants pair (d1)"): a list number kept on the GPU
         # (tools/fsr/pair_stamp.comp), one pass a history variant after its FSR passes, before the capture section: it
         # stamps PYR[h] with the list's number and records how many lists old the pyramid this list's flow reads as the
@@ -963,6 +974,7 @@ else:
         if COPYINFO: INFO['copy'] = COPYINFO
         if CLEAR: INFO['copy']['clear_pass'] = len(passes) - 1
         if GATE: INFO['copy']['gate'] = dict(pass_index=GATE_PASS, counters=cp['FSR_CP_GATE'])   # FSR_GATE=1 (absent without it)
+        if CUT: INFO['copy']['gate'].update(kernel=GATE_K, cut=True)   # FSR_CUT=1 (absent without it)
         if COPYINFO: INFO['copy'].update(clear=CLEAR, auto=SELFARM)
         INFO['edge'] = 2 if EDGE else 0
         if SIL: INFO['sil'] = 1                          # FSR_SIL: fi_disocclusion_mask_atlas_dm_sil (absent without it)

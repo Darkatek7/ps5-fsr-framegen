@@ -23,8 +23,20 @@
  * FSR_GATE=1 (FSR_SEQ_GATE in fsr_copy.h, tools/fsr/sequence.py): the list's gate pass (tools/fsr/gate_copy.comp) shows
  * the current frame in a list without a fresh copy, and counts on the GPU the lists it ran in and those it took the
  * current frame in; fsr_gate_report writes both every 10 s next to the CPU's own count (fsr_cp_fresh_report).
+ *
+ * FSR_CUT=1 (-DFSR_CUT for the copy routine and the injector, FSR_SEQ_CUT in fsr_copy.h): the copy routine keeps the
+ * upscaler's input qword +0x38 in each append's record (uphook.c), and the gate (gate_copy_cut) shows the current frame
+ * as well where the newest copy's record has the reset byte (+0x3d) set: a camera cut. It counts those lists in a third
+ * counter, which fsr_gate_report writes in the same line. The read-only probe below (fsr: cut:) stays: on the console
+ * its count of calls with the byte set and the GPU's count of cut lists should agree.
  */
 #pragma once
+#if defined(FSR_CUT) && !defined(FSR_SEQ_CUT)
+#error "FSR_CUT=1: the copy routine keeps the reset byte, but the sequence's gate does not read it (no FSR_SEQ_CUT in fsr_copy.h)"
+#endif
+#if defined(FSR_SEQ_CUT) && !defined(FSR_CUT)
+#error "the sequence's gate reads the reset byte (FSR_SEQ_CUT), but the copy routine does not keep it (build with FSR_CUT=1)"
+#endif
 #ifdef FSR_FG_WAIT
 #if !defined(FSR_HOOK_COPY) || !defined(FSR_CP_SELFARM)
 #error "FSR_WAIT=1 needs FSR_HOOK=copy FSR_MV=copy with the automatic arming (not FSR_AUTO=0)"
@@ -63,13 +75,13 @@ static void fsr_fg_hold_tick(pid_t pid, FILE *f, int t) {
 #if !defined(FSR_HOOK_COPY) || !defined(FSR_CP_CLEAR)
 #error "FSR_GATE=1 needs FSR_HOOK=copy FSR_MV=copy with the copy image's clear"
 #endif
-/* Camera cuts are not caught: a cut's list has a fresh copy, and FSR interpolates across it. Whether the upscaler's
+/* Camera cuts: without FSR_CUT=1 a cut's list has a fresh copy, and FSR interpolates across it. Whether the upscaler's
  * input marks them is measured here, read-only and from the injector alone: the routine publishes every call's input
  * block (uphook.c, fsr_pub.in); the main loop reads it 100 times a second (a game frame is 33 ms) and counts the calls
  * whose byte +0x3d (the game's reset, by ps5-mvfg's reading) is not zero, and the jumps of the field of view (the float
  * at +0x48) between two calls seen one after the other. fsr_gate_report writes both every 10 s, and the first few such
- * calls by number. If they mark the cuts, the routine can hand the byte to the gate (CLAUDE.md, "Never a frame
- * interpolated without the game's vectors"). */
+ * calls by number. Runs 79 and 80: the byte was set on the call of every cut (14 field-of-view jumps), so FSR_CUT=1 hands
+ * it to the gate through the copy's record. */
 #define FSR_CUT_FOV_JUMP 0.05f
 static struct { uint64_t calls, prev; float fov, big; uint32_t seen, reset, jumps, nev; int have; struct { uint64_t call; uint8_t r; float a, b; } ev[4]; } g_cut;
 static void fsr_cut_sample(pid_t pid) {
@@ -97,18 +109,33 @@ static void fsr_cut_report(FILE *f) {
   g_cut.prev = g_cut.calls; g_cut.seen = g_cut.reset = g_cut.jumps = g_cut.nev = 0; g_cut.big = 0;
 }
 
-static struct { uint64_t at; uint32_t c[2]; } g_gate;   /* the counters' address and their values at the last report */
+#ifdef FSR_SEQ_CUT
+#define FSR_GATE_NC 3                    /* lists, without a fresh copy, at a camera cut */
+#else
+#define FSR_GATE_NC 2
+#endif
+static struct { uint64_t at; uint32_t c[FSR_GATE_NC]; } g_gate;   /* the counters' address and their values at the last report */
 static void fsr_gate_report(pid_t pid, FILE *f) {
   fsr_cut_report(f);
-  uint32_t c[2]; uint64_t at = fsr_cp_ctl() + FSR_CP_GATE;
+  uint32_t c[FSR_GATE_NC]; uint64_t at = fsr_cp_ctl() + FSR_CP_GATE;
   if (fsr_copyout(pid, at, c, sizeof c)) return;
   if (g_gate.at == at)                    /* the counters start from whatever the memory held: differences only */
-    fprintf(f, "fsr: gate: %u lists ran the gate, %u of them without a fresh copy: the current frame shown there%s\n",
+    fprintf(f, "fsr: gate: %u lists ran the gate, %u of them without a fresh copy: the current frame shown there"
+#ifdef FSR_SEQ_CUT
+               "; %u at a camera cut (the newest copy's reset byte): the current frame shown there too"
+#endif
+               "%s\n",
             c[0] - g_gate.c[0], c[1] - g_gate.c[1],
+#ifdef FSR_SEQ_CUT
+            c[2] - g_gate.c[2],
+#endif
 #ifdef FSR_FG_WAIT
             g_fg_hold > 0 ? "; frame generation held off (the copy not armed)" :
 #endif
             "");
   g_gate.at = at; g_gate.c[0] = c[0]; g_gate.c[1] = c[1];
+#ifdef FSR_SEQ_CUT
+  g_gate.c[2] = c[2];
+#endif
 }
 #endif

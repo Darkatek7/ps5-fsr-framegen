@@ -92,6 +92,9 @@
 #                                           again whenever it is not (tools/fsr/gateinject.h; injector only)
 #   ... FSR_MV=copy FSR_GATE=1 ...          a list that finds no fresh copy shows the current frame instead of FSR's picture
 #                                           on zero vectors (gate_copy.comp, one pass; check-gate.py)
+#   ... FSR_GATE=1 FSR_CUT=1 ...            and so does a list whose newest copy is of a camera cut: the copy routine keeps the
+#                                           upscaler's reset byte in its record, the gate (gate_copy_cut) reads it there
+#                                           (stream-measure.md, "Camera cuts (FSR_CUT=1)"; check-gate.py, test-cphook.c)
 #   FSR_SEQ=fg ... FSR_BARRIER=lean ...     a pass ends with a barrier only where a later one depends on it, and that barrier
 #                                           drains and invalidates GL0, GL1 and the scalar cache without flushing GL2; the
 #                                           list's end and the capture section as before (tools/fsr/barrier.py plans it,
@@ -227,6 +230,13 @@ case "${FSR_GATE:-}" in
   ''|0) ;;
   *) echo "FSR_GATE: 1 or nothing" >&2; exit 1 ;;
 esac
+CUT_DEF=
+case "${FSR_CUT:-}" in
+  1) CUT_DEF=-DFSR_CUT    # the copy routine (its record keeps the reset byte), the injector (its report); the gate's kernel by sequence.py
+     test "${FSR_GATE:-}" = 1 || { echo "FSR_CUT=1 needs FSR_GATE=1" >&2; exit 1; } ;;
+  ''|0) ;;
+  *) echo "FSR_CUT: 1 or nothing" >&2; exit 1 ;;
+esac
 for v in FSR_AUTO FSR_CLEAR; do
   eval "x=\${$v:-}"
   case "$x" in
@@ -252,7 +262,7 @@ case "${FSR_PROF:-}" in
   ''|0) ;;
   *) echo "FSR_PROF: 1 or nothing" >&2; exit 1 ;;
 esac
-HUD_BINS="fi_interpolate_atlas_hud fi_compute_inpainting_pyramid_atlas_hud fi_interpolate_hud fi_compute_inpainting_pyramid_hud hud_window fi_interpolate_edge fi_interpolate_atlas_edge fi_interpolate_hud_edge fi_interpolate_atlas_hud_edge fi_disocclusion_mask_dm fi_disocclusion_mask_atlas_dm fi_disocclusion_mask_dm_sil fi_disocclusion_mask_atlas_dm_sil fi_disocclusion_mask_dm_still fi_disocclusion_mask_atlas_dm_still fi_disocclusion_mask_dm_sil_still fi_disocclusion_mask_atlas_dm_sil_still border_repair screen_step fi_interpolate_atlas_hudprev fi_interpolate_hudprev fi_interpolate_atlas_hudfall fi_interpolate_hudfall hud_keep hud_pair shadow_decide shadow_luma pair_stamp prevz_keep fi_interpolate_atlas_hudfall_shadow fi_interpolate_hudfall_shadow fi_interpolate_shadow fi_disocclusion_mask_dm_sil_still_hold fi_disocclusion_mask_atlas_dm_sil_still_hold fi_interpolate_hold fi_interpolate_hudfall_hold fi_interpolate_atlas_hudfall_hold fi_disocclusion_mask_dm_sil_still2 fi_disocclusion_mask_atlas_dm_sil_still2 fi_disocclusion_mask_dm_sil_still2_hold fi_disocclusion_mask_atlas_dm_sil_still2_hold fi_interpolate_shade fi_interpolate_atlas_hudfall_shade fi_game_motion_vector_field_edgefield fi_interpolate_light fi_interpolate_atlas_hudfall_light light"
+HUD_BINS="fi_interpolate_atlas_hud fi_compute_inpainting_pyramid_atlas_hud fi_interpolate_hud fi_compute_inpainting_pyramid_hud hud_window fi_interpolate_edge fi_interpolate_atlas_edge fi_interpolate_hud_edge fi_interpolate_atlas_hud_edge fi_disocclusion_mask_dm fi_disocclusion_mask_atlas_dm fi_disocclusion_mask_dm_sil fi_disocclusion_mask_atlas_dm_sil fi_disocclusion_mask_dm_still fi_disocclusion_mask_atlas_dm_still fi_disocclusion_mask_dm_sil_still fi_disocclusion_mask_atlas_dm_sil_still border_repair screen_step fi_interpolate_atlas_hudprev fi_interpolate_hudprev fi_interpolate_atlas_hudfall fi_interpolate_hudfall hud_keep hud_pair shadow_decide shadow_luma pair_stamp prevz_keep fi_interpolate_atlas_hudfall_shadow fi_interpolate_hudfall_shadow fi_interpolate_shadow fi_disocclusion_mask_dm_sil_still_hold fi_disocclusion_mask_atlas_dm_sil_still_hold fi_interpolate_hold fi_interpolate_hudfall_hold fi_interpolate_atlas_hudfall_hold fi_disocclusion_mask_dm_sil_still2 fi_disocclusion_mask_atlas_dm_sil_still2 fi_disocclusion_mask_dm_sil_still2_hold fi_disocclusion_mask_atlas_dm_sil_still2_hold fi_interpolate_shade fi_interpolate_atlas_hudfall_shade fi_game_motion_vector_field_edgefield fi_interpolate_light fi_interpolate_atlas_hudfall_light light gate_copy gate_copy_cut"
 rm -f "$ROOT/out/fsr/of_prepare_luma.bin" "$ROOT/out/fsr/fi_interpolate.bin" "$ROOT/out/fsr/fi_interpolate_atlas.bin" "$ROOT/out/fsr/lsfg_pipe_ft.h" "$ROOT/out/lpz_framegen_fsrtest.elf"
 for k in $HUD_BINS; do rm -f "$ROOT/out/fsr/$k.bin" "$ROOT/out/fsr/$k.json"; done
 # exits 1: four passes are known not to be accepted (scene change histogram, the mip-chain pyramids: fihm's is for the PC)
@@ -263,7 +273,7 @@ test -s "$ROOT/out/fsr/fi_interpolate.bin"
 test -s "$ROOT/out/fsr/fi_interpolate_atlas.bin"
 for k in $HUD_BINS; do test -s "$ROOT/out/fsr/$k.bin"; done
 docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$ROOT:$ROOT" -w "$ROOT/lpz/source/lsfg" \
-  -e LSFG_FSRT="$ROOT/tools/fsr/sequence.py" -e FSR_SEQ="${FSR_SEQ:-of}" -e FSR_PAD_MIB="${FSR_PAD_MIB:-0}" -e FSR_CAP="${FSR_CAP:-}" -e FSR_WIN="${FSR_WIN:-}" -e FSR_WINY="${FSR_WINY:-}" -e FSR_GAME="${FSR_GAME:-}" -e FSR_HOOK="${FSR_HOOK:-}" -e FSR_MV="${FSR_MV:-}" -e FSR_HUD="${FSR_HUD:-}" -e FSR_EDGE="${FSR_EDGE:-}" -e FSR_INSET="${FSR_INSET:-}" -e FSR_DM="${FSR_DM:-}" -e FSR_SIL="${FSR_SIL:-}" -e FSR_STILL="${FSR_STILL:-}" -e FSR_SHADOW="${FSR_SHADOW:-}" -e FSR_PREVZ="${FSR_PREVZ:-}" -e FSR_HOLD="${FSR_HOLD:-}" -e FSR_SHADE="${FSR_SHADE:-}" -e FSR_EDGEFIELD="${FSR_EDGEFIELD:-}" -e FSR_LIGHT="${FSR_LIGHT:-}" -e FSR_OF="${FSR_OF:-}" -e FSR_PROF="${FSR_PROF:-}" -e FSR_BORDER="${FSR_BORDER:-}" -e FSR_HUDPREV="${FSR_HUDPREV:-}" -e FSR_HUDFALL="${FSR_HUDFALL:-}" -e FSR_CLEAR="${FSR_CLEAR:-}" -e FSR_AUTO="${FSR_AUTO:-}" -e FSR_GATE="${FSR_GATE:-}" -e LSFG_NAME=FT -e LSFG_OUT="$ROOT/out/fsr" -e LSFG_FSR_DIR="$ROOT/out/fsr" "$IMAGE" python3 -I -B mklsfg.py
+  -e LSFG_FSRT="$ROOT/tools/fsr/sequence.py" -e FSR_SEQ="${FSR_SEQ:-of}" -e FSR_PAD_MIB="${FSR_PAD_MIB:-0}" -e FSR_CAP="${FSR_CAP:-}" -e FSR_WIN="${FSR_WIN:-}" -e FSR_WINY="${FSR_WINY:-}" -e FSR_GAME="${FSR_GAME:-}" -e FSR_HOOK="${FSR_HOOK:-}" -e FSR_MV="${FSR_MV:-}" -e FSR_HUD="${FSR_HUD:-}" -e FSR_EDGE="${FSR_EDGE:-}" -e FSR_INSET="${FSR_INSET:-}" -e FSR_DM="${FSR_DM:-}" -e FSR_SIL="${FSR_SIL:-}" -e FSR_STILL="${FSR_STILL:-}" -e FSR_SHADOW="${FSR_SHADOW:-}" -e FSR_PREVZ="${FSR_PREVZ:-}" -e FSR_HOLD="${FSR_HOLD:-}" -e FSR_SHADE="${FSR_SHADE:-}" -e FSR_EDGEFIELD="${FSR_EDGEFIELD:-}" -e FSR_LIGHT="${FSR_LIGHT:-}" -e FSR_OF="${FSR_OF:-}" -e FSR_PROF="${FSR_PROF:-}" -e FSR_BORDER="${FSR_BORDER:-}" -e FSR_HUDPREV="${FSR_HUDPREV:-}" -e FSR_HUDFALL="${FSR_HUDFALL:-}" -e FSR_CLEAR="${FSR_CLEAR:-}" -e FSR_AUTO="${FSR_AUTO:-}" -e FSR_GATE="${FSR_GATE:-}" -e FSR_CUT="${FSR_CUT:-}" -e LSFG_NAME=FT -e LSFG_OUT="$ROOT/out/fsr" -e LSFG_FSR_DIR="$ROOT/out/fsr" "$IMAGE" python3 -I -B mklsfg.py
 # FSR_BARRIER=lean: the barrier after each pass, planned from the final pass list (tools/fsr/barrier.py -> fsr_barrier.h,
 # and into the manifest)
 rm -f "$ROOT/out/fsr/fsr_barrier.h"
@@ -277,10 +287,10 @@ fi
 # the list lint (tools/fsr/listlint.py): the injector's lists and tables of this sequence, built by its own code, checked
 # packet by packet, and every hazard between two passes against the barriers between them; a finding stops the build
 docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$ROOT:$ROOT" -w "$ROOT" "$IMAGE" \
-  python3 -I -B tools/fsr/listlint.py out/fsr --quiet --cflags "$HOOK_DEF $HUD_DEF $PROF_DEF $BAR_DEF"
+  python3 -I -B tools/fsr/listlint.py out/fsr --quiet --cflags "$HOOK_DEF $CUT_DEF $HUD_DEF $PROF_DEF $BAR_DEF"
 if [ "${FSR_BARRIER:-}" = lean ]; then   # and the hazard check must catch every barrier fault injected into these lists
   docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$ROOT:$ROOT" -w "$ROOT" "$IMAGE" \
-    python3 -I -B tools/fsr/listlint.py out/fsr --selftest --cflags "$HOOK_DEF $HUD_DEF $PROF_DEF $BAR_DEF" > "$ROOT/out/fsr/listlint_selftest.txt" ||
+    python3 -I -B tools/fsr/listlint.py out/fsr --selftest --cflags "$HOOK_DEF $CUT_DEF $HUD_DEF $PROF_DEF $BAR_DEF" > "$ROOT/out/fsr/listlint_selftest.txt" ||
     { cat "$ROOT/out/fsr/listlint_selftest.txt"; exit 1; }
   grep -c "caught:" "$ROOT/out/fsr/listlint_selftest.txt" | sed 's/$/ faults injected into the lists, each caught (out\/fsr\/listlint_selftest.txt)/'
 fi
@@ -295,7 +305,7 @@ print('sequence %d MiB, pool cut %d MiB' % (total >> 20, cut >> 20))
 " "$ROOT/out/fsr/lsfg_pipe_ft.h" "$ROOT/out/fsr/fsr_pool.h"
 # the hook on the game's upscaler call (uphook.c): flat code for a fixed address, as a byte array for the injector
 docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$ROOT:$ROOT" -w "$ROOT/tools/fsr" \
-  -e HOOK_DEF="$HOOK_DEF" -e HOOK_LD="$HOOK_LD" "${LPZ_IMAGE:-ps5fg-sdk:latest}" sh -e -c '
+  -e HOOK_DEF="$HOOK_DEF $CUT_DEF" -e HOOK_LD="$HOOK_LD" "${LPZ_IMAGE:-ps5fg-sdk:latest}" sh -e -c '
   clang-18 -target x86_64-unknown-none -ffreestanding -fno-pic -fno-pie -mno-red-zone -fno-stack-protector -fno-builtin \
     -mgeneral-regs-only -fno-jump-tables -Os -Wall -Werror $HOOK_DEF -c uphook.c -o ../../out/fsr/uphook.o
   ld.lld-18 -T uphook.ld $HOOK_LD -o ../../out/fsr/uphook.elf ../../out/fsr/uphook.o
@@ -307,7 +317,7 @@ assert 0 < len(b) <= int(sys.argv[3], 16), 'uphook.bin: %d bytes, more than its 
 open(sys.argv[2], 'w').write('/* written by tools/fsr/build-test.sh from tools/fsr/uphook.c */\nstatic const unsigned char UPHOOK[%d] = {%s};\n' % (len(b), ','.join(map(str, b))))
 print('upscaler hook %d bytes' % len(b))
 " "$ROOT/out/fsr/uphook.bin" "$ROOT/out/fsr/uphook_bin.h" "$HOOK_MAX"
-EXTRA_CFLAGS="-DLPZ_FSR ${HOOK_DEF:+$HOOK_DEF }${HUD_DEF:+$HUD_DEF }${PROF_DEF:+$PROF_DEF }${WAIT_DEF:+$WAIT_DEF }${BAR_DEF:+$BAR_DEF }-I$ROOT/out/fsr -I$ROOT/lpz/source/lsfg -I$ROOT/tools/fsr" "$ROOT/tools/docker-build.sh" > /dev/null
+EXTRA_CFLAGS="-DLPZ_FSR ${HOOK_DEF:+$HOOK_DEF }${CUT_DEF:+$CUT_DEF }${HUD_DEF:+$HUD_DEF }${PROF_DEF:+$PROF_DEF }${WAIT_DEF:+$WAIT_DEF }${BAR_DEF:+$BAR_DEF }-I$ROOT/out/fsr -I$ROOT/lpz/source/lsfg -I$ROOT/tools/fsr" "$ROOT/tools/docker-build.sh" > /dev/null
 mv "$ROOT/out/lpz_framegen.elf" "$ROOT/out/lpz_framegen_fsrtest.elf"
 "$ROOT/tools/docker-build.sh" > /dev/null             # the normal build again, so out/lpz_*.elf are what they always are
 grep -q fsrteste "$ROOT/out/lpz_framegen_fsrtest.elf"

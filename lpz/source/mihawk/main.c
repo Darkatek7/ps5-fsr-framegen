@@ -947,6 +947,9 @@ int main(void) {
 #ifdef FSR_SEQ_GATE                                    /* named only when set, as FSR_DM */
           ", FSR_GATE=1"
 #endif
+#ifdef FSR_SEQ_CUT                                     /* named only when set, as FSR_DM */
+          ", FSR_CUT=1"
+#endif
 #if defined(FSR_PAIR_SLOT) && !defined(FSR_SEQ_PREVZ)  /* named only when set, as FSR_DM */
           ", FSR_CAP=pair"
 #elif defined(FSR_PAIR_SLOT)                           /* FSR_PREVZ=1 runs the list stamp too */

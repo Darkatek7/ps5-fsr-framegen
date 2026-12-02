@@ -19,12 +19,28 @@
 // eight words each. Six push dwords, every one used (hud_window.comp says why): the size (w | h << 16), the dword of
 // slot 0's tag, the dwords from one slot's tag to the next, the dword of FSR_CP_CLEARED, the dword of the two counters,
 // and the tags' high word. Built by tools/fsr/build.py (group "hc") into out/fsr/gate_copy.*.
+// FSR_CUT=1 (GATE_CUT defined: build.py's HC_VARIANTS, out/fsr/gate_copy_cut.*): a list with a fresh copy shows the current
+// frame as well when that copy belongs to a camera cut of the game. The copy routine (uphook.c, FSR_CUT) keeps in each
+// append's record (uphook.h: struct fsr_cp_rec, record n % 32 from FSR_CP_REC, its n written last) the upscaler's input
+// qword +0x38 in pad[0]; its byte +0x3d (byte 5) is the game's reset, set on the call of every camera cut (runs 79 and 80).
+// The record looked at is the newest copy's, the n of the newest tag: it must hold that n, or nothing is cut (a record
+// not yet complete or 32 appends old). Its place is fixed by uphook.h's layout (tools/fsr/sequence.py and check-gate.py
+// assert it): no push dword is left. A third counter, at pc.count + 2, counts the lists cut so.
 #extension GL_EXT_samplerless_texture_functions : require
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(binding = 0) uniform texture2D cur;
 layout(binding = 1, rgba8) uniform writeonly image2D gen;
 layout(std430, binding = 2) coherent buffer Control { uint w[]; } ctl;
 layout(push_constant) uniform Params { uint size, tags, stride, cleared, count, tag; } pc;
+
+#ifdef GATE_CUT
+const uint REC = 0u, REC_DWORDS = 16u, NREC = 32u;   // uphook.h: FSR_CP_REC / 4, sizeof(struct fsr_cp_rec) / 4, FSR_CP_NREC
+const uint REC_RESET = 11u;                          // the dword of pad[0] (record + 40) that holds bytes 4..7 of the qword
+bool at_cut(uint n) {                                // the newest copy's record is complete and has the reset byte set
+	uint r = REC + (n % NREC) * REC_DWORDS;
+	return n != 0u && ctl.w[r] == n && ((ctl.w[r + REC_RESET] >> 8) & 0xffu) != 0u;
+}
+#endif
 
 uint newest(uint at, uint step) {                // the larger n of both slots' tags whose high word is right; 0: none
 	uint n = 0u;
@@ -36,12 +52,24 @@ uint newest(uint at, uint step) {                // the larger n of both slots' 
 }
 
 void main() {
+#ifdef GATE_CUT
+	uint n = newest(pc.tags, pc.stride);
+	bool fresh = n > newest(pc.cleared, 2u), cut = fresh && at_cut(n);
+#else
 	bool fresh = newest(pc.tags, pc.stride) > newest(pc.cleared, 2u);
+#endif
 	if (gl_WorkGroupID.x == 0u && gl_WorkGroupID.y == 0u && gl_LocalInvocationID.x == 0u && gl_LocalInvocationID.y == 0u) {   // no TG_SIZE
 		ctl.w[pc.count] = ctl.w[pc.count] + 1u;
 		if (!fresh) ctl.w[pc.count + 1u] = ctl.w[pc.count + 1u] + 1u;
+#ifdef GATE_CUT
+		if (cut) ctl.w[pc.count + 2u] = ctl.w[pc.count + 2u] + 1u;
+#endif
 	}
+#ifdef GATE_CUT
+	if (fresh && !cut) return;
+#else
 	if (fresh) return;
+#endif
 	uvec2 size = uvec2(pc.size & 0xffffu, pc.size >> 16);
 	uvec2 base = gl_WorkGroupID.xy * 32u + gl_LocalInvocationID.xy;
 	for (uint j = 0u; j < 4u; j++)
