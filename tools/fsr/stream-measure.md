@@ -3435,3 +3435,39 @@ HUD; the edge continuation lengthens the band's vectors where the minimap sits):
 console capture. The console kernel itself (only its PC twin without HUD ran). Any vehicle but the pickup, water, night.
 The chase scene was used as it was (its road leaves through the bottom edge already). beach-1, sky-l1 and water-1 were
 judged by counts only.
+
+## The combined build on the console (runs 77 to 81)
+
+HDR, on foot at the deck house, 2026-12-02. Each build one change against one that ran; the logs are in `out/keep/`.
+
+- **run 77, z2m** (`FSR_EDGEFIELD=1 FSR_LIGHT=1` with `FSR_CAP=pair,disocc,light,interp`, window to the screen bottom):
+  `check-fg.py --hdr` "disocc ok, light ok, interp ok" (the light buffer within the rule in 100% of the 5138
+  comparable texels, interp equal in 99.47% and within one code in 99.94%, the inpainting mask 100%).
+- **run 78, z2p** (z2 with `FSR_PROF=1`): the list 8.09 ms standing, 9.00 turning; `light` 2.09 ms (one thread a
+  16 x 16 block walking its 64 texels), `fi_interpolate` 2.76 turning, the game field with the edge continuation 0.82.
+- **run 79, int1** (g1 + `FSR_EDGEFIELD=1 FSR_LIGHT=1 FSR_WAIT=1 FSR_GATE=1`, with the close safety and the flip-rate
+  hook of LPZ-Framegen; two sessions). The flip-rate hook "112 bytes at 0x9369380 (its usual place; other patches'
+  pieces in use in the stretch: none) ... installed" in both. `fsr: wait: t=0: frame generation held off`, then
+  `t=36: frame generation on: the copy is armed`. In a pause menu the gate ran on every list and showed the current
+  frame on all without a fresh copy (223 of 342 in the line the menu opened in, then 327 of 327), and fresh again by
+  itself afterwards. The close: `game closing (stat=2 flag=0x10006000): its memory is no longer touched`,
+  `injector: session ended (rc=0)`, and the next start's first line "previous session: ended normally". The list
+  7.4 to 7.9 ms standing, 8.1 to 9.1 turning (2551 words); the game 34.5 to 36.3 ms a frame, 43 to 68% late.
+  **The cut probe**: the game's idle camera (it starts after a while without input and cuts between fixed views) gave
+  one call with the reset byte (+0x3d) 0x1 at every cut, the field of view jumping on the same call (0.785 -> 0.663,
+  0.663 -> 0.559, 0.559 -> 0.785, ...): 14 jumps, each with the byte on the same call, and once the byte without a
+  jump (call 2115 of int1's first session, field of view 0.785 both sides: a cut between two views of the same field of
+  view, or another reset). So the byte marks the game's camera cuts, as ps5-mvfg read it; the gate does not use it yet.
+- **run 80, int2** (int1 + `FSR_BARRIER=lean`, 2147 words): the ladder passed, armed at t=36, no failed check, every
+  line in play all fresh. The list 6.95 to 7.11 ms standing (int1 7.4 to 7.9), 7.46 to 7.47 turning (int1 8.1 to 9.1);
+  the game 34.3 to 35.0 ms a frame, 25 to 50% late. The turn was not as fast as in int1's session (the character leans
+  on the railing after loading, and the idle camera took two of the turns); the standing numbers compare like with like.
+  Not yet judged: the picture of a lean build against its capture sibling (`check-fg.py`).
+- **run 81, z3c** (z2p with the cheaper `light.comp` and `ffx-light.patch` of 1cec669, normal barriers): `light`
+  0.167 ms in place of 2.09, the list 6.02 ms standing and 6.21 turning (z2p 8.09 / 9.00), `fi_interpolate` 2.09 / 2.33.
+  So `FSR_LIGHT` with `FSR_EDGEFIELD` now costs about 0.5 ms over g1 (5.3 to 6.4 ms in earlier runs).
+- **The console went down** right after int3m (int2's defines with 1cec669 and `FSR_CAP=pair,disocc,light,interp`) was
+  sent and the game launched: the game had been closed with the launcher killed first, the injector had ended by
+  itself, more than 10 s had passed, only RemoteEye was left. The send's kernel log shows the payload's start and
+  "No heart beat of Shell UI has been observed for 1007 msec" (seen before without harm); `ps5_launch` then timed out
+  and nothing answered (no ping). The third time at a payload's start (runs 59, 63); the cause is not known.

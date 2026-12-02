@@ -237,7 +237,9 @@ checkout `~/ps5-mcp`, which holds the console's address). Use its tools, not ad-
   list the processes again after killing and kill that one too, or it races the new build's boot3 (seen once:
   `main pool ... rc=-1` and "start refused cleanly").
 - **Close safety** (2026-12-02, ported from LPZ-Framegen d79bc97, c65686d, 6ce95b6, 3336d4c and 46b5c67; all
-  builds; not run on the console yet). The launcher sends boot3 again only after the game has been out of the
+  builds; ran in runs 79 and 80: `game closing (stat=2 flag=0x10006000): its memory is no longer touched`, the next
+  start "previous session: ended normally"; the console still went down once after it, at a payload's start, see
+  "The combined build" below). The launcher sends boot3 again only after the game has been out of the
   process list for 10 s in a row (`lpz/source/auto/quiet.h`; also when it was started with the game open):
   upstream blames the old 2-second window for kernel panics on close, and it is where this console went down twice
   (runs 59 and 63, "Still open"). Before every copy into or out of the game the injector, the launcher and boot3 ask
@@ -843,8 +845,8 @@ Still open before anything useful runs:
     44 lines all fresh, the list 6.6 to 8.5 ms (g1 5.1 to 6.9 in run 68, other places), late frames 41 to 74% in dense
     trees at the end; two captures, the HUD not judged (the game showed none). The injector wrote `preset=4` into the
     config again when the menu closed.
-  - **The game's own flip-rate calls held** (LPZ-Framegen fb46a6e; every FSR test build since 2026-12-02; **not run on
-    the console**). Upstream found that the game itself calls `sceVideoOutSetFlipRate(1)` in menus, cutscenes,
+  - **The game's own flip-rate calls held** (LPZ-Framegen fb46a6e; every FSR test build since 2026-12-02; installed at
+    its usual place in runs 79 to 81, no call of the game's seen there). Upstream found that the game itself calls `sceVideoOutSetFlipRate(1)` in menus, cutscenes,
     missions and with subtitles: the suspected cause of run 72's 30 Hz, not shown. The game's import slot for it (GOT
     `0x400000 + 0xa3eaab8`, upstream's) points at `lpz_rate` (`lpz/source/mihawk/ratehook.c`, 112 bytes) while LPZ
     runs: with LPZ's magic, stage 5, `rate_mode` 1 and no stop asked, a request for any rate but 60 Hz is counted and
@@ -920,8 +922,16 @@ Still open before anything useful runs:
     and the painted samples' light differs by a margin (log ratios, no constant). On run 62's six drives and run 76's HDR
     windows the shadow stays in place; the chase scene's shadow error 9.7 -> 3.2. Costs: frond pieces at a very fast turn
     (sky-r2), and the synthetic h61 / sh61 fence (moving nearly one period a frame; equal at other speeds) 3.2 -> 8.4 /
-    7.8. Cost unmeasured (z2p has `FSR_PROF=1`), HUD untested. Builds z2, z2m, z2p
+    7.8. Cost: `light` 2.09 ms in z2p (run 78), 0.17 ms since 1cec669 (z3c, run 81: the list 6.0 / 6.2 ms standing /
+    turning, about g1 + 0.5). HUD untested. Builds z2, z2m, z2p
     (`out/fsrtest_z2_READY.txt`); idea after ps5-mvfg (arctco); stream-measure.md, "The light of the place (FSR_LIGHT=1)".
+  - **The combined build** (runs 77 to 81, HDR, on foot; stream-measure.md, "The combined build on the console (runs 77
+    to 81)"). int1 (g1 + `FSR_EDGEFIELD=1 FSR_LIGHT=1 FSR_WAIT=1 FSR_GATE=1`, with the close safety and the flip-rate
+    hook), int2 (+ `FSR_BARRIER=lean`) and z3c (the cheaper light) each ran without a failed check. The cut probe: the
+    reset byte (+0x3d) set on the call of every camera cut of the game's idle camera (14 field-of-view jumps, each with
+    it; once without a jump), on no other call. int3 (int2 + 1cec669) is built, not run: **the console went down right
+    after its capture sibling was sent and the game launched** (the third time at a payload's start; game closed with
+    the launcher killed first, more than 10 s before).
   - **The capture of `previous` in HDR is fixed** (run 66): a capture without a frame item no longer makes the
     previous display frame capture image 0, which the injector keeps RGBA8. With it `interp` was judged strictly in
     HDR for the first time: equal in 99.40 to 99.65% of the window's pixels, within one code in 99.95 to 100%
@@ -985,7 +995,8 @@ Still open before anything useful runs:
   upscaler hook per frame; the sequence uses fixed values (on foot). The render size was 2304x1296 in every
   capture; LPZ's Guard treats it as changing per frame (`vg_ext` measures the drawn area).
 - **Never a frame interpolated without the game's vectors** (`FSR_WAIT=1 FSR_GATE=1` on g1's defines, "gate",
-  2026-12-02; built and tested on the PC, not run on the console). Until the copy is armed (about 40 s from every
+  2026-12-02; ran in runs 79 and 80: frame generation on at t=36, the gate showing the current frame on every list
+  of a pause menu without a fresh copy). Until the copy is armed (about 40 s from every
   start: run 72's `c1`, `c2`) and in every list without a fresh copy (menus, loading, any frame without an upscaler
   call) FSR's passes read the cleared copy image, zero vectors, and the generated frame is nearly the mean of its
   neighbours. `FSR_WAIT=1` (`tools/fsr/gateinject.h`, the injector only): `apply_live` keeps `fg_on` at 0 while the
@@ -1033,7 +1044,9 @@ Still open before anything useful runs:
   takes 7 to 8 ms with the full flow, 5.4 to 6.0 with `FSR_OF=lite` (the release build), 4.3 to 4.7 without a flow.
   Where it goes is measured pass by pass (above, "GPU time in heavier scenes"); what is left is the interpolation
   (3.8 to 4.4 ms, `fi_interpolate` alone 1.8 to 2.0).
-  - **Fewer barriers** (`FSR_BARRIER=lean`, l1, 2026-12-02; built and linted, not run on the console). Every pass of
+  - **Fewer barriers** (`FSR_BARRIER=lean`, l1, 2026-12-02; on the console in int2, run 80: the list 7.0 ms standing
+    against int1's 7.4 to 7.9, 7.5 turning against 8.1 to 9.1, no failed check; the picture against a capture sibling
+    not judged yet). Every pass of
     an LPZ list ended with a CS partial flush and `barrier()` of `main.c` (RELEASE_MEM: GL0 and GL1 invalidated, GL2
     written back and invalidated; WAIT_REG_MEM on its value): in each of g1's lists 48 drains and 48 GL2 flushes (55
     with the capture section), one more at the list's start. `tools/fsr/barrier.py` plans on the PC which pass needs
