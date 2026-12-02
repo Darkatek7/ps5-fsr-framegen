@@ -14,13 +14,17 @@
 //   D  = max |Lp(q + h) - z|, |Lc(q - h) - z|   z = (Lp(q) + Lc(q)) / 2: a game-path sample lands on other content
 //   rg = mean |Lc(q) - Lp(q + v)|, |Lp(q) - Lc(q - v)|   the game's vector does not explain the frames at q
 // (samples off the picture left out). Score = (D above max(4, 2 e0)) * (rg above max(4, 2 e0)) * (|v| above 16), each a
-// ramp of 4 (8 for |v|) units, and 0 where e0 > 6, where a level-3 texel of the block differs by more than 8, or where a
+// ramp of 4 (8 for |v|) units, times (eh below D / 2), a ramp of 8 units down from there, eh = max |Lp(q + h) - Lc(q + h)|,
+// |Lc(q - h) - Lp(q - h)|: what the game samples land on stands still too (a shadow's surroundings), not a railing whose
+// posts move by v and leave a flat gap equal in both frames by chance. 0 where e0 > 6, where a level-3 texel of the block differs by more than 8, or where a
 // dilated vector inside the block is shorter than half of v (a thing standing still on screen in the block itself: a
 // character's edge, the car; FSR's own path handles those). The 3 x 3 mean of the score m gives w = sat(2.5 m - 0.75).
 // Output, one 32-bit word a block in a buffer (row pitch: the grid's width rounded up to 64 words), bytes R = 255 w, G and
 // B = the previous and the current frame's level-4 luma, which fi_interpolate filters bilinearly itself (one more texture
-// would not fit its descriptor table; a buffer does). The pyramids: the history variant's own and the one before it
-// (sequence.py's PYR[h], PYR[(h + 2) % 3]). Thresholds set on the PC (tools/fsr/stream-measure.md, "The car's shadow").
+// would not fit its descriptor table; a buffer does). The current frame's levels are the history variant's own pyramid
+// (sequence.py's PYR[h]); the previous frame's come from tools/fsr/shadow_luma.comp, made from the previous display
+// buffer in the same list: the pyramid of the variant before was a frame or more older on the console (run 65).
+// Thresholds set on the PC (tools/fsr/stream-measure.md, "The car's shadow" and "Fewer false fires (g3)").
 // Built by tools/fsr/build.py (group "hc") into out/fsr/shadow_decide.*.
 #extension GL_EXT_samplerless_texture_functions : require
 layout(local_size_x = 8, local_size_y = 4) in;     // one wave of 32: a group of more needs TG_SIZE for its barrier
@@ -79,7 +83,14 @@ float score(ivec2 b) {
 	float n = float(owp) + float(owc);
 	float rg = ((owp ? abs(lc - wp) : 0.0) + (owc ? abs(lp - wc) : 0.0)) / max(n, 1.0);
 	float lim = max(4.0, 2.0 * e0);
-	float s = clamp((rg - lim) / 4.0, 0.0, 1.0) * clamp((D - lim) / 4.0, 0.0, 1.0) * clamp((vm - 16.0) / 8.0, 0.0, 1.0);
+	// the still hypothesis must hold where the game samples land too: what stands at q + h and q - h is the same in both
+	// frames (eh small against the jump D; a shadow's surroundings, lit road, low-passed: eh / D 0.03 to 0.15 in the drives'
+	// shadow zones, medians). Beside a railing whose posts move by v, a flat gap between them is equal in both frames by
+	// chance while the posts at q +- h are not (run 65, capture 2: eh / D 0.98). Full above eh = D / 2, none at D / 2 + 8.
+	bool unused;
+	float eh = max(op ? abs(gp - bil4(false, q + h, unused)) : 0.0, oc ? abs(bil4(true, q - h, unused) - gc) : 0.0);
+	float s = clamp((rg - lim) / 4.0, 0.0, 1.0) * clamp((D - lim) / 4.0, 0.0, 1.0) * clamp((vm - 16.0) / 8.0, 0.0, 1.0)
+	        * clamp(1.0 - (eh - 0.5 * D) / 8.0, 0.0, 1.0);
 	return (still_in || e0 > 6.0 || e1 > 8.0) ? 0.0 : s;
 }
 

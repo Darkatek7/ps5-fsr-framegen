@@ -44,9 +44,12 @@
 #   FSR_SEQ=fg ... FSR_HUDFALL=1 FSR_SHADOW=1 ...
 #                                           and where the picture stands still on screen while the game's vectors move
 #                                           (a car's shadow in a chase camera), decided per 16 x 16 block on the optical
-#                                           flow's luma pyramids (shadow_decide.comp), fi_interpolate takes the matching
+#                                           flow's luma levels 3 and 4 (shadow_decide.comp; the previous frame's levels
+#                                           made from its display buffer by shadow_luma.comp), and not where what the
+#                                           game samples land on moves (a railing), fi_interpolate takes the matching
 #                                           game sample or the blend of the frames at the pixel (ffx-shadow.patch;
-#                                           stream-measure.md, "The car's shadow"); needs the optical flow (not FSR_OF=off)
+#                                           stream-measure.md, "The car's shadow" and "Fewer false fires (g3)"); needs
+#                                           the optical flow (not FSR_OF=off)
 #   FSR_SEQ=fg ... FSR_BORDER=repair ...    and the game frames' darker outermost two rows and columns are replaced by the
 #                                           third at the start of every list (border_repair.comp; stream-measure.md, "The
 #                                           frame's border repaired"): FSR's passes as they are see frames without the border
@@ -160,7 +163,7 @@ case "${FSR_PROF:-}" in
   ''|0) ;;
   *) echo "FSR_PROF: 1 or nothing" >&2; exit 1 ;;
 esac
-HUD_BINS="fi_interpolate_atlas_hud fi_compute_inpainting_pyramid_atlas_hud fi_interpolate_hud fi_compute_inpainting_pyramid_hud hud_window fi_interpolate_edge fi_interpolate_atlas_edge fi_interpolate_hud_edge fi_interpolate_atlas_hud_edge fi_disocclusion_mask_dm fi_disocclusion_mask_atlas_dm fi_disocclusion_mask_dm_sil fi_disocclusion_mask_atlas_dm_sil fi_disocclusion_mask_dm_still fi_disocclusion_mask_atlas_dm_still fi_disocclusion_mask_dm_sil_still fi_disocclusion_mask_atlas_dm_sil_still border_repair screen_step fi_interpolate_atlas_hudprev fi_interpolate_hudprev fi_interpolate_atlas_hudfall fi_interpolate_hudfall hud_keep hud_pair shadow_decide fi_interpolate_atlas_hudfall_shadow fi_interpolate_hudfall_shadow fi_interpolate_shadow"
+HUD_BINS="fi_interpolate_atlas_hud fi_compute_inpainting_pyramid_atlas_hud fi_interpolate_hud fi_compute_inpainting_pyramid_hud hud_window fi_interpolate_edge fi_interpolate_atlas_edge fi_interpolate_hud_edge fi_interpolate_atlas_hud_edge fi_disocclusion_mask_dm fi_disocclusion_mask_atlas_dm fi_disocclusion_mask_dm_sil fi_disocclusion_mask_atlas_dm_sil fi_disocclusion_mask_dm_still fi_disocclusion_mask_atlas_dm_still fi_disocclusion_mask_dm_sil_still fi_disocclusion_mask_atlas_dm_sil_still border_repair screen_step fi_interpolate_atlas_hudprev fi_interpolate_hudprev fi_interpolate_atlas_hudfall fi_interpolate_hudfall hud_keep hud_pair shadow_decide shadow_luma fi_interpolate_atlas_hudfall_shadow fi_interpolate_hudfall_shadow fi_interpolate_shadow"
 rm -f "$ROOT/out/fsr/of_prepare_luma.bin" "$ROOT/out/fsr/fi_interpolate.bin" "$ROOT/out/fsr/fi_interpolate_atlas.bin" "$ROOT/out/fsr/lsfg_pipe_ft.h" "$ROOT/out/lpz_framegen_fsrtest.elf"
 for k in $HUD_BINS; do rm -f "$ROOT/out/fsr/$k.bin" "$ROOT/out/fsr/$k.json"; done
 # exits 1: four passes are known not to be accepted (scene change histogram, the mip-chain pyramids: fihm's is for the PC)

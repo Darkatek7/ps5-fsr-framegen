@@ -33,7 +33,9 @@ lands on something that stands still on screen while the texel's surface moves (
 variant also binds the dilated motion vectors.
 shadow=True (of not 'off'): tools/fsr/shadow_decide.comp (build.py's group hc, label 'shadow_decide') decides per block of
 16 x 16 display pixels where the picture stands still on screen although the game's vectors move (a car's shadow), from
-the luma pyramids' levels 4 and 3 and the dilated vectors, into the buffer 'still_shadow'; fi_interpolate then runs as its
+levels 4 and 3 of the current frame's luma pyramid and of the previous frame's luma (made from the previous frame itself by
+tools/fsr/shadow_luma.comp, label 'shadow_luma', into 'shadow_prev_4' and 'shadow_prev_3') and the dilated vectors, into
+the buffer 'still_shadow'; fi_interpolate then runs as its
 *_shadow variant (tools/fsr/ffx-shadow.patch, build.py's groups fis and fihmfs), which takes the game-path sample that
 matches the still content there, or the blend of the two frames at the pixel.
 border=True: before everything, tools/fsr/border_repair.comp (build.py's group hc) replaces the two frames' outermost two
@@ -503,8 +505,14 @@ class Chain:
             # the grid's width rounded up to 64 words (tools/fsr/shadow_decide.comp); fi_interpolate_*shadow reads it
             sgw, sgh = cd(dw, 16), cd(dh, 16)
             self.res['still_shadow'] = ref.Buf(bytes(4 * ((sgw + 63) & ~63) * sgh))
+            # the previous frame's levels 3 and 4 from the previous frame itself (tools/fsr/shadow_luma.comp), not from the
+            # optical flow's pyramid of the frame before: on the console that one was older in 8 of 11 captures of run 65
+            self.img('shadow_prev_4', 'r8ui', size=(dw >> 4, dh >> 4)); self.img('shadow_prev_3', 'r8ui', size=(dw >> 3, dh >> 3))
+            self.dispatch('shadow_luma', (cd(dw >> 3, 8), cd(dh >> 3, 4)),
+                          {'prev_color': 'prev_color', 'rw_prev4': 'shadow_prev_4', 'rw_prev3': 'shadow_prev_3'},
+                          'shadow_luma', 'tools/fsr/shadow_luma.comp (FSR_SHADOW=1)', push=[dw, dh, dw >> 3, dh >> 3, dw >> 4, dh >> 4])
             self.dispatch('shadow_decide', (cd(sgw, 8), cd(sgh, 4)),
-                          {'prev4': 'luma_prev_4', 'cur4': 'luma_cur_4', 'prev3': 'luma_prev_3', 'cur3': 'luma_cur_3',
+                          {'prev4': 'shadow_prev_4', 'cur4': 'luma_cur_4', 'prev3': 'shadow_prev_3', 'cur3': 'luma_cur_3',
                            'dilated_mv': 'dilated_motion_vectors', 'rw_decision': 'still_shadow'},
                           'shadow_decide', 'tools/fsr/shadow_decide.comp (FSR_SHADOW=1)', push=[rw, rh, dw, dh, sgw, sgh])
             sb = {'r_still_shadow': 'still_shadow'}

@@ -1,0 +1,39 @@
+#version 450
+// SPDX-License-Identifier: GPL-3.0-or-later
+// FSR_SHADOW=1 of tools/fsr/sequence.py: levels 3 and 4 of the previous game frame's luma, as FSR's optical flow makes
+// them (of_prepare_luma with transfer function 0, floor(255 (0.2126 r + 0.7152 g + 0.0722 b)) a pixel, then the luminance
+// pyramid: level l the floor of the mean over 2^l x 2^l pixels), for tools/fsr/shadow_decide.comp, every list from the
+// previous display buffer itself. shadow_decide took them from the optical flow's pyramid of the history variant before,
+// and on the console (run 65) that pyramid was a frame or more older than the previous display frame in 8 of 11
+// captures (stream-measure.md, "Fewer false fires"); the decision then compared two frames the game's vectors do not
+// connect. One thread a level-3 texel (the sum of its 8 x 8 pixels), a group of 8 x 4 of them one wave, whose even
+// threads add four sums into a level-4 texel. Built by tools/fsr/build.py (group "hc") into out/fsr/shadow_luma.*.
+#extension GL_EXT_samplerless_texture_functions : require
+layout(local_size_x = 8, local_size_y = 4) in;     // one wave of 32: a group of more needs TG_SIZE for its barrier
+layout(binding = 0) uniform texture2D prev_color;
+layout(binding = 1, r8ui) uniform writeonly uimage2D rw_prev4;
+layout(binding = 2, r8ui) uniform writeonly uimage2D rw_prev3;
+// six push dwords, every one used (hud_window.comp says why): display size, level 3's and level 4's sizes
+layout(push_constant) uniform Params { int dw, dh, w3, h3, w4, h4; } pc;
+
+shared uint s_sum[32];
+
+void main() {
+	ivec2 t = ivec2(gl_GlobalInvocationID.xy);
+	uint i = gl_LocalInvocationID.y * 8u + gl_LocalInvocationID.x;   // not gl_LocalInvocationIndex: RADV reads TG_SIZE for it
+	uint sum = 0u;
+	if (t.x < pc.w3 && t.y < pc.h3 && t.x * 8 + 7 < pc.dw && t.y * 8 + 7 < pc.dh) {
+		for (int y = 0; y < 8; y++)
+			for (int x = 0; x < 8; x++) {
+				vec3 c = texelFetch(prev_color, t * 8 + ivec2(x, y), 0).rgb;
+				float l = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;      // FSR's LinearLdrToLuminance, its order
+				sum += uint(l * 255.0);
+			}
+		imageStore(rw_prev3, t, uvec4(sum >> 6));
+	}
+	s_sum[i] = sum;
+	barrier();
+	ivec2 l = ivec2(gl_LocalInvocationID.xy), t4 = t >> 1;
+	if ((l.x & 1) == 0 && (l.y & 1) == 0 && t4.x < pc.w4 && t4.y < pc.h4)
+		imageStore(rw_prev4, t4, uvec4((s_sum[i] + s_sum[i + 1u] + s_sum[i + 8u] + s_sum[i + 9u]) >> 8));
+}

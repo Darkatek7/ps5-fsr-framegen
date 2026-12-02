@@ -49,13 +49,15 @@
 #                 stands still on screen while the texel's surface moves (the car a chase camera follows), told by the
 #                 current frame's dilated vector at the sample, which the kernel binds as well (stream-measure.md, "The
 #                 car's rear on the road"). One kernel and one more binding of an existing image.
-#                 FSR_SHADOW=1 (with FSR_HUDFALL=1 and the optical flow) runs tools/fsr/shadow_decide.comp before the
-#                 interpolation, once per history variant (its luma pyramids are the variant's own and the one before):
+#                 FSR_SHADOW=1 (with FSR_HUDFALL=1 and the optical flow) runs tools/fsr/shadow_luma.comp (the previous
+#                 frame's luma levels 3 and 4, from the previous display buffer, every list) and tools/fsr/shadow_decide.comp
+#                 before the interpolation, once per history variant (the current luma is the variant's own pyramid):
 #                 per 16 x 16 display block, does the picture stand still on screen where the game's vectors move (a car's
 #                 shadow in a chase camera), one word a block into a linear R32UI image that fi_interpolate reads raw as a
 #                 storage buffer; fi_interpolate runs as fi_interpolate_atlas_hudfall_shadow (tools/fsr/ffx-shadow.patch),
 #                 which there takes the game-path sample that matches the still content, or the blend of the two frames at
-#                 the pixel (stream-measure.md, "The car's shadow"). Three passes (one per variant), one kernel, 0.5 MiB.
+#                 the pixel (stream-measure.md, "The car's shadow", "Fewer false fires"). Four passes (shadow_luma and one
+#                 shadow_decide per variant), two kernels, 0.7 MiB.
 #                 FSR_BORDER=repair runs tools/fsr/border_repair.comp on the current and the previous game frame at the
 #                 start of every list: their darker outermost two rows and columns are overwritten with the third, in the
 #                 display buffers themselves, so every FSR pass (stock, unpatched) sees frames without the border and the
@@ -464,7 +466,7 @@ else:
             (SPW, SPH), SGW = fgcap.shadow_grid(W, H)
             assert len(rec.res['still_shadow'].data) == 4 * SPW * SPH
             RES['still_shadow'] = IMG(SPW, SPH, FMT_R32UI, lin=True)
-        RFMT = dict(r32f=FMT_R32F, rg16f=FMT_RG16F, r32ui=FMT_R32UI, rg8=FMT_RG8, r8=FMT_R8)
+        RFMT = dict(r32f=FMT_R32F, rg16f=FMT_RG16F, r32ui=FMT_R32UI, rg8=FMT_RG8, r8=FMT_R8, r8ui=FMT_R8UI)
         for n, r in rec.res.items():
             if n in RES or n in ('dummy', 'counters', 'inpainting_pyramid') or n.startswith(('luma_', 'flow_')): continue
             assert r.fmt in RFMT and r.mips == 1, (n, r.fmt, r.mips)
@@ -508,13 +510,14 @@ else:
         NEED_EXT = 1
         def shadow_passes(e):
             """FSR_SHADOW=1: fichain's shadow_decide as three passes of the console, one per history variant (mode 5 + h),
-            each on that variant's luma pyramid (current) and the one before (previous), as the optical flow above."""
+            each on that variant's luma pyramid (current) and on the previous frame's levels that shadow_luma made in this
+            list (not on the pyramid of the variant before: on the console that was older in 8 of 11 captures of run 65)."""
             j = json.load(open(os.path.join(FSR_DIR, 'shadow_decide.json')))
             assert not j['rejected'] and j['push_bytes'] == 24, (j['rejected'], j['push_bytes'])   # six push dwords, as hud_window
             EXTRA['fsr_shadow_decide'] = (6, [b['vk'] for b in j['bindings']])
             assert e['push'] == [RW, RH, W, H, SGW, SPH], e['push']
             for h in range(3):
-                src = dict(luma_prev_4=PYR[(h + 2) % 3][4], luma_cur_4=PYR[h][4], luma_prev_3=PYR[(h + 2) % 3][3], luma_cur_3=PYR[h][3])
+                src = dict(luma_cur_4=PYR[h][4], luma_cur_3=PYR[h][3])   # the previous frame's: shadow_luma's, every list
                 b_ = []
                 for b in j['bindings']:
                     r = e['binds'][b['name']]
@@ -523,13 +526,27 @@ else:
                 assert len(b_) == len(e['binds'])
                 passes.append(dict(k=K('fsr_shadow_decide'), gx=e['groups'][0], gy=e['groups'][1], binds=b_, mode=5 + h, push=list(e['push'])))
             return passes[-1]
+        def shadow_luma(e):
+            """FSR_SHADOW=1: the previous frame's luma levels 3 and 4 from the previous display buffer (shadow_luma.comp),
+            in every list (mode 2), after the border repair, as of_prepare_luma and the pyramid made the current ones."""
+            j = json.load(open(os.path.join(FSR_DIR, 'shadow_luma.json')))
+            assert not j['rejected'] and j['push_bytes'] == 24, (j['rejected'], j['push_bytes'])
+            EXTRA['fsr_shadow_luma'] = (6, [b['vk'] for b in j['bindings']])
+            assert e['push'] == [W, H, W >> 3, H >> 3, W >> 4, H >> 4], e['push']
+            b_ = []
+            for b in j['bindings']:
+                r = e['binds'][b['name']]
+                if b['kind'] == 'texture': assert r == 'prev_color'; b_.append(T(GAME_PREV))
+                else: assert b['kind'] == 'image'; b_.append(S(RES[r]))
+            passes.append(dict(k=K('fsr_shadow_luma'), gx=e['groups'][0], gy=e['groups'][1], binds=b_, mode=2, push=list(e['push'])))
+            return passes[-1]
         pending, BY_LABEL = [], {}
         for e in rec.passes:
             if e['name'] == 'clear':
                 assert e['value'] == 0, 'vg_clear clears to 0; %s is cleared to %#x' % (e['resource'], e['value'])
                 pending.append(e['resource']); continue
             clears(pending)
-            BY_LABEL[e['label']] = (e, shadow_passes(e) if e['name'] == 'shadow_decide' else console(e))
+            BY_LABEL[e['label']] = (e, shadow_passes(e) if e['name'] == 'shadow_decide' else shadow_luma(e) if e['name'] == 'shadow_luma' else console(e))
         assert not pending
         CHAIN = [dict(kernel=kernels[q['k']]['sid'], groups=[q['gx'], q['gy']]) for q in passes if q['mode'] == 2]
         COPYINFO = None
@@ -669,10 +686,10 @@ else:
         for nm in have:                                    # what the frame's passes left
             if nm in ('game_vectors', 'game_depth', 'pyramid_game', 'interpolated'): continue
             if nm == 'inpainting_mask' and 'interpolated' in have: continue    # after the second run (below)
-            if nm.startswith('luma_'):                     # FSR_SHADOW=1: the variant's luma pyramids, as shadow_decide read them
+            if nm.startswith('luma_cur'):                  # FSR_SHADOW=1: the variant's luma pyramid, as shadow_decide read it
                 l = int(nm[-1])
                 for h in range(3):
-                    PB(0, 0, 0, 0, W >> l, H >> l, PYR[(h + 2) % 3 if nm.startswith('luma_prev') else h][l], CAPS[(nm, 'all')], 5 + h)
+                    PB(0, 0, 0, 0, W >> l, H >> l, PYR[h][l], CAPS[(nm, 'all')], 5 + h)
                     passes[-1]['cap'] = 1
                 continue
             copy(nm, RES[fgcap.ITEMS[nm][0]])                # the colour pyramid: the atlas

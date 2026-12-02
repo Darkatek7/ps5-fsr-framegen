@@ -95,18 +95,18 @@ ITEMS = {
     'inpainting_mask': ('inpainting_mask', 'display', 'r8', 'win'),
     'pyramid_color': ('inpainting_pyramid', 'atlas', 'rgba16f', 'color'),
     'output': ('output', 'display', 'rgba8', 'win'),
-    # FSR_SHADOW=1: what shadow_decide reads of the optical flow (levels 3 and 4 of the frame's own luma pyramid and of the
-    # one before; the console's are per history variant) and the decision it writes, one word a 16 x 16 block, rows of the
-    # grid's width rounded up to 64 words (space 'shadow'), all small and whole
-    'luma_prev_4': ('luma_prev_4', 'luma4', 'r8ui', 'full'),
+    # FSR_SHADOW=1: what shadow_decide reads (levels 3 and 4 of the frame's own luma pyramid, the optical flow's, per history
+    # variant on the console, and of the previous frame, made from it by shadow_luma.comp) and the decision it writes, one
+    # word a 16 x 16 block, rows of the grid's width rounded up to 64 words (space 'shadow'), all small and whole
+    'luma_prev_4': ('shadow_prev_4', 'luma4', 'r8ui', 'full'),
     'luma_cur_4': ('luma_cur_4', 'luma4', 'r8ui', 'full'),
-    'luma_prev_3': ('luma_prev_3', 'luma3', 'r8ui', 'full'),
+    'luma_prev_3': ('shadow_prev_3', 'luma3', 'r8ui', 'full'),
     'luma_cur_3': ('luma_cur_3', 'luma3', 'r8ui', 'full'),
     'still_shadow': ('still_shadow', 'shadow', 'r32ui', 'full'),
 }
 # what wrote an item that no stage writes
 SOURCE = dict(previous='game', current='game', game_vectors='game', game_depth='game', optical_flow='optical flow',
-              luma_prev_4='optical flow', luma_cur_4='optical flow', luma_prev_3='optical flow', luma_cur_3='optical flow')
+              luma_prev_4='shadow luma', luma_cur_4='optical flow', luma_prev_3='shadow luma', luma_cur_3='optical flow')
 ATLAS_KERNELS = ('fi_compute_game_vector_field_inpainting_pyramid', 'fi_compute_inpainting_pyramid', 'fi_disocclusion_mask',
                  'fi_interpolate', 'fi_inpainting')       # the console runs <name>_atlas (tools/fsr/ffx-atlas.patch)
 HUD_KERNELS = ('fi_interpolate', 'fi_compute_inpainting_pyramid')   # <name>_hud on the PC, <name>_atlas_hud on the console (ffx-hud.patch)
@@ -242,6 +242,6 @@ def record(game, log=None, hdr=False, hud=False, edge=False, dm=False, of='full'
                  **({'still': True} if still else {}), **({'shadow': True} if shadow else {}), **({'hud_prev': np.zeros((dh // 2, dw // 2), np.uint8)} if hudprev else {}), **({'hud_fall': True} if hudfall else {}))
     c.run()                                               # the optical flow is given: only its image is made
     if shadow:                                            # what shadow_decide reads of it (fichain makes them only for a flow it runs)
-        for l in (3, 4): c.img('luma_prev_%d' % l, 'r8ui', size=(dw >> l, dh >> l)); c.img('luma_cur_%d' % l, 'r8ui', size=(dw >> l, dh >> l))
+        for l in (3, 4): c.img('luma_cur_%d' % l, 'r8ui', size=(dw >> l, dh >> l))
     c.recorded = list(c.passes)                           # .passes grows when a pass is run afterwards
     return c
