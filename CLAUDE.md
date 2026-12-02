@@ -751,6 +751,11 @@ Still open before anything useful runs:
     long vehicle, and texels whose field entry is inpainted. Two more recordings on water (`b4` a kayak, `b5` a motor
     boat at speed): the same there, pale shards in the swim platform's colour in the water below the stern and the
     dark area under the hull changing shape, in every generated frame. No capture of a water scene exists.
+  - **Negatives on foot** (run 69, the `in3` build, SDR, a sunny beach, 651 s, the game unharmed): eight whole-input
+    captures, each a vector field by `check-mv.py`, `out/keep/cap/run69-*`: the character standing or sitting still
+    against plain sky at a fast turn (`sky-r2`, `sky-r1`, `sky-l1`: 133 to 142 texture pixels a frame, the case of
+    g3's patches), a pier's railing with sky and water through the bars (`railing-1`, `-2`), a beach (`beach-1`),
+    running (`run-1`), still water with a moored boat (`water-1`). No capture of a moving vessel: agents steer nothing.
   - **ps5-mvfg v0.7 has an "FSR3" generator** (arctco's PR #128, opened 2026-12-01 04:45 UTC, 72 minutes after this
     repository was created; merged the same day). Nothing points to it being taken from here and the method differs:
     seventeen hand-written GLSL passes on ps5vk (a three-level flow at 480x270, a 1280x720 vector and dual-depth
