@@ -3036,3 +3036,80 @@ undecided capture (3, 4) reads FAIL there; that file is not changed here.
 Not shown: the camera translating (walking forward, driving): the model has rotation only, and a translation of more
 than a few percent of a point's distance shows as misses; the car's chase camera, where a kept image would be used, has
 not been captured with p1. The kept image's use by any pass is still to come.
+## A per-pixel hold (`FSR_HOLD=1`, g4 and g4b; `FSR_STILL=2`)
+
+### The idea and its source
+
+The screen-stationary shadow hold of Swordpdf/ps5-mvfg's `fi_resolve.comp` (arctco, PR #128): where the picture stands
+still on screen while the game's vectors move (the car's shadow on the road in a chase camera), keep what stands still
+instead of the samples the vectors pick. Reimplemented here inside FSR's `fi_interpolate` (`tools/fsr/ffx-hold.patch`),
+no line copied. Different from ps5-mvfg: the decision uses FSR's own visibility (the disocclusion mask after
+`FSR_STILL`), covers its four cases (both samples accepted, one, the other, neither), and runs per display pixel, not
+per block as `FSR_SHADOW` does; it reads no pyramid. Needs `FSR_DM=1 FSR_SIL=1 FSR_STILL=1` (or 2) and `FSR_HUDFALL=1`;
+not with `FSR_SHADOW`; works with `FSR_OF=off`.
+
+### The gate
+
+- In `fi_disocclusion_mask` (`*_hold`): the field entry is a primary one, its view depth (decoded from the high
+  priority) nearer than 24 m, and the current dilated depth at the texel within 0.82 to 1.22 of it (- 0.1 m, + 0.25 m).
+  One bit per render texel into a buffer (words of 8 x 4 texels, gathered in LDS per group). The mask itself is
+  unchanged (bit for bit on the drives). On the console the buffer lies in `F2[0]`, the flow image no list uses (an
+  image of its own with `FSR_OF=off`), so g1's options with the hold keep 219.7 MiB of images and 2459 list words.
+- In `fi_interpolate` (`*_hold`, binding 11 as a structured buffer): the bit, motion over 16 display px, not on the
+  previous frame's HUD (the HUD rules come first; with a synthetic layer over the minimap on drive-2, 0 pixels inside
+  the layer change). Then, in codes of 255 of the stored signal, the same numbers in SDR and HDR (HDR is untested on a
+  shadow): the frames at the pixel differ by under 32 on 3 x 3 means (2 px apart) and under 12 pixel by pixel (mean of
+  the same 9); the frames compared along the whole vector (previous at p + v, current at p - v, against the other frame
+  at p) differ by over 32 (g4b only); the used sample's own 3 x 3 mean differs from that still content by over 12 (one
+  sample accepted, or none) or the two samples by over 16 (both), with the frames at p under 0.4 of that. Held: the
+  sample nearer the still content (both accepted), else the frames' own pixel (their blend under 10, the current one
+  above). Not inpainted.
+
+### Numbers (PC, lavapipe; g1 = `FSR_STILL=1`, g3 = g1 + `FSR_SHADOW=1`)
+
+| | drive-1 | drive-2 | drive-3 | drive-4 | drive-5 | drive-6 |
+|---|---|---|---|---|---|---|
+| shadow zone mean, g1 | 16.17 | 59.97 | 97.44 | 90.01 | 78.76 | 110.03 |
+| g3 | 1.90 | 9.18 | 6.38 | 4.93 | 2.28 | 5.89 |
+| g4 | 2.25 | 4.60 | 2.45 | 2.90 | 2.21 | 1.59 |
+| g4b | 2.61 | 7.55 | 2.82 | 2.95 | 2.22 | 1.99 |
+| changed > 24 codes, > 64 px from the shadow, g3 | 1987 | 19427 | 283 | 1365 | 706 | 363 |
+| g4 | 31742 | 18244 | 15366 | 13741 | 15700 | 10255 |
+| g4b | 11712 | 8460 | 2943 | 5865 | 8633 | 5537 |
+
+The oracle floor of the zone measure is 0.25. g4b misses "within 25% of g3" on drive-1 (+37%).
+
+Synthetic scenes (`tp.py`, true mid frame), whole-frame mean error g1 / g4 / g4b: h61 3.18 / 11.44 / 3.80, d43
+2.21 / 7.01 / 2.53, walk 1.60 / 4.20 / 1.73, nf36 2.85 / 6.06 / 3.24, sh61 3.29 / 10.39 / 3.97, sh20 1.21 / 1.12 / 1.12,
+sh120 4.33 / 3.97 / 3.97; with g4 also near61 3.17 / 11.43, shv60 3.15 / 7.60, nfn40 4.53 / 5.03, h120 4.19 / 4.13, the
+rest unchanged. g4 held the moving fence whose slats agree at the pixel by their regularity ("fenceedge" 19.13 -> 78.88
+on h61); the motion-compensated test of g4b removes most of that. What g4b still loses lies in the band beside the still
+character ("near" on h61 5.65 -> 16.83). **"No worse than g1" is not met.**
+
+On foot (no truth), pixels changed by more than 24 codes against g1, g4 / g4b: railing-2 28353 / 9351, run38-in6 30248 /
+9274, sky-r2 7947 / 3107. The negative (g3 in plain sky beside a standing character, run 66): on the PC g3's rule fires at
+sky depth in run 69's sky-r1 (372 of 624 fired blocks), sky-l1 (69 of 224), sky-r2 (26 of 218) and in run38-in1..3; the
+hold changes 308, 529 and 808 pixels by more than 24 codes inside g3's fired blocks of sky-r1, sky-l1, sky-r2 (g3 7323, 3186,
+659), and its fire maps show nothing in the sky.
+
+What did not work, on the way: requiring the rejected sample to stand still (both frames agree there) removed the cure
+(drive-1 2.11 -> 8.29: under the bumper the rejected previous sample does not stand still); deviations on 3 x 3 means
+alone hardly reduced the fires in moving foliage; the pixel-by-pixel test (12) did (drive-1 far changes 134402 ->
+31742) and the motion-compensated one (32) did for the fence.
+
+`FSR_STILL=2` (`ffx-still2.patch`): the still occluder told by the projection of the sample's vector on the texel's motion
+(after ps5-mvfg's velocity check, arctco) instead of `|s| < 0.15 |h|`. On the six drive captures it changes 0 to 30 pixels
+against `FSR_STILL=1`; on a reconstructed sideways slide of drive-1 (the car 20 render px sideways) `FSR_STILL=1` keeps the
+previous frame in 77% of the ghost zone, `FSR_STILL=2` in 1.9%. Whether that is run 68's plate copy is not shown (no
+capture of it); on foot it changes 58 to 4367 pixels by more than 4 codes, unjudged.
+
+### Builds (2026-12-02, not run on the console)
+
+g4 (`1308d019...`, g1 + `FSR_HOLD=1`, the first rule) and g4b (`4eead5f9...`, the rule above), both 219.7 MiB of images,
+2459 list words, listlint ok; g5 (g4's rule with `FSR_STILL=2`) built, not delivered. Capture stage `FSR_CAP=hold`
+(the gate words, rule "gate": equal in 99.5%); the self-test fault `hold` fails it, alone.
+
+### Not shown
+
+The 17 synthetic scenes for g4b in full; any capture of water; HDR on a shadow; the plate copy at low speed; cost on the
+console (estimate: `fi_interpolate` 45 more texel loads on gated moving pixels, 0.1 to 0.4 ms at a fast turn).

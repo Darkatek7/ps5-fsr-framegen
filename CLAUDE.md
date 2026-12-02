@@ -132,6 +132,10 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   `ffx-shadow.patch` makes `fi_interpolate` take the matching game sample or the blend there; capture stage `shadow`;
   with `shadow_luma.comp` for the previous frame's levels; ran on the console, cures the shadow on the PC and still
   fires on foot where it should not, see "The car's shadow" under "Still open"),
+  `FSR_HOLD=1` (with `FSR_DM=1 FSR_SIL=1 FSR_STILL=1` or 2 and `FSR_HUDFALL=1`, not with `FSR_SHADOW`; `ffx-hold.patch`: a
+  per-pixel hold of content that stands still on screen under moving vectors, the idea of ps5-mvfg's shadow hold, arctco,
+  reimplemented on FSR's visibility; gate bits from the mask pass in `F2[0]`; capture stage `hold`), `FSR_STILL=2`
+  (`ffx-still2.patch`, with `FSR_SIL=1`: the still occluder by the projection of its vector, not its length),
   `FSR_BORDER=repair` (`border_repair.comp`: the game frames' dark
   outer two rows and columns replaced by the third at the start of every list; not with `FSR_EDGE` or
   `FSR_INSET`; `check-border.py`), `FSR_CAP=pair` (with `FSR_HOOK=copy` and the flow: `pair_stamp.comp` numbers every
@@ -774,6 +778,11 @@ Still open before anything useful runs:
     vector in the field's holes where the picture leaves the screen, a scene-change histogram built on LDS (no
     `TG_SIZE`), a debug view that tints each pixel by the branch that made it. Its gates read the previous frame's
     real depth and vectors, which this chain does not keep.
+  - **A per-pixel hold** (`FSR_HOLD=1`, g4 and g4b, PC only; stream-measure.md, "A per-pixel hold"). The car's
+    shadow on drive-1..6 2.61 / 7.55 / 2.82 / 2.95 / 2.22 / 1.99 (g4b; g3 1.90 / 9.18 / 6.38 / 4.93 / 2.28 / 5.89), no
+    fires in the sky where g3 fires (run 69), but worse than g1 on synthetic scenes (h61 3.18 -> 3.80, beside the still
+    character; g4, without the motion-compensated test, 11.44 at a moving fence). Not a default; g4b is for the owner
+    to judge the shadow while driving. `FSR_STILL=2` changes nothing on the drive captures; unproven.
   - **The capture of `previous` in HDR is fixed** (run 66): a capture without a frame item no longer makes the
     previous display frame capture image 0, which the injector keeps RGBA8. With it `interp` was judged strictly in
     HDR for the first time: equal in 99.40 to 99.65% of the window's pixels, within one code in 99.95 to 100%
