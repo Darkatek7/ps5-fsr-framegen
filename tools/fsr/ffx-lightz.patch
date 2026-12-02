@@ -4,27 +4,46 @@ ffx-still.patch and ffx-light.patch (each inert without its define), and it appl
 tools/fsr/ as well. tools/fsr/build.py applies this to the SDK only when one of the groups "fisilstilllz", "fiasilstilllz",
 "filightz" or "fihflightz" is asked for (FSR_LIGHTZ=1).
 
-FSR_LIGHT's rule gated by depth. ffx-light.patch takes, where the light stands still on screen under moving vectors (a
-vehicle's shadow on the road), the painted sample whose light is nearer this pixel's, and else the current frame's own
-pixel here. That is right where the current frame shows here the surface the field's vector belongs to (the road under
-the shadow). Its own costs were the same case each time: one frame's sample rejected beside an occluder and the light
-here still by coincidence (a thin trunk in the previous frame and a thick one in the current at the same place at a fast
-turn; a fence moving nearly one period a frame), so the current pixel painted the occluder. fi_interpolate has no
-binding left for depth; fi_disocclusion_mask has both depths. It writes one bit per render texel: the current frame's
-dilated depth here within log ratios -0.15 and +0.25 of the view depth the field entry's high priority encodes (a
-an empty or inpainted entry sets the bit). The bits are gathered per group of 8 x 8 in
-LDS (FSR_HOLD's layout: words of 8 x 4 texels) and stored behind light.comp's words in the same buffer, which
-fi_interpolate already reads (binding 11); fi_interpolate keeps the light rule out where the bit at its render texel is
-clear. No constant of a vehicle, screen region or camera: the bounds are ratios of depths.
-Measured: stream-measure.md, "The light rule gated by depth (FSR_LIGHTZ=1, z4)".
-Everything is behind FFX_FRAMEINTERPOLATION_LIGHT_GATE, which the build defines for both passes; without it the shaders
-preprocess to the same text. Only fi_disocclusion_mask and fi_interpolate change.
+FSR_LIGHT's rule gated by depth and by the light along the whole vector. ffx-light.patch takes, where the light stands
+still on screen under moving vectors (a vehicle's shadow on the road), the painted sample whose light is nearer this
+pixel's, and else the current frame's own pixel here. That is right where the current frame shows here the surface the
+field's vector belongs to (the road under the shadow). Its own costs were the same case each time: one frame's sample
+rejected beside an occluder and the light here still by coincidence (a thin trunk in the previous frame and a thick one
+in the current at the same place at a fast turn; a fence moving nearly one period a frame), so the current pixel painted
+the occluder.
+
+First, a depth gate. fi_interpolate has no binding left for depth; fi_disocclusion_mask has both depths. It writes one
+bit per render texel: the current frame's dilated depth here within log ratios -0.25 and +0.5 of the view depth the
+field entry's high priority encodes (a secondary entry decoded as such; an empty or inpainted entry sets the bit). On a
+road the ratio is the entry's content lying half a vector nearer; it grows with speed (0.04 to 0.13 at 60 to 200 px a
+frame in a synthetic chase, up to 0.17 on the game's drives) and is negative for a road streaming away. The bits are
+gathered per group of 8 x 8 in LDS (FSR_HOLD's layout: words of 8 x 4 texels) and stored behind light.comp's words in the
+same buffer, which fi_interpolate already reads (binding 11); fi_interpolate keeps the light rule out where the bit at
+its render texel is clear.
+
+Second, fi_interpolate keeps it out where the light is the same over the whole vector: the current frame's light here
+within 0.05 (|ln|) of the previous frame's a whole vector away, and the previous frame's here within 0.05 of the current
+frame's a whole vector back. A side is evidence only where its place is on screen and the field there holds about the
+same vector (within a quarter of its length and a pixel): else the place shows something else (the still vehicle a whole
+road vector above the road below it, whose light may match sunlit road by chance). The rule goes where both sides are
+evidence and say so, or, where the mask keeps one frame only, where one is and does and the other's place is on screen
+on another motion (the occluder the rejected sample lands on: a still character, a fence slat). One side alone with the
+other's place off screen does not decide: in a large still shadow the light a whole vector away is the same whether the
+content moves or not. A shadow standing still under moving vectors differs on the side its edge passes; a fence moving
+nearly one period a frame, or foliage, does not. Not where neither frame is painted (the choice there is the pixel's own
+or inpainting, not one of the samples). Two field words and two bilinear reads of the light buffer, only where the rule
+would act.
+
+No constant of a vehicle, screen region or camera: the bounds are ratios of depths, of vectors and of light. They were
+chosen on the PC after seeing the scenes they are judged on. Measured: stream-measure.md, "The light rule gated by depth
+(FSR_LIGHTZ=1, z4)". Everything is behind FFX_FRAMEINTERPOLATION_LIGHT_GATE, which the build defines for both passes;
+without it the shaders preprocess to the same text. Only fi_disocclusion_mask and fi_interpolate change.
 
 diff --git a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h
-index 4abc43d..d0c4d9d 100644
+index 4abc43d..811421d 100644
 --- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h
 +++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h
-@@ -221,4 +221,13 @@ void computeInterpolatedColor(FfxUInt32x2 iPxPos, out FfxFloat32x3 fInterpolated
+@@ -221,4 +221,58 @@ void computeInterpolatedColor(FfxUInt32x2 iPxPos, out FfxFloat32x3 fInterpolated
                                                             (FFX_FRAMEINTERPOLATION_LIGHT_MARGIN_FULL - FFX_FRAMEINTERPOLATION_LIGHT_MARGIN_NONE));
                      fLightSel = fStill * fMargin;
 +#if defined(FFX_FRAMEINTERPOLATION_LIGHT_GATE)
@@ -35,14 +54,59 @@ index 4abc43d..d0c4d9d 100644
 +                    {
 +                        fLightSel = 0.0f;
 +                    }
++                    // and where the light is the same over the whole vector (the current frame's light here within a margin
++                    // of the previous frame's a whole vector away, and the previous frame's here of the current frame's a
++                    // whole vector back), the content here is what the vectors describe, whatever its light along the
++                    // path: a fence moving nearly one period a frame, foliage. A shadow standing still under moving vectors
++                    // differs on the side its edge passes. A side is evidence only where its place is on screen and the
++                    // field there holds about the same vector (the same motion: else the place shows something else, as
++                    // the still vehicle a whole road vector above the road below it, whose light may match the road's by
++                    // chance). The rule goes where both sides are evidence and say so, or, where the mask keeps one frame
++                    // only (the other's sample lands on an occluder), where one side is and says so and the other's place
++                    // is on screen on another motion (that occluder). A place off screen leaves one side alone, and in a
++                    // large still shadow the light a whole vector away is the same whether the content moves or not: the
++                    // rule stays, as it stays where neither frame is painted (both samples rejected, or one off screen
++                    // and the other rejected: the choice is the pixel's own or inpainting, not one of the samples)
++                    if (fLightSel > 0.0f && (bPrevUsed || bCurrUsed))
++                    {
++                        FfxBoolean bOn[2], bCounts[2], bMoved[2];
++                        for (FfxInt32 iSide = 0; iSide < 2; iSide++)
++                        {
++                            const FfxFloat32 fSign = (iSide == 0) ? 1.0f : -1.0f;
++                            const FfxFloat32x2 fAt = fUvInScreenSpace + fSign * 2.0f * gameMv.fMotionVector * fUvLetterBoxScale;
++                            const FfxFloat32x2 fAtField = fUvInUpscalerOutputSpace + fSign * 2.0f * gameMv.fMotionVector;
++                            bOn[iSide] = all(fAt >= 0.0f) && all(fAt <= 1.0f) && all(fAtField >= 0.0f) && all(fAtField < 1.0f);
++                            bCounts[iSide] = false;
++                            bMoved[iSide] = false;
++                            if (bOn[iSide])
++                            {
++                                VectorFieldEntry there;
++                                UnpackVectorFieldEntries(LoadGameFieldMv(FfxInt32x2(fAtField * FfxFloat32x2(RenderSize()))), there);
++                                const FfxFloat32x2 fPx = FfxFloat32x2(DisplaySize());
++                                bCounts[iSide] = there.bValid && length((there.fMotionVector - gameMv.fMotionVector) * fPx) <=
++                                                 FFX_FRAMEINTERPOLATION_LIGHT_GATE_LAYER * length(gameMv.fMotionVector * fPx) + 1.0f;
++                                if (bCounts[iSide])
++                                {
++                                    const FfxFloat32x2 fL = SampleLight(fAt);
++                                    bMoved[iSide] = ((iSide == 0) ? abs(LightLog(fHere.y) - LightLog(fL.x))
++                                                                  : abs(LightLog(fHere.x) - LightLog(fL.y))) <= FFX_FRAMEINTERPOLATION_LIGHT_GATE_MOVES;
++                                }
++                            }
++                        }
++                        const FfxBoolean bOneKept = bPrevUsed != bCurrUsed;
++                        if ((bMoved[0] && bMoved[1]) || (bOneKept && ((bMoved[0] && bOn[1] && !bCounts[1]) || (bMoved[1] && bOn[0] && !bCounts[0]))))
++                        {
++                            fLightSel = 0.0f;
++                        }
++                    }
 +#endif
                  }
              }
 diff --git a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h
-index 229d33c..329f048 100644
+index 229d33c..5170cf2 100644
 --- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h
 +++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h
-@@ -393,4 +393,51 @@ SamplerState s_LinearClamp FFX_DECLARE_SAMPLER(0);
+@@ -393,4 +393,57 @@ SamplerState s_LinearClamp FFX_DECLARE_SAMPLER(0);
  #endif
  
 +#if defined(FFX_FRAMEINTERPOLATION_LIGHT_GATE)
@@ -50,10 +114,16 @@ index 229d33c..329f048 100644
 +    // the field entry describes (its dilated depth within these log ratios of the depth the entry's priority encodes).
 +    // fi_disocclusion_mask writes it behind light.comp's words in the same buffer; fi_interpolate reads it through r_light.
 +#ifndef FFX_FRAMEINTERPOLATION_LIGHT_GATE_NEAR
-+#define FFX_FRAMEINTERPOLATION_LIGHT_GATE_NEAR    -0.15f  // ln(depth here / entry's depth) at or above: not an occluder in front
++#define FFX_FRAMEINTERPOLATION_LIGHT_GATE_NEAR    -0.25f  // ln(depth here / entry's depth) at or above: not an occluder in front
 +#endif
 +#ifndef FFX_FRAMEINTERPOLATION_LIGHT_GATE_FAR
-+#define FFX_FRAMEINTERPOLATION_LIGHT_GATE_FAR     0.25f   // ... and at or below: not the background behind the entry's surface
++#define FFX_FRAMEINTERPOLATION_LIGHT_GATE_FAR     0.5f    // ... and at or below: not the background behind the entry's surface
++#endif
++#ifndef FFX_FRAMEINTERPOLATION_LIGHT_GATE_MOVES
++#define FFX_FRAMEINTERPOLATION_LIGHT_GATE_MOVES   0.05f   // |ln| of the light against its place a whole vector away, at or below: the same light over the whole vector
++#endif
++#ifndef FFX_FRAMEINTERPOLATION_LIGHT_GATE_LAYER
++#define FFX_FRAMEINTERPOLATION_LIGHT_GATE_LAYER   0.25f   // a place a whole vector away is on the same motion: its vector within this share (+1 px)
 +#endif
 +#ifndef FFX_FRAMEINTERPOLATION_LIGHT_GATE_UNKNOWN
 +#define FFX_FRAMEINTERPOLATION_LIGHT_GATE_UNKNOWN 1u      // the bit where the entry is empty or inpainted (no depth to compare)
@@ -95,7 +165,7 @@ index 229d33c..329f048 100644
  #ifdef FFX_FRAMEINTERPOLATION_BIND_SRV_DILATED_DEPTH
      Texture2D<FfxFloat32> r_dilated_depth FFX_DECLARE_SRV(FFX_FRAMEINTERPOLATION_BIND_SRV_DILATED_DEPTH);
 diff --git a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_disocclusion_mask.h b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_disocclusion_mask.h
-index 89f9ab0..d8b04d4 100644
+index 89f9ab0..74c3f5a 100644
 --- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_disocclusion_mask.h
 +++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_disocclusion_mask.h
 @@ -215,4 +215,39 @@ void computeDisocclusionMask(FfxInt32x2 iPxPos)
@@ -106,11 +176,11 @@ index 89f9ab0..d8b04d4 100644
 +    // the current frame shows at this texel the surface the field entry describes. Its dilated depth here against the view
 +    // depth the entry's high priority encodes (getPriorityFactorFromViewSpaceDepth: P = HIGH_MAX / (1 + z^0.33), rounded
 +    // down, so the middle of the bucket; a secondary entry stores HIGH_MAX - P, which UnpackVectorFieldEntries turns back
-+    // into P). Below a vehicle the road is both (the
-+    // entry is the road half the motion away: here a little farther, up to ln 0.17 on the drive captures); beside a
-+    // thin trunk at a turn the current frame has the trunk here and the entry is the sky behind it (ln about -10), or
-+    // the other way round. Where the bit is clear the light rule keeps out: its fallback, the current frame's own pixel,
-+    // would paint that other surface. Every thread reaches the barrier (no early return in this function).
++    // into P). Below a vehicle the road is both (the entry is the road half the motion away: here a little farther, up
++    // to ln 0.17 on the drive captures, more the faster; a road streaming away gives a negative ratio); beside a thin
++    // trunk at a turn the current frame has the trunk here and the entry is the sky behind it (ln about -10), or the
++    // other way round. Where the bit is clear the light rule keeps out: its fallback, the current frame's own pixel, would
++    // paint that other surface. Every thread reaches the barrier (no early return in this function).
 +    {
 +        FfxUInt32 uGate = FFX_FRAMEINTERPOLATION_LIGHT_GATE_UNKNOWN;
 +        if (gameMv.bValid && !gameMv.bInPainted)
