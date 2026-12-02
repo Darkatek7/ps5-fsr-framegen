@@ -137,7 +137,11 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   `FSR_INSET`; `check-border.py`), `FSR_CAP=pair` (with `FSR_HOOK=copy` and the flow: `pair_stamp.comp` numbers every
   list on the GPU and tags each history variant's luma pyramid; the injector prints a ten-second `fsr: pair:` line and
   writes `pair_cpu.txt` at a capture; `/data/lpz/fsr_cap_norebuild` and `/data/lpz/fsr_keep_hist` switch the capture's
-  rebuild and its reset of `hist` off; `check-pair.py`, d1) and `FSR_OF=lite` or `off` (the optical flow without level 0's search and
+  rebuild and its reset of `hist` off; `check-pair.py`, d1), `FSR_PREVZ=1` (with `FSR_HOOK=copy`: `prevz_keep.comp` keeps
+  each list's dilated depth and vectors at half the render size, RGBA16F, one image a history variant, for the next
+  list, tagged by the list stamp; nothing reads it yet; 17 MiB, so the default HUD capture no longer fits and an
+  `FSR_CAP` must be named; `FSR_CAP=prevz` and `check-prevz.py`; `prevz-model.py` estimates what a velocity test on it
+  would buy below the car; p1, not run) and `FSR_OF=lite` or `off` (the optical flow without level 0's search and
   filter, or none at all; pass list only). v0.1.0 (f1) is
   `FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy FSR_HUD=layer FSR_DM=1 FSR_BORDER=repair FSR_OF=lite`; v0.2.0 (h10) adds
   `FSR_HUDPREV=1 FSR_HUDFALL=1 FSR_SIL=1`. Every test build ends with `listlint.py`, which rebuilds

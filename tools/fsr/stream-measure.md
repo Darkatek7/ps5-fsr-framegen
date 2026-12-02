@@ -2813,3 +2813,72 @@ in steady play: d1 stamps it.
   pair wrongly. The table above rests on the CPU's records and on the flow's scale.
 - The cure itself (keep `hist` across a rebuild, or rebuild without publishing) is only a trigger file in d1; no
   release build has it.
+
+## The previous frame's depth and vectors kept (FSR_PREVZ)
+
+This chain has no previous-frame depth or vectors: FSR's "reconstructed previous depth" is the current depth scattered
+along the current vectors, so `fi_disocclusion_mask`'s previous-frame test compares a surface with itself ("The car's
+rear on the road"). ps5-mvfg v0.7 (`native/m3b3/fsr3/fi_resolve.comp`) keeps each frame's depth and vectors in a ring
+and tests the previous sample against the real previous frame. `FSR_PREVZ=1` is the plumbing for that, no rule yet.
+
+### What it does
+
+- `tools/fsr/prevz_keep.comp`, one pass a history variant after the FSR passes: this list's dilated depth and dilated
+  vectors at half the render size (1152 x 648), RGBA16F: per 2 x 2 render texels the vector (UV, to the previous frame,
+  as FSR's dilated vectors) of the nearest texel, the nearest depth and the farthest. Variant h writes `KEPT[h]`; the
+  next list finds it as `KEPT[(h + 2) % 3]`, as the luma pyramids. The list stamp of `FSR_CAP=pair` runs with it: the
+  stamp's tag of `PYR[h]` is the kept image's tag, so a reader can tell "written by the list right before" on the GPU
+  (n - tag == 1) and need not trust `hist` (it is reset at every rebuild: "Which frames the history variants pair").
+- Formats and forms: textures of R32F and RG16F and a store to a tiled RGBA16F image, all as FSR's own kernels on the
+  console; one wave a group (8 x 4); no loop. On lavapipe the kernel equals `check-prevz.py`'s model with the depths
+  rounded towards zero (an odd render size, ties included).
+- `FSR_CAP=prevz`: in the capture list the kept image the list reads (`prevz_prev`) and the one it wrote (`prevz_cur`),
+  whole, linear. `tools/fsr/check-prevz.py` (and `check-fg.py` when the manifest has them): every moving kept texel p
+  (2 kept texels a frame or more) carried by its vector to q = p + v agrees with the previous image when its nearest
+  depth is within 3% and its vector within 1 + 0.2 |v| kept texels; the same at p + 2 v (one more frame's motion).
+  "Plausible": 2000 texels or more, 70% or more at p + v and 15 points more than at p + 2 v. Selftest, synthetic kept
+  images (a structured background panning 9 kept texels a frame, a nearer box moving the other way): the right
+  previous frame 99.7% / 24.6%, one a frame older 24.8% / 99.5% ("agrees better one frame further"), zeros 0%.
+- Nothing of FSR's reads the kept images.
+
+### Memory
+
+Three kept images are 17.1 MiB. The chain of g1 with them is 192.4 MiB of images, and g1's default HUD capture (the
+game's vectors and depth and a window of at least 512 rows) no longer fits in the 220 MiB a 256 MiB cut holds (128 rows
+left; sequence.py says so and asks for another `FSR_CAP`). p1 (d1 + `FSR_PREVZ=1 FSR_CAP=pair,prevz`): images 193.9
+MiB + captures 24.8 MiB = 218.7 MiB, sequence 222 MiB, the 256 MiB cut, lists 2831 words, listlint ok. For a release
+with a rule and the HUD capture: two images instead of three would do (the reader needs only the one before; the third
+exists because the variants are three), or a third of the size (768 x 432, 2.5 MiB each), or a 288 MiB cut (not tried;
+480 took the console down once in a build with a known bug).
+
+### What it would buy: an estimate on a model (`tools/fsr/prevz-model.py`)
+
+Not FSR's kernels and not the game's frames: one screen column of the chase camera at render resolution. The car's
+rear stands nearly still on screen (sliding s render rows a frame), the road below it moves down V rows a frame and is
+nearer to the camera than the rear above it. In the generated frame the band below the car where the road's previous
+sample (along its half vector) lands on the car in the previous frame is (V - s) / 2 rows high; every row of it taken
+from the previous frame is a row of the car's copy on the road. Rows of the band still taken:
+
+| V | s | band | stock | `FSR_STILL` | a velocity test on the kept previous frame |
+|---|---|---|---|---|---|
+| 16 | -4 / 0 / +4 | 14 / 8 / 2 | 14 / 8 / 2 | 14 / 0 / 2 | 0 / 0 / 0 |
+| 32 | -8 / -2 / 0 / +8 | 28 / 19 / 16 / 4 | the same | 28 / 2 / 0 / 4 | 0 |
+| 64 | -8 / 0 / +8 | 44 / 32 / 20 | the same | 8 / 0 / 0 | 0 |
+| 128 | -8 / 0 / +8 | 76 / 64 / 52 | the same | 8 / 0 / 0 | 0 |
+
+The velocity test: reject where the kept previous frame's vector at the sample differs from the texel's by more than
+max(4, 0.25 V) render texels (ps5-mvfg's idea, the numbers ours). In the model it takes no row of the copy and rejects
+no row of road (0 "loss" in every case). `FSR_STILL` reads the CURRENT frame's vector at the sample, so it misses
+the |s| rows where the car has moved off the sample position (the car moving up the screen, s < 0) and the whole band
+when |s| is 0.15 V or more (the length ratio). That fits run 68's faint plate at an intersection (the car slowing,
+sliding on screen), as a suspect, not shown. What the model leaves out: the kept image's half resolution at the car's
+lower edge (in the model the edge falls on a kept texel's border), a car that moves with the road (V close to s), the
+shadow (its vectors are the road's: kept vectors do not change that) and the car's lower rim drawn as road (stock).
+For the mask in general (beside a near object that the background passes) nothing was estimated.
+
+### Not tested
+
+- p1 on the console. The estimate is a model's, not a run of a patched `fi_disocclusion_mask` on lavapipe: that needs
+  the rule as a kernel (ffx patch) reading `KEPT`, which this task left out.
+- `check-prevz.py`'s thresholds on real frames (camera motion changes depth between frames; 3% may be tight in a fast
+  forward walk).
