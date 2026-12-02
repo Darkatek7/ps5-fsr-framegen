@@ -3436,6 +3436,50 @@ console capture. The console kernel itself (only its PC twin without HUD ran). A
 The chase scene was used as it was (its road leaves through the bottom edge already). beach-1, sky-l1 and water-1 were
 judged by counts only.
 
+### The cost, and the band where neither frame is painted (z3, 2026-12-02)
+
+**The cost on the console** (z2p, run 78, HDR, on foot at the deck house): the list 8.09 ms standing, 9.00 turning
+(g1 5.1 to 6.9); `light` 2.08 ms, `fi_interpolate_atlas_hudfall_light` 2.32 / 2.76, the edge field 0.50 / 0.82.
+light.comp ran one thread a block, the 64 texels of each frame one after another. Three changes, each exact or within a code:
+
+- light.comp: one group of 32 threads a block (240 x 135 groups), two texels of each frame a thread, the sums added in
+  LDS. The same texels; drive-4's output differs in 53 pixels by one code (the order of the sums).
+- ffx-light.patch reads in the order of the cost: the two sample places' light first (8 loads); the light here only
+  where the margin can still be met (both painted: their lights differ by more than its start); the path only where its
+  mean can still stay under the limits (it is at least a fifth of the term here). Each test is exact (drive-4's output
+  the same bit for bit). Share of the frame (run 62's six drives / run 69's six captures): moving 48 to 75% / 46 to
+  100%, reading the light here 17 to 31% / 3 to 26%, the path 7 to 16% / 1 to 10% (before: every moving pixel all 28
+  loads).
+- ffx-edgefield.patch: the virtual pixels one render pixel apart, not 0.75. The field's jump stays gone on the six drives;
+  the output changes by more than 24 codes in 26 to 2493 pixels, stretched grass at a turn in both.
+
+z3c (z2 + those + `FSR_PROF=1`, run 81, the same spot, a gentler turn): the list 6.02 ms standing, 6.21 turning;
+`light` 0.167, fi_interpolate 2.09 / 2.33, the edge field 0.45 / 0.50, inpainting 0.17 / 0.15.
+
+**The band where neither frame is painted.** drive-4 (the car slides a little on screen) showed flat grey rectangles in
+the plate's and exhausts' shapes, low on the screen. A branch map: there the current sample is off screen and the mask
+rejects the previous one (`FSR_STILL`: it lands on the car), so stock FSR inpaints; B did not fire because its margin
+compared the light of the previous sample's place (the plate, bright as sunlit road) with the light here. Where neither
+frame is painted the choice is the pixel's own or inpainting, so B asks only that the light stand still here (no margin,
+no path). The rectangles are gone; sky-r2's changed pixels stay at 60k (z2 59k) because the case needs a sample off screen.
+
+**Tried and dropped**: a finer stillness test (five pixels of each frame here) gave dark specks on the road and did not
+touch the palm; tighter still limits (0.06 / 0.15) took sky-r2 from 60k to 23k changed pixels but broke drive-4's shadow
+into fragments (the car slides: its shadow is still only to about 0.15); a test that both painted samples disagree in
+colour changed nothing (the palm's pixels have one frame painted).
+
+**Open.** sky-r2's palm and the h61 / sh61 fence (8.40 / 7.88, z2 8.37 / 7.84) are the same case: one frame painted,
+the other rejected beside an occluder, and the light here still by coincidence (the thin trunk in the previous frame
+and the thick one in the current at the same place; a fence moving nearly one period). B then paints the current
+frame's pixel, which is the occluder. Geometrically it is the car's case (a still occluder, the background moving), so
+no test on the light or the samples' colours tells them apart on these captures; the current frame's depth here would
+(the trunk is near, the sky far; the shadow is on the road), and fi_interpolate has no binding left. drive-3's lane dash
+breaks below the shadow where B takes the shadow's sample for the bright dash. drive-4 keeps thin dark lines at the
+plate's and exhausts' lower edges and a dark blob at the right of the band. nf36 3.05, chase c100 0.60 and c30 0.46 as z2.
+
+Builds z3 (`df1894a4...`) and z3m (`7002d3a3...`, + `FSR_CAP=pair,disocc,light,interp FSR_WIN=1152x288 FSR_WINY=1008`):
+2505 / 3555 list words, listlint ok, 219.7 / 215.6 MiB of images; light 548 bytes, 32 x 1 x 1, LDS.
+
 ## The combined build on the console (runs 77 to 81)
 
 HDR, on foot at the deck house, 2026-12-02. Each build one change against one that ran; the logs are in `out/keep/`.

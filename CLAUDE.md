@@ -925,6 +925,13 @@ Still open before anything useful runs:
     7.8. Cost: `light` 2.09 ms in z2p (run 78), 0.17 ms since 1cec669 (z3c, run 81: the list 6.0 / 6.2 ms standing /
     turning, about g1 + 0.5). HUD untested. Builds z2, z2m, z2p
     (`out/fsrtest_z2_READY.txt`); idea after ps5-mvfg (arctco); stream-measure.md, "The light of the place (FSR_LIGHT=1)".
+    **z3** (2026-12-02): z2p cost 2.1 ms in `light` alone (run 78); light.comp now one 32-thread group a block (0.167 ms,
+    z3c, run 81, the list 6.0 / 6.2 ms standing / turning), fi_interpolate reads the light here and the path only where they
+    can still matter (exact), the edge continuation steps one render pixel; where neither frame is painted (a sample off
+    screen, the other rejected) the pixel's own where the light stands still here (drive-4's grey rectangles gone). Open:
+    sky-r2's palm and h61 / sh61 (one frame painted beside an occluder, the light still by coincidence: it needs the current
+    depth, no binding left), drive-3's lane dash. Builds z3, z3m (`out/fsrtest_z3_READY.txt`); stream-measure.md, "The
+    cost, and the band where neither frame is painted (z3)".
   - **The combined build** (runs 77 to 81, HDR, on foot; stream-measure.md, "The combined build on the console (runs 77
     to 81)"). int1 (g1 + `FSR_EDGEFIELD=1 FSR_LIGHT=1 FSR_WAIT=1 FSR_GATE=1`, with the close safety and the flip-rate
     hook), int2 (+ `FSR_BARRIER=lean`) and z3c (the cheaper light) each ran without a failed check. The cut probe: the
