@@ -75,7 +75,9 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   ps5-payload-sdk v0.43), which it builds the first time. An image built from that file on 2026-12-01 holds the
   same compiler and SDK files as the image the work was done with.
 - The build rewrites three tracked files in `lpz/source/mihawk/`: `blob.bin`, `blob_bin.h`, `blob_off.h`. They
-  show as modified after every build. Commit them only together with a change to `blob.c`.
+  show as modified after every build. Commit them only together with a change to `blob.c`. It also builds
+  `lpz/source/mihawk/ratehook.c` into `out/ratehook_bin.h` (only FSR test builds embed it), linked at two addresses
+  that must give the same bytes.
 - `out/` is ignored. `lpz/install/payload/lpz_framegen.elf` is upstream's release build, not ours.
 - Shaders are not part of that build; their compiled `.bin` files are checked in. Rebuild them with
   `lpz/source/mihawk/compile.sh` and `lpz/source/vg/compile.sh`, which need Mesa RADV and `glslangValidator`.
@@ -170,9 +172,10 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   of the console's recorder. `--webp` writes the animated WebP the README shows (`assets/comparison.webp`: the owner's
   recording `a1` of v0.2.0 in HDR from second 3, `--dur 3 --white 70 --slow 4`; 3.0 MiB; a GIF of it 720 wide is 21).
   Recordings are game footage: under `out/` only.
-- Tests are the host programs `tools/fsr/test-*.c` (the hook routines, with a PM4 interpreter) and
-  `tools/lpz/test-close.c` (the close safety; build it twice, see its header), the check scripts'
-  `--selftest` and the list lint. There is no linter.
+- Tests are the host programs `tools/fsr/test-*.c` (the hook routines, with a PM4 interpreter),
+  `tools/lpz/test-close.c` (the close safety; build it twice, see its header) and `tools/lpz/test-ratehook.c` (the
+  flip-rate routine in an execute-only mapping, its placement and its install; needs `out/ratehook_bin.h`), the check
+  scripts' `--selftest` and the list lint. There is no linter.
 
 ## How LPZ works
 
@@ -263,8 +266,8 @@ checkout `~/ps5-mcp`, which holds the console's address). Use its tools, not ad-
   saves the recent gameplay instead. **While the Create menu is open the game does not call its upscaler**: those
   10-second lines are not fresh, so cut a clip's first and last seconds. Deleting a clip over FTP leaves a blank
   tile in the Media Gallery.
-- **The game's code pages are execute-only.** Code put into them (LPZ's routine, the upscaler hook) cannot read
-  its own bytes: no tables, no string constants, no `.rodata` next to the code. A hook that indexed two
+- **The game's code pages are execute-only.** Code put into them (LPZ's routine, the upscaler hook, the flip-rate
+  routine) cannot read its own bytes: no tables, no string constants, no `.rodata` next to the code. A hook that indexed two
   three-byte tables crashed the game at its first call (`App Crash`, reason `0xa0020328`), several runs in a row;
   `tools/fsr/uphook.ld` now refuses a routine with `.rodata`. A host test with an execute-only mapping shows it.
 - **LPZ's mode guard.** When the game dies within 15 s of a mode's start, `/data/lpz/modo_em_teste` stays and the
@@ -837,6 +840,29 @@ Still open before anything useful runs:
     44 lines all fresh, the list 6.6 to 8.5 ms (g1 5.1 to 6.9 in run 68, other places), late frames 41 to 74% in dense
     trees at the end; two captures, the HUD not judged (the game showed none). The injector wrote `preset=4` into the
     config again when the menu closed.
+  - **The game's own flip-rate calls held** (LPZ-Framegen fb46a6e; every FSR test build since 2026-12-02; **not run on
+    the console**). Upstream found that the game itself calls `sceVideoOutSetFlipRate(1)` in menus, cutscenes,
+    missions and with subtitles: the suspected cause of run 72's 30 Hz, not shown. The game's import slot for it (GOT
+    `0x400000 + 0xa3eaab8`, upstream's) points at `lpz_rate` (`lpz/source/mihawk/ratehook.c`, 112 bytes) while LPZ
+    runs: with LPZ's magic, stage 5, `rate_mode` 1 and no stop asked, a request for any rate but 60 Hz is counted and
+    held (returns 0), everything else goes to the system function (upstream's rule). A list rebuild stops LPZ's
+    routine and clears `rate_mode`, so it asks for 60 Hz again by itself afterwards. The slot is changed only while it
+    holds the system function (else retried every 10 loops) and put back at the end only while it holds ours. The
+    routine has no room in LPZ's 0x1600 bytes, so `cave.h` places it in the padding 0x9369300..0x936A400 (zeros on the
+    owner's console in run 76; the game's last code byte 0x93692db, another patch's routine from 0x936A400) with
+    ps5-mvfg's rule (c07eb20, the idea only): VI-Patch's pieces (`src/patches.h` at a65de04, from the XML the PS Patch
+    System loads) are taken whole even while they hold zeros, other bytes that are not zero with 32 bytes around them,
+    our own code from an earlier start taken again. **That leaves 128 bytes, at 0x9369380** (between VI-Patch's
+    "First person" at 0x93692e0, which the upstream survey's list lacks, and "Unlock hidden settings" at 0x9369400);
+    other 0x40-aligned places exist only inside that gap or as 32 bytes at 0x936A200. No room: a log line, no hook, frame generation and the
+    flip-rate watch as before. The whole padding is read again after the write (the SDK's whole-page fault, below). Its
+    three counters sit behind `ui` in LPZ's state, `LPZ_FSR` only (+0xCE8..0xD00: no byte left before the upscaler
+    hook's block). The watch (`fsr_rate_tick`) stays on (upstream's befd27f switched its own re-assert off under the
+    hook); its line says when the hook was installed. Log: `flip-rate hook: 112 bytes at 0x9369380 (its usual place;
+    ...), the import at 0xa7eaab8 was 0x... (the system function), rc=0, now 0x9369380: installed`, every 10 loops with
+    calls `t=.. flip rate: the game called sceVideoOutSetFlipRate N times (last value v), M held at 60 Hz ...`, at the
+    end `the import put back`. Host test `tools/lpz/test-ratehook.c`. Behind `LPZ_FSR`; upstream has it in every
+    build.
   - **The owner's drive with g4br, and captures of the zone below the car** (runs 74 and 75, 2026-12-02, HDR;
     recordings `out/keep/rec/owner-d/d1` to `d5`, all at 60 new frames and armed). His verdict: it still mirrors.
     **Neither `FSR_STILL=1` nor the hold cures it on the console:** on a concrete bridge every generated frame holds a
