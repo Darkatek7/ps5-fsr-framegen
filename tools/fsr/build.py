@@ -4,7 +4,7 @@
 them LPZ's sequence builder would accept.
 
   tools/fsr/docker-build.sh            every pass
-  tools/fsr/docker-build.sh fi of      only these groups (fi, of, up; fia, fih, fihm, fie, fiae, fihme, fihe, fidm, fiadm, fisil, fiasil, fistill, fiastill, fisilstill, fiasilstill, fihp, fihmp, fihf, fihmf, fis, fihfs, fihmfs, hc only when named)
+  tools/fsr/docker-build.sh fi of      only these groups (fi, of, up; fia, fih, fihm, fie, fiae, fihme, fihe, fidm, fiadm, fisil, fiasil, fistill, fiastill, fisilstill, fiasilstill, fihp, fihmp, fihf, fihmf, fis, fihfs, fihmfs, fisilstillh, fiasilstillh, fiho, fihmfh, fihfh, fisilstill2, fiasilstill2, fisilstill2h, fiasilstill2h, hc only when named)
   FSR_SDK_DIR, FSR_OUT_DIR    other directories than out/ffx-sdk, out/fsr (relative: to the repo); docker-build.sh
                               does not pass them on, so give them to its docker run with -e
 
@@ -36,7 +36,13 @@ are fi_interpolate with the previous frame's HUD coverage as well (ffx-hudprev.p
 (the current frame's pixel in the pockets between the HUD and the screen's edge): <pass>_atlas_hudfall (FSR_HUDFALL=1) and
 <pass>_hudfall. "fis", "fihmfs" and "fihfs" add ffx-shadow.patch (the zero-motion hypothesis where
 shadow_decide.comp found the picture standing still under moving vectors: a car's shadow): <pass>_shadow (PC, no HUD),
-<pass>_hudfall_shadow (PC) and <pass>_atlas_hudfall_shadow (console, FSR_SHADOW=1). "hc" is this directory's own GLSL kernels (*.comp), each <name>.* in
+<pass>_hudfall_shadow (PC) and <pass>_atlas_hudfall_shadow (console, FSR_SHADOW=1). "fisilstillh", "fiasilstillh",
+"fiho", "fihmfh" and "fihfh" add ffx-hold.patch (the per-pixel hold where content stands still on screen under moving
+vectors: fi_disocclusion_mask's gate bits and fi_interpolate's hold): <pass>_dm_sil_still_hold, <pass>_atlas_dm_sil_still_hold,
+<pass>_hold, <pass>_hudfall_hold and <pass>_atlas_hudfall_hold (FSR_HOLD=1). "fisilstill2" and "fiasilstill2" add
+ffx-still2.patch to the silhouette and still-occluder variant (the still occluder told by the projection of its vector on
+the texel's motion): <pass>_dm_sil_still2 and <pass>_atlas_dm_sil_still2 (FSR_STILL=2); "fisilstill2h" and "fiasilstill2h"
+the same with the hold's gate: <pass>_dm_sil_still2_hold and <pass>_atlas_dm_sil_still2_hold (FSR_STILL=2 FSR_HOLD=1). "hc" is this directory's own GLSL kernels (*.comp), each <name>.* in
 the output, with its push constants.
 
 Output: out/fsr/<pass>.{spv,json,txt,bin,cache} and a table. The exit status is 0 only if every pass is accepted.
@@ -136,6 +142,28 @@ SHADOW = ['-DFFX_FRAMEINTERPOLATION_STILL_SHADOW=1']
 GROUPS['fis'] = dict(GROUPS['fi'], name='fi', suffix='_shadow', patch='ffx-shadow.patch', optional=True, defs=GROUPS['fi']['defs'] + SHADOW, only=['pass'])
 GROUPS['fihfs'] = dict(GROUPS['fihf'], suffix='_atlas_hudfall_shadow', patch=GROUPS['fihf']['patch'] + ('ffx-shadow.patch',), defs=GROUPS['fihf']['defs'] + SHADOW)
 GROUPS['fihmfs'] = dict(GROUPS['fihmf'], suffix='_hudfall_shadow', patch=GROUPS['fihmf']['patch'] + ('ffx-shadow.patch',), defs=GROUPS['fihmf']['defs'] + SHADOW)
+# the hold where content stands still on screen under moving vectors, per pixel (ffx-hold.patch, on top of the others; FSR_HOLD=1):
+# fi_disocclusion_mask stores the gate's depth part as bits, fisilstillh <pass>_dm_sil_still_hold (PC) and fiasilstillh
+# <pass>_atlas_dm_sil_still_hold (console); fi_interpolate holds, fiho <pass>_hold (PC, no HUD), fihmfh <pass>_hudfall_hold
+# (PC) and fihfh <pass>_atlas_hudfall_hold (console). Every group carries the whole chain of patches the hold's hunks sit on.
+HOLD = ['-DFFX_FRAMEINTERPOLATION_HOLD=1']
+HOLD_PATCH = HUDPREV_PATCH + ('ffx-hudfall.patch', 'ffx-dm.patch', 'ffx-sil.patch', 'ffx-still.patch', 'ffx-hold.patch')
+GROUPS['fisilstillh'] = dict(GROUPS['fisilstill'], suffix='_dm_sil_still_hold', patch=HOLD_PATCH, defs=GROUPS['fisilstill']['defs'] + HOLD)
+GROUPS['fiasilstillh'] = dict(GROUPS['fiasilstill'], suffix='_atlas_dm_sil_still_hold', patch=HOLD_PATCH, defs=GROUPS['fiasilstill']['defs'] + HOLD)
+GROUPS['fiho'] = dict(GROUPS['fi'], name='fi', suffix='_hold', patch=HOLD_PATCH, optional=True, defs=GROUPS['fi']['defs'] + HOLD, only=['pass'])
+GROUPS['fihmfh'] = dict(GROUPS['fihmf'], suffix='_hudfall_hold', patch=HOLD_PATCH, defs=GROUPS['fihmf']['defs'] + HOLD)
+GROUPS['fihfh'] = dict(GROUPS['fihf'], suffix='_atlas_hudfall_hold', patch=HOLD_PATCH, defs=GROUPS['fihf']['defs'] + HOLD)
+# fi_disocclusion_mask with FSR_STILL's test by the projection on the texel's motion (ffx-still2.patch on top of
+# ffx-still.patch; FSR_STILL=2): fisilstill2 <pass>_dm_sil_still2 (PC), fiasilstill2 <pass>_atlas_dm_sil_still2 (console), and
+# with the hold's gate (FSR_STILL=2 FSR_HOLD=1) fisilstill2h <pass>_dm_sil_still2_hold, fiasilstill2h <pass>_atlas_dm_sil_still2_hold
+STILL2 = STILL + ['-DFFX_FRAMEINTERPOLATION_STILL_OCCLUDER2=1']
+STILL2_PATCH = ('ffx-dm.patch', 'ffx-sil.patch', 'ffx-still.patch', 'ffx-still2.patch')
+GROUPS['fisilstill2'] = dict(GROUPS['fisil'], suffix='_dm_sil_still2', patch=STILL2_PATCH, defs=GROUPS['fisil']['defs'] + STILL2)
+GROUPS['fiasilstill2'] = dict(GROUPS['fiasil'], suffix='_atlas_dm_sil_still2', patch=('ffx-atlas.patch',) + STILL2_PATCH, defs=GROUPS['fiasil']['defs'] + STILL2)
+GROUPS['fisilstill2h'] = dict(GROUPS['fisil'], suffix='_dm_sil_still2_hold', patch=HOLD_PATCH[:-1] + ('ffx-still2.patch', 'ffx-hold.patch'),
+                              defs=GROUPS['fisil']['defs'] + STILL2 + HOLD)
+GROUPS['fiasilstill2h'] = dict(GROUPS['fiasil'], suffix='_atlas_dm_sil_still2_hold', patch=HOLD_PATCH[:-1] + ('ffx-still2.patch', 'ffx-hold.patch'),
+                               defs=GROUPS['fiasil']['defs'] + STILL2 + HOLD)
 GROUPS['hc'] = dict(glsl=True, optional=True)             # tools/fsr/*.comp
 RADV_ENV = dict(RADV_PERFTEST='cswave32', RADV_FORCE_FAMILY='navi21')
 

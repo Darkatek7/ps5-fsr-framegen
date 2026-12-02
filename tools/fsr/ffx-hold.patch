@@ -1,0 +1,349 @@
+Changes to AMD FidelityFX SDK v2.4.0's FSR shader sources (MIT, see the SDK's docs/license.md), on top of
+ffx-glslang.patch, ffx-atlas.patch, ffx-hud.patch, ffx-hudprev.patch, ffx-hudfall.patch, ffx-dm.patch, ffx-sil.patch
+and ffx-still.patch (each inert without its define, so the kernels without the HUD are built on the same text), with or
+without ffx-shadow.patch (its hunks are elsewhere; FSR_HOLD and FSR_SHADOW are not built into one kernel). tools/fsr/build.py applies this to the SDK only when one of the groups "fisilstillh",
+"fiasilstillh", "fiho", "fihmfh" or "fihfh" is asked for (FSR_HOLD=1).
+
+The hold: content that stands still on screen while the game's vectors move, the car's shadow on the road in a chase
+camera. fi_interpolate samples the previous frame at p + v/2 and the current one at p - v/2: both land beside the shadow,
+or (with FSR_STILL) the previous frame's sample lands on the car and is rejected and the current one alone paints the
+sunlit road into the shadow. The idea is the screen-stationary shadow hold of Swordpdf/ps5-mvfg's fi_resolve.comp
+(arctco, PR #128), reimplemented here on FSR's own visibility, not copied: where the two frames agree at the pixel itself
+but the samples the vectors pick disagree with them, the vector belongs to a near surface and the current frame shows
+that surface at the pixel, the pixel is held (the sample that matches the still content, or the frames' own pixel) and
+not inpainted. fi_disocclusion_mask decides the part that needs depth (the field entry's view depth from its high
+priority, the current dilated depth at the texel) and stores it as one bit per render texel into a buffer, gathered per
+group in LDS; fi_interpolate reads it (binding 11, the slot FSR_SHADOW's decision takes) and decides the rest per display
+pixel in codes of 255 of the stored signal (thresholds as defines in the callbacks): the frames agree on the means of
+3 x 3 pixels here and, pixel by pixel, nearly (a road's grain under a shadow moves, moving foliage differs much more),
+and the samples' own 3 x 3 means differ from that still content. The mask's own output is unchanged.
+Measured: stream-measure.md, "A per-pixel hold (FSR_HOLD=1, g4)".
+Everything is behind FFX_FRAMEINTERPOLATION_HOLD; without it the shaders preprocess to the same text. Only
+fi_disocclusion_mask and fi_interpolate change.
+
+diff --git a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h
+index 1ee115a..04775f1 100644
+--- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h
++++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h
+@@ -217,4 +217,96 @@ void computeInterpolatedColor(FfxUInt32x2 iPxPos, out FfxFloat32x3 fInterpolated
+     }
+ 
++#if defined(FFX_FRAMEINTERPOLATION_BIND_SRV_HOLD_GATE)
++    // The hold (FSR_HOLD=1): content that stands still on screen while the game's vectors move here, the car's shadow on
++    // the road in a chase camera. Both game samples land beside it, or one sample is rejected (FSR_STILL: the previous
++    // frame's lands on the car) and the other paints the sunlit road into the shadow. The idea is the screen-stationary
++    // shadow hold of Swordpdf/ps5-mvfg's fi_resolve.comp (arctco, PR #128), reimplemented on FSR's own visibility: where
++    // the two frames agree at this very pixel (du) but the samples the vectors pick disagree with them, and the gate of
++    // fi_disocclusion_mask says the vector belongs to a near surface that the current frame shows here, the pixel is
++    // held: the sample that matches the still content, or the frames' own pixel here. No inpainting there. Not on the
++    // HUD: the layer's pixels were written before this, and a pixel the previous frame's HUD covered is left alone.
++    {
++        const FfxFloat32x2 fMotionPx = 2.0f * gameMv.fMotionVector * fUvLetterBoxScale * FfxFloat32x2(DisplaySize());
++        const FfxBoolean bGate = LoadHoldGate(FfxInt32x2(fUvInUpscalerOutputSpace * FfxFloat32x2(RenderSize())))
++                                 && dot(fMotionPx, fMotionPx) > FFX_FRAMEINTERPOLATION_HOLD_MOTION * FFX_FRAMEINTERPOLATION_HOLD_MOTION
++#if defined(FFX_FRAMEINTERPOLATION_BIND_SRV_HUD_PREVIOUS)
++                                 && !IsPreviousHudPixel(FfxInt32x2(iPxPos))
++#endif
++                                 ;
++        if (bGate)
++        {
++            const FfxFloat32x3 fPrevHere = LoadPreviousBackbuffer(FfxInt32x2(iPxPos));
++            const FfxFloat32x3 fCurrHere = LoadCurrentBackbuffer(FfxInt32x2(iPxPos));
++            const FfxFloat32x3 fStill    = 0.5f * (fPrevHere + fCurrHere);
++#if FFX_FRAMEINTERPOLATION_HOLD_BOX
++            // the tests on the means of 3 x 3 pixels of the frames here, HOLD_BOX apart: a road's grain is not "the pixel changed"
++            const FfxFloat32x3 fPrevBox   = HoldBoxMean(false, FfxInt32x2(iPxPos));
++            const FfxFloat32x3 fCurrBox   = HoldBoxMean(true, FfxInt32x2(iPxPos));
++            const FfxFloat32x3 fStillTest = 0.5f * (fPrevBox + fCurrBox);
++            const FfxFloat32   fDu        = 255.0f * HoldMax3(abs(fPrevBox - fCurrBox));
++#if FFX_FRAMEINTERPOLATION_HOLD_DEVBOX
++            // and the samples' deviations on the same means around where they land: foliage that moves has the same mean
++            // there as here, a shadow's edge does not
++            const FfxFloat32x2 fHalfPx    = 0.5f * fMotionPx;
++            const FfxFloat32x3 fPrevAt    = HoldBoxMean(false, FfxInt32x2(floor(FfxFloat32x2(iPxPos) + 0.5f + fHalfPx)));
++            const FfxFloat32x3 fCurrAt    = HoldBoxMean(true, FfxInt32x2(floor(FfxFloat32x2(iPxPos) + 0.5f - fHalfPx)));
++#else
++            const FfxFloat32x3 fPrevAt    = fPrevColorGame.fRaw;
++            const FfxFloat32x3 fCurrAt    = fCurrColorGame.fRaw;
++#endif
++#else
++            const FfxFloat32x3 fStillTest = fStill;
++            const FfxFloat32   fDu        = 255.0f * HoldMax3(abs(fPrevHere - fCurrHere));
++            const FfxFloat32x3 fPrevAt    = fPrevColorGame.fRaw;
++            const FfxFloat32x3 fCurrAt    = fCurrColorGame.fRaw;
++#endif
++            const FfxFloat32   fDevPrev  = 255.0f * HoldMax3(abs(fPrevAt - fStillTest));
++            const FfxFloat32   fDevCurr  = 255.0f * HoldMax3(abs(fCurrAt - fStillTest));
++            const FfxBoolean   bVisPrev  = fDisocclusionFactor.x > 0.0f && fPrevColorGame.fBilinearWeightSum > 0.0f;
++            const FfxBoolean   bVisCurr  = fDisocclusionFactor.y > 0.0f && fCurrColorGame.fBilinearWeightSum > 0.0f;
++            const FfxFloat32x3 fHeld     = (fDu < FFX_FRAMEINTERPOLATION_HOLD_BLEND) ? fStill : fCurrHere;
++            FfxBoolean   bHold = false;
++            FfxFloat32x3 fHoldColor = fHeld;
++            if (fDu < FFX_FRAMEINTERPOLATION_HOLD_STILL
++#if FFX_FRAMEINTERPOLATION_HOLD_BOX
++                && HoldBoxDifference(FfxInt32x2(iPxPos)) < FFX_FRAMEINTERPOLATION_HOLD_SAD
++#endif
++                )
++            {
++                if (bVisPrev && bVisCurr)
++                {
++                    const FfxFloat32 fDw = 255.0f * HoldMax3(abs(fPrevAt - fCurrAt));
++                    if (fDw > FFX_FRAMEINTERPOLATION_HOLD_BOTH_DW && fDu < FFX_FRAMEINTERPOLATION_HOLD_BOTH_RATIO * fDw)
++                    {
++                        bHold = true;
++                        if (ffxMin(fDevPrev, fDevCurr) < ffxMax(1.5f * fDu, FFX_FRAMEINTERPOLATION_HOLD_PICK))
++                        {
++                            fHoldColor = (fDevPrev < fDevCurr) ? fPrevColorGame.fRaw : fCurrColorGame.fRaw;
++                        }
++                    }
++                }
++                else if (bVisPrev || (!gameMv.bPosOutside && fPrevColorGame.fBilinearWeightSum > 0.0f) ||
++                         (!bVisCurr && !gameMv.bNegOutside && fCurrColorGame.fBilinearWeightSum > 0.0f))
++                {
++                    // One sample rejected (FSR_STILL: the previous frame's lands on the car; or the current frame's is off
++                    // screen, the bottom band while driving), or both, which FSR inpaints. Not where the previous frame's
++                    // sample is off screen and the current frame's alone is used (an edge the picture comes in from, where
++                    // nothing was there before). Held where the sample that is used, the previous frame's if only it is
++                    // accepted and else the current frame's, differs from the still content here by more than ONE_DEV and
++                    // the frames here by less than ONE_RATIO of that
++                    const FfxBoolean bPrevUsed = bVisPrev && !bVisCurr;
++                    const FfxFloat32 fDevUsed  = bPrevUsed ? fDevPrev : fDevCurr;
++                    bHold = (bPrevUsed || fCurrColorGame.fBilinearWeightSum > 0.0f) && fDevUsed > FFX_FRAMEINTERPOLATION_HOLD_ONE_DEV &&
++                            fDu < FFX_FRAMEINTERPOLATION_HOLD_ONE_RATIO * fDevUsed;
++                }
++            }
++            if (bHold)
++            {
++                fInterpolatedColor = fHoldColor;
++                fInPaintingWeight  = 0.0f;
++            }
++        }
++    }
++#endif
+ #if defined(FFX_FRAMEINTERPOLATION_HUD_FALLBACK)
+     if (bHudFallback)
+diff --git a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h
+index 383dfd2..cab77c8 100644
+--- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h
++++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h
+@@ -910,3 +910,116 @@ FfxFloat32x2 LoadInputMotionVector(FfxInt32x2 iPxDilatedMotionVectorPos)
+ #endif
+ 
++#if defined(FFX_FRAMEINTERPOLATION_HOLD)
++    // FSR_HOLD's thresholds (ffx-hold.patch). Colour differences are codes of 255 of the stored signal (the largest
++    // channel), the same numbers for SDR and for HDR's 10-bit PQ words (set on SDR captures; HDR is not tested on a
++    // shadow), depths in metres, motion in display pixels a frame.
++#ifndef FFX_FRAMEINTERPOLATION_HOLD_NEAR
++#define FFX_FRAMEINTERPOLATION_HOLD_NEAR          24.0f   // the field entry's surface nearer than this
++#endif
++#ifndef FFX_FRAMEINTERPOLATION_HOLD_SURFACE_LO
++#define FFX_FRAMEINTERPOLATION_HOLD_SURFACE_LO    0.82f   // the current depth here within these factors of it (- 0.1 m, + 0.25 m)
++#endif
++#ifndef FFX_FRAMEINTERPOLATION_HOLD_SURFACE_HI
++#define FFX_FRAMEINTERPOLATION_HOLD_SURFACE_HI    1.22f
++#endif
++#ifndef FFX_FRAMEINTERPOLATION_HOLD_INPAINTED
++#define FFX_FRAMEINTERPOLATION_HOLD_INPAINTED     0       // 1: an inpainted field entry may pass the gate too
++#endif
++#ifndef FFX_FRAMEINTERPOLATION_HOLD_MOTION
++#define FFX_FRAMEINTERPOLATION_HOLD_MOTION        16.0f   // the game's motion here at least this (display px, whole frame)
++#endif
++#ifndef FFX_FRAMEINTERPOLATION_HOLD_STILL
++#define FFX_FRAMEINTERPOLATION_HOLD_STILL         32.0f   // du: the two frames at this pixel differ by less
++#endif
++#ifndef FFX_FRAMEINTERPOLATION_HOLD_BOTH_DW
++#define FFX_FRAMEINTERPOLATION_HOLD_BOTH_DW       16.0f   // both samples: they differ by more than this
++#endif
++#ifndef FFX_FRAMEINTERPOLATION_HOLD_BOTH_RATIO
++#define FFX_FRAMEINTERPOLATION_HOLD_BOTH_RATIO    0.40f   // ... and du below this share of their difference
++#endif
++#ifndef FFX_FRAMEINTERPOLATION_HOLD_PICK
++#define FFX_FRAMEINTERPOLATION_HOLD_PICK          16.0f   // the sample nearer the still content is taken within max(this, 1.5 du)
++#endif
++#ifndef FFX_FRAMEINTERPOLATION_HOLD_ONE_DEV
++#define FFX_FRAMEINTERPOLATION_HOLD_ONE_DEV       12.0f   // one sample: it differs from the still content by more than this
++#endif
++#ifndef FFX_FRAMEINTERPOLATION_HOLD_ONE_RATIO
++#define FFX_FRAMEINTERPOLATION_HOLD_ONE_RATIO     0.40f   // ... and du below this share of that difference
++#endif
++#ifndef FFX_FRAMEINTERPOLATION_HOLD_BOX
++#define FFX_FRAMEINTERPOLATION_HOLD_BOX           2       // du and the deviations on the means of 3 x 3 pixels this far apart (0: the pixel)
++#endif
++#ifndef FFX_FRAMEINTERPOLATION_HOLD_DEVBOX
++#define FFX_FRAMEINTERPOLATION_HOLD_DEVBOX        1       // 1: the samples' deviations on the means of 3 x 3 pixels around them too (moving foliage is not "held")
++#endif
++#ifndef FFX_FRAMEINTERPOLATION_HOLD_SAD
++#define FFX_FRAMEINTERPOLATION_HOLD_SAD           12.0f   // ... and the frames' pixel-by-pixel difference there below this (HoldBoxDifference)
++#endif
++#ifndef FFX_FRAMEINTERPOLATION_HOLD_BLEND
++#define FFX_FRAMEINTERPOLATION_HOLD_BLEND         10.0f   // held: the blend of the frames here below this du, else the current pixel
++#endif
++
++    FfxFloat32 HoldMax3(FFX_PARAMETER_IN FfxFloat32x3 v)
++    {
++        return ffxMax3(v.x, v.y, v.z);
++    }
++
++    // FSR_HOLD's gate: one bit per render texel, words of 8 x 4 texels (bit 8 * row + column), rows of
++    // ceil(render width / 8) words; fi_disocclusion_mask writes it, fi_interpolate reads it. A buffer, not a texture:
++    // one more texture would not fit fi_interpolate_atlas_hudfall's descriptor table (752 bytes of 768).
++    FfxUInt32 HoldGateRowWords()
++    {
++        return (FfxUInt32(RenderSize().x) + 7) / 8;
++    }
++#endif
++#if defined(FFX_FRAMEINTERPOLATION_BIND_UAV_HOLD_GATE)
++    RWStructuredBuffer<FfxUInt32> rw_hold_gate FFX_DECLARE_UAV(FFX_FRAMEINTERPOLATION_BIND_UAV_HOLD_GATE);
++
++    void StoreHoldGate(FFX_PARAMETER_IN FfxUInt32 uIndex, FFX_PARAMETER_IN FfxUInt32 uWord)
++    {
++        rw_hold_gate[uIndex] = uWord;
++    }
++#endif
++#if defined(FFX_FRAMEINTERPOLATION_BIND_SRV_HOLD_GATE)
++    StructuredBuffer<FfxUInt32> r_hold_gate FFX_DECLARE_SRV(FFX_FRAMEINTERPOLATION_BIND_SRV_HOLD_GATE);
++
++    FfxBoolean LoadHoldGate(FFX_PARAMETER_IN FfxInt32x2 iRenderPos)
++    {
++        const FfxUInt32x2 uPos = FfxUInt32x2(clamp(iRenderPos, FfxInt32x2(0, 0), RenderSize() - FfxInt32x2(1, 1)));
++        return ((r_hold_gate[(uPos.y >> 2) * HoldGateRowWords() + (uPos.x >> 3)] >> ((uPos.y & 3) * 8 + (uPos.x & 7))) & 1) != 0;
++    }
++
++    // the mean of 3 x 3 pixels of a frame, HOLD_BOX apart, around a display pixel (clamped to the screen)
++    FfxFloat32x3 HoldBoxMean(FFX_PARAMETER_IN FfxBoolean bCurrent, FFX_PARAMETER_IN FfxInt32x2 iCentre)
++    {
++        FfxFloat32x3 fSum = FfxFloat32x3(0.0f, 0.0f, 0.0f);
++        for (FfxInt32 iY = -1; iY <= 1; iY++)
++        {
++            for (FfxInt32 iX = -1; iX <= 1; iX++)
++            {
++                const FfxInt32x2 iAt = clamp(iCentre + FFX_FRAMEINTERPOLATION_HOLD_BOX * FfxInt32x2(iX, iY), FfxInt32x2(0, 0), FfxInt32x2(DisplaySize()) - FfxInt32x2(1, 1));
++                fSum += bCurrent ? LoadCurrentBackbuffer(iAt) : LoadPreviousBackbuffer(iAt);
++            }
++        }
++        return fSum * (1.0f / 9.0f);
++    }
++
++    // the mean over the same 3 x 3 pixels of the two frames' difference, pixel by pixel (largest channel, codes of 255):
++    // small where the picture stands still, also under a shadow over a road's fine grain; large in moving foliage, whose
++    // means alone may agree
++    FfxFloat32 HoldBoxDifference(FFX_PARAMETER_IN FfxInt32x2 iCentre)
++    {
++        FfxFloat32 fSum = 0.0f;
++        for (FfxInt32 iY = -1; iY <= 1; iY++)
++        {
++            for (FfxInt32 iX = -1; iX <= 1; iX++)
++            {
++                const FfxInt32x2 iAt = clamp(iCentre + FFX_FRAMEINTERPOLATION_HOLD_BOX * FfxInt32x2(iX, iY), FfxInt32x2(0, 0), FfxInt32x2(DisplaySize()) - FfxInt32x2(1, 1));
++                fSum += HoldMax3(abs(LoadCurrentBackbuffer(iAt) - LoadPreviousBackbuffer(iAt)));
++            }
++        }
++        return 255.0f / 9.0f * fSum;
++    }
++#endif
++
+ #endif // #if defined(FFX_GPU)
+diff --git a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_disocclusion_mask.h b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_disocclusion_mask.h
+index 89f9ab0..876146d 100644
+--- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_disocclusion_mask.h
++++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_disocclusion_mask.h
+@@ -26,4 +26,9 @@
+ FFX_STATIC const FfxFloat32 DepthClipBaseScale = 1.0f;
+ 
++#if defined(FFX_FRAMEINTERPOLATION_HOLD)
++// FSR_HOLD's gate for this texel (ffx_frameinterpolation.h's hold), stored by the pass as one bit
++static FfxUInt32 g_uHoldGate = 0;
++#endif
++
+ FfxFloat32 ComputeSampleDepthClip(FfxInt32x2 iPxSamplePos, FfxFloat32 fPreviousDepth, FfxFloat32 fPreviousDepthBilinearWeight, FfxFloat32 fCurrentDepthViewSpace)
+ {
+@@ -126,4 +131,28 @@ void computeDisocclusionMask(FfxInt32x2 iPxPos)
+     LoadInpaintedGameFieldMv(fDepthUv, gameMv);
+ 
++#if defined(FFX_FRAMEINTERPOLATION_HOLD)
++    // FSR_HOLD's gate, the part that needs depth (fi_interpolate binds none): the field entry here belongs to a near
++    // surface (its high priority encodes the view depth, P = HIGH_MAX / (1 + z^0.33), as in the still-occluder test),
++    // and the current frame shows that same surface at this texel (its dilated depth within the entry's, by ratio and
++    // offset). Beside a still character the sky's entry is far, and a near pole's entry over sky is not the surface
++    // the current frame has here: neither is held. This chain has no previous-frame depth of its own (the reconstructed
++    // one is the current depth scattered), so the test is on the current frame alone.
++    {
++        g_uHoldGate = 0;
++        if (gameMv.bValid || (FFX_FRAMEINTERPOLATION_HOLD_INPAINTED && gameMv.bInPainted))
++        {
++            const FfxFloat32 fPriority   = gameMv.uHighPriorityFactor * FfxFloat32(PRIORITY_HIGH_MAX) + 0.5f;
++            const FfxFloat32 fEntryViewZ = ffxPow(ffxMax(FfxFloat32(PRIORITY_HIGH_MAX) / fPriority - 1.0f, 0.0f), 1.0f / 0.33f);
++            const FfxFloat32 fHereViewZ  = abs(ConvertFromDeviceDepthToViewSpace(LoadDilatedDepth(iPxPos)));
++            if (fEntryViewZ < FFX_FRAMEINTERPOLATION_HOLD_NEAR &&
++                fHereViewZ > fEntryViewZ * FFX_FRAMEINTERPOLATION_HOLD_SURFACE_LO - 0.1f &&
++                fHereViewZ < fEntryViewZ * FFX_FRAMEINTERPOLATION_HOLD_SURFACE_HI + 0.25f)
++            {
++                g_uHoldGate = 1;
++            }
++        }
++    }
++#endif
++
+ #if defined(FFX_FRAMEINTERPOLATION_SILHOUETTE)
+     // No current-frame pixel reached this texel (the depth estimate is still the clear value, "infinitely far"): it
+diff --git a/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_disocclusion_mask_pass.hlsl b/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_disocclusion_mask_pass.hlsl
+index f5f94fb..e6868be 100644
+--- a/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_disocclusion_mask_pass.hlsl
++++ b/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_disocclusion_mask_pass.hlsl
+@@ -33,4 +33,7 @@
+ 
+ #define FFX_FRAMEINTERPOLATION_BIND_UAV_DISOCCLUSION_MASK                       0
++#if defined(FFX_FRAMEINTERPOLATION_HOLD)
++#define FFX_FRAMEINTERPOLATION_BIND_UAV_HOLD_GATE                               1
++#endif
+ 
+ #define FFX_FRAMEINTERPOLATION_BIND_CB_FRAMEINTERPOLATION                       0
+@@ -53,8 +56,33 @@
+ #endif // #ifndef FFX_FRAMEINTERPOLATION_NUM_THREADS
+ 
++#if defined(FFX_FRAMEINTERPOLATION_HOLD)
++// the hold gate (ffx_frameinterpolation_disocclusion_mask.h) of the group's 8 x 8 texels as two words, rows 0..3 and
++// 4..7, bit 8 * row + column: gathered in LDS behind a barrier (lavapipe's waves are narrower than 32 lanes, so no ballot)
++groupshared FfxUInt32 s_uHoldGate[64];
++#endif
++
+ FFX_FRAMEINTERPOLATION_NUM_THREADS
+ FFX_FRAMEINTERPOLATION_EMBED_ROOTSIG_CONTENT
++#if defined(FFX_FRAMEINTERPOLATION_HOLD)
++void CS(FfxInt32x2 iPxPos : SV_DispatchThreadID, FfxInt32x2 iGroupPos : SV_GroupID, FfxInt32x2 iLocalPos : SV_GroupThreadID)
++{
++    computeDisocclusionMask(iPxPos);
++    const FfxInt32 iLocal = iLocalPos.y * 8 + iLocalPos.x;
++    s_uHoldGate[iLocal] = g_uHoldGate;
++    GroupMemoryBarrierWithGroupSync();
++    if ((iLocal & 31) == 0)
++    {
++        FfxUInt32 uWord = 0;
++        for (FfxInt32 i = 0; i < 32; i++)
++        {
++            uWord |= s_uHoldGate[iLocal + i] << FfxUInt32(i);
++        }
++        StoreHoldGate(FfxUInt32((iGroupPos.y * 2 + (iLocal >> 5)) * HoldGateRowWords() + iGroupPos.x), uWord);
++    }
++}
++#else
+ void CS(FfxInt32x2 iPxPos : SV_DispatchThreadID)
+ {
+     computeDisocclusionMask(iPxPos);
+ }
++#endif
+diff --git a/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_pass.hlsl b/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_pass.hlsl
+index 93025fa..1381721 100644
+--- a/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_pass.hlsl
++++ b/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_pass.hlsl
+@@ -41,4 +41,10 @@
+ 
+ #define FFX_FRAMEINTERPOLATION_BIND_CB_FRAMEINTERPOLATION                       0
++#if defined(FFX_FRAMEINTERPOLATION_HOLD)
++#if defined(FFX_FRAMEINTERPOLATION_STILL_SHADOW)
++#error FSR_HOLD and FSR_SHADOW use the same binding: not built together
++#endif
++#define FFX_FRAMEINTERPOLATION_BIND_SRV_HOLD_GATE                               11
++#endif
+ 
+ #include "frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h"

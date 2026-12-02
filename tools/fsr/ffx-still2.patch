@@ -1,0 +1,80 @@
+Changes to AMD FidelityFX SDK v2.4.0's FSR shader sources (MIT, see the SDK's docs/license.md), on top of
+ffx-glslang.patch, ffx-dm.patch and ffx-still.patch (with or without ffx-sil.patch, ffx-atlas.patch and ffx-hold.patch;
+their hunks are elsewhere). tools/fsr/build.py applies this to the SDK only when one of the groups "fisilstill2",
+"fiasilstill2", "fisilstill2h" or "fiasilstill2h" is asked for (FSR_STILL=2).
+
+FSR_STILL=2: ffx-still.patch's test with the sample's vector judged by its projection on this texel's motion instead of
+by its length. The test of FSR_STILL=1 demands that the current frame's vector at the previous frame's sample be
+shorter than 0.15 of this texel's half vector: a car that slides a few texels sideways on screen at a low road speed
+fails it, and a copy of the plate stays below the bumper (the owner's recording of run 68, at an intersection). Here
+the thing at the sample has less than 0.2 of this texel's motion along it and the half vector is above 4 render texels
+(the texel's own vector is not asked by default: STILL2_OWN). That is the velocity check of Swordpdf/ps5-mvfg's
+fi_resolve.comp (arctco), reimplemented, not copied. The depth test (1.25 times the entry's depth) stays as it is, and
+an inpainted field entry still skips the test (both are defines here, set by the measurements in stream-measure.md,
+"FSR_STILL=2"). Everything is behind FFX_FRAMEINTERPOLATION_STILL_OCCLUDER2 (with FFX_FRAMEINTERPOLATION_STILL_OCCLUDER);
+without it the shaders preprocess to the same text. Only fi_disocclusion_mask changes.
+
+diff --git a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_disocclusion_mask.h b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_disocclusion_mask.h
+index 89f9ab0..7638f92 100644
+--- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_disocclusion_mask.h
++++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_disocclusion_mask.h
+@@ -181,4 +181,20 @@ void computeDisocclusionMask(FfxInt32x2 iPxPos)
+ 
+ #if defined(FFX_FRAMEINTERPOLATION_STILL_OCCLUDER)
++#if defined(FFX_FRAMEINTERPOLATION_STILL_OCCLUDER2)
++#ifndef FFX_FRAMEINTERPOLATION_STILL2_MOTION
++#define FFX_FRAMEINTERPOLATION_STILL2_MOTION    4.0f    // half vector, render texels
++#endif
++#ifndef FFX_FRAMEINTERPOLATION_STILL2_OWN
++#define FFX_FRAMEINTERPOLATION_STILL2_OWN       0       // 1: this texel's own dilated vector must carry a quarter of the motion
++#endif
++#ifndef FFX_FRAMEINTERPOLATION_STILL2_INPAINTED
++#define FFX_FRAMEINTERPOLATION_STILL2_INPAINTED 0
++#endif
++#ifndef FFX_FRAMEINTERPOLATION_STILL_DEPTH
++#define FFX_FRAMEINTERPOLATION_STILL_DEPTH      1.25f
++#endif
++#else
++#define FFX_FRAMEINTERPOLATION_STILL_DEPTH      1.25f
++#endif
+     // The previous frame's sample lands on something that stands still on screen (the car a chase camera follows, a
+     // third-person character) while the surface of this texel's vector moves: that thing was at the sample in the
+@@ -192,5 +208,11 @@ void computeDisocclusionMask(FfxInt32x2 iPxPos)
+     // entry's high priority encodes, getPriorityFactorFromViewSpaceDepth: P = HIGH_MAX / (1 + z^0.33)). Then the
+     // previous frame is rejected.
++#if defined(FFX_FRAMEINTERPOLATION_STILL_OCCLUDER2)
++    // FSR_STILL=2: the same where the field entry here is inpainted (a hole of the field, e.g. the band the road leaves
++    // the screen through), with the entry's inpainted priority as its depth
++    if ((gameMv.bValid && !gameMv.bInPainted) || (FFX_FRAMEINTERPOLATION_STILL2_INPAINTED && gameMv.bInPainted))
++#else
+     if (gameMv.bValid && !gameMv.bInPainted)
++#endif
+     {
+         const FfxFloat32x2 fHalfVectorPx = gameMv.fMotionVector * FfxFloat32x2(RenderSize());
+@@ -199,10 +221,25 @@ void computeDisocclusionMask(FfxInt32x2 iPxPos)
+         {
+             const FfxFloat32x2 fStillVectorPx = LoadDilatedMotionVector(iStillPos) * 0.5f * FfxFloat32x2(RenderSize());
++#if defined(FFX_FRAMEINTERPOLATION_STILL_OCCLUDER2)
++            // FSR_STILL=2: by the projection on this texel's motion, not by length. The thing at the sample has less than
++            // 0.2 of this texel's motion along it, and the motion is more than 4 render texels (half vector); with
++            // STILL2_OWN also this texel's own dilated vector must carry a quarter of it (off: it kept the previous frame
++            // at the car's lower rim, where the texel is the car's and the field entry the road's). A car that
++            // slides a few texels sideways on screen (turning, braking, the camera lagging) at a low road speed fails the
++            // length test and kept the previous frame: a copy of the plate below the bumper at an intersection (run 68).
++            // The test by projection is the velocity check of Swordpdf/ps5-mvfg's fi_resolve.comp (arctco), reimplemented.
++            const FfxFloat32x2 fHereVectorPx = LoadDilatedMotionVector(iPxPos) * 0.5f * FfxFloat32x2(RenderSize());
++            const FfxFloat32   fHalf2        = dot(fHalfVectorPx, fHalfVectorPx);
++            if (fHalf2 > FFX_FRAMEINTERPOLATION_STILL2_MOTION * FFX_FRAMEINTERPOLATION_STILL2_MOTION &&
++                (!FFX_FRAMEINTERPOLATION_STILL2_OWN || dot(fHereVectorPx, fHalfVectorPx) > 0.25f * fHalf2) &&
++                dot(fStillVectorPx, fHalfVectorPx) < 0.20f * fHalf2)
++#else
+             if (length(fStillVectorPx) < 0.15f * length(fHalfVectorPx) && length(fHalfVectorPx - fStillVectorPx) > 4.0f)
++#endif
+             {
+                 const FfxFloat32 fPriority   = gameMv.uHighPriorityFactor * FfxFloat32(PRIORITY_HIGH_MAX) + 0.5f;
+                 const FfxFloat32 fEntryViewZ = ffxPow(ffxMax(FfxFloat32(PRIORITY_HIGH_MAX) / fPriority - 1.0f, 0.0f), 1.0f / 0.33f);
+                 const FfxFloat32 fStillViewZ = abs(ConvertFromDeviceDepthToViewSpace(LoadDilatedDepth(iStillPos)));
+-                if (fStillViewZ <= 1.25f * fEntryViewZ)
++                if (fStillViewZ <= FFX_FRAMEINTERPOLATION_STILL_DEPTH * fEntryViewZ)
+                 {
+                     fDisocclusionMask.x = 0.0f;
