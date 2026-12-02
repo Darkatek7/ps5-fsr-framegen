@@ -147,12 +147,15 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   each list's dilated depth and vectors at half the render size, RGBA16F, one image a history variant, for the next
   list, tagged by the list stamp; nothing reads it yet; 17 MiB, so the default HUD capture no longer fits and an
   `FSR_CAP` must be named; `FSR_CAP=prevz` and `check-prevz.py`; `prevz-model.py` estimates what a velocity test on it
-  would buy below the car; p1, run 70: it holds the previous frame) and `FSR_OF=lite` or `off` (the optical flow without level 0's search and
-  filter, or none at all; pass list only). v0.1.0 (f1) is
+  would buy below the car; p1, run 70: it holds the previous frame), `FSR_OF=lite` or `off` (the optical flow without level 0's search and
+  filter, or none at all; pass list only) and `FSR_BARRIER=lean` or `plan` (with `FSR_SEQ=fg`: a pass ends with a
+  barrier only where a later pass depends on it, and a lighter one; `plan` the same places with the barrier as before;
+  `tools/fsr/barrier.py`, `access.py`; "Fewer barriers" under "GPU time"). v0.1.0 (f1) is
   `FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy FSR_HUD=layer FSR_DM=1 FSR_BORDER=repair FSR_OF=lite`; v0.2.0 (h10) adds
   `FSR_HUDPREV=1 FSR_HUDFALL=1 FSR_SIL=1`. Every test build ends with `listlint.py`, which rebuilds
   the per-frame lists with the injector's own builder on the PC and checks packet framing, every address and every
-  pass's descriptors against its kernel (`--selftest`: 14 injected faults). The default uses the original
+  pass's descriptors against its kernel, and every hazard between two passes against the barriers between them
+  (`--selftest`: 14 injected faults, 20 with `FSR_BARRIER=lean`). The default uses the original
   pass-through hook. Creating
   `/data/lpz/capturar` runs the sequence's capture passes for one frame and makes the injector write its linear
   images and the constant slots to `/data/lpz/fsr/`. `tools/fsr/check-of.py <folder>` (or `check-fi.py`,
@@ -1030,6 +1033,37 @@ Still open before anything useful runs:
   takes 7 to 8 ms with the full flow, 5.4 to 6.0 with `FSR_OF=lite` (the release build), 4.3 to 4.7 without a flow.
   Where it goes is measured pass by pass (above, "GPU time in heavier scenes"); what is left is the interpolation
   (3.8 to 4.4 ms, `fi_interpolate` alone 1.8 to 2.0).
+  - **Fewer barriers** (`FSR_BARRIER=lean`, l1, 2026-12-02; built and linted, not run on the console). Every pass of
+    an LPZ list ended with a CS partial flush and `barrier()` of `main.c` (RELEASE_MEM: GL0 and GL1 invalidated, GL2
+    written back and invalidated; WAIT_REG_MEM on its value): in each of g1's lists 48 drains and 48 GL2 flushes (55
+    with the capture section), one more at the list's start. `tools/fsr/barrier.py` plans on the PC which pass needs
+    one: a pass joins the group since the last barrier unless it touches memory a pass of the group wrote or writes
+    memory one of them read. What a pass touches comes from its bindings and its kernel's SPIR-V (`tools/fsr/access.py`:
+    read, write or both per binding; an alias is the image it lies in, each display buffer one resource, the game's
+    textures read only). The barrier is RADV's for compute to compute on gfx10.3 (Mesa 25.2.8, `radv_cs.c`,
+    `gfx10_cs_emit_cache_flush` with CS_PARTIAL_FLUSH, INV_VCACHE and INV_SCACHE): EVENT_WRITE CS_PARTIAL_FLUSH and
+    ACQUIRE_MEM with GCR_CNTL 0x380 (GLK, GLV, GL1 invalidated: the form every list has begun with), no GL2 operation.
+    The list's last pass and the capture section keep the barrier as before, with the ACQUIRE_MEM behind it (the display
+    and the CPU read memory, not GL2). g1: 33 lean, 1 full and 14 none a list in place of 48 full; one GL2 flush a list
+    in place of 48 (two with the start); 2079 words in place of 2459. Two things differ from RADV and from before: a
+    storage-buffer write is not followed by an L2 invalidate as in RADV's `radv_src_access_flush` (one GPU, GL2 is where
+    all shader traffic meets), and the scalar cache is now invalidated between passes. gfx10's RELEASE_MEM has no field
+    for it, so with the barrier as before `fi_interpolate` reads FSR's counters through a K$ not invalidated since
+    `fi_setup` wrote them (listlint notes 24 such pairs); the counter decides only in the first ten frames after a
+    reset (`< 10`, `== 0` in `ffx_frameinterpolation.h`), so no pixel should change. listlint replays every list's
+    synchronisation, with the capture section and with the NOP over it, and fails a dependent pair without a drain, a
+    read without GLV and GL1 (and GLK for a uniform block or a buffer read through K$) since the drain, or a list end
+    without GL2 writeback; its `--selftest` injects six barrier faults, one of which only the replay without the
+    capture section sees. The lint takes the CS partial flush as a drain (RADV does); on this console every list so far
+    had the RELEASE_MEM and its wait behind it, so the console run is the first test of that. The plan rests on
+    `access.py`: every storage binding it calls read only or unused in the FT kernels was checked against FSR's source
+    (`fi_setup` binds the four vector fields and touches none; the pyramid, search and scale passes only load
+    `rw_optical_flow_input` and `rw_optical_flow_scd_output`). Expected gain: about 0.1 to 0.5 ms (a tiny pass with its
+    full barrier took 1.3 to 10 µs in run 64's profiles; what overlap and a warm GL2 add is not known), not enough by
+    itself for the heavy scenes. The A/B: the "GPU our list" line of l1 against g1, standing and turning (the builds
+    print the same first line; "LSFG lists:" tells them apart, 2079 words against 2459); `check-fg.py --hdr` on the
+    capture siblings as on g1m. `FSR_BARRIER=plan` (l1q) has the plan's places with the barrier as before, to tell the
+    two changes apart. With `FSR_PROF=1` the clocks of a group overlap: compare list totals (`check-prof.py` says so).
 - HDR: FSR's passes must see the same colour the display gets. LPZ's descriptor trick covers reading and writing
   the 10-bit buffers; what FSR needs on top (its HDR and tonemapping settings) is not worked out. Prepare luma has
   a PQ path (transfer function 1, with the display's peak luminance); it is not tried.

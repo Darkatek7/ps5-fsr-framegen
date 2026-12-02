@@ -11,7 +11,8 @@ maximum total and the sum of the passes' means per list. The manifest of the sam
 names every index; indices past the manifest's are the passes mklsfg.py adds (LPZ's overlay and menu).
 
 A pass's time is when its end was seen by the clock, not how long its waves ran: dispatches without a barrier
-between them overlap, and the time of the one that ends later carries both. The clocks are written only after
+between them overlap, and the time of the one that ends later carries both. With FSR_BARRIER=lean or plan most passes
+end without one (the manifest's "barrier" says where), so there the per-pass figures are a group's, not a pass's. The clocks are written only after
 passes outside the capture section, so a capture frame is not profiled apart.
 """
 import json
@@ -54,6 +55,10 @@ def main():
     man = json.load(open(a[1]))
     if not man.get('prof'):
         print('note: the manifest is not of an FSR_PROF build; the indices may not match')
+    if man.get('barrier'):
+        print('note: FSR_BARRIER=%s: only %s; the clocks of one group overlap, so per pass the figures are not comparable '
+              'with a build without it (compare the list total, or the list clocks of the play builds)' % (
+                  man['barrier']['mode'], ', '.join('h%d %d barriers' % (x['variant'], x['lean'] + x['full']) for x in man['barrier']['lists'])))
     names = {p['index']: p for p in man.get('passes', [])}
     lists = total['lists']
     by = defaultdict(float)

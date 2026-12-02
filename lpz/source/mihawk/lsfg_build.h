@@ -34,6 +34,17 @@ static const struct lp_pipe LP50, LP65, LP75, LQ50, LPCAP, VGP, LH50, LG50;
 #include "uphook.h"   /* tools/fsr: the copy's control area */
 #include "fsr_copy.h" /* out/fsr, written by tools/fsr/sequence.py: its images and passes */
 #endif
+#ifdef FSR_BARRIER_LEAN
+/* FSR_BARRIER=lean: the barrier each pass of the FT sequence ends with, per history variant, as tools/fsr/barrier.py
+ * planned it on the PC from the passes' bindings (out/fsr/fsr_barrier.h): 0 none (the next pass touches nothing its
+ * group wrote and writes nothing it read), 1 lean, 2 full (lp_bar below). Capture passes and every other list
+ * (MihawkGen's, the "game only" lists) end with the barrier as before. tools/fsr/listlint.py checks the hazards.
+ * FSR_BARRIER=plan (-DFSR_BARRIER_PLAN on top): the same places, each barrier the one as before. */
+#include "fsr_barrier.h"
+_Static_assert(sizeof FSR_BAR[0] == sizeof FT_PASSES / sizeof FT_PASSES[0], "fsr_barrier.h was planned for another sequence");
+#define LP_BAR_ASIS 3                    /* the barrier as before: CS partial flush, main.c's barrier() */
+static uint8_t g_lp_bar = LP_BAR_ASIS;   /* the barrier the next lp_emit ends with; back to LP_BAR_ASIS after it */
+#endif
 #endif
 /* types: 1..3 = performance 50/65/75%, 4 = quality 50% */
 static const struct lp_pipe *const LP_PIPES[] = {&LP50, &LP65, &LP75, &LQ50, &LPCAP, &VGP, &LH50, &LG50, &MG   /* 5 capture, 6 game vectors, 7 hybrid, 8 Lossless + Guard */
@@ -143,6 +154,30 @@ static void lp_build_table(uint32_t *t, const struct lp_pass *p, int k) {
     else { lp_image_desc(d, ref, k); at += 32; }
   }
 }
+#if defined(LPZ_FSR) && defined(FSR_BARRIER_LEAN)
+/* The packet forms are RADV's for a compute-to-compute barrier on gfx10.3 (Mesa 25.2.8, radv_cs.c,
+ * gfx10_cs_emit_cache_flush, with RADV_CMD_FLAG_CS_PARTIAL_FLUSH | INV_VCACHE | INV_SCACHE):
+ *   EVENT_WRITE CS_PARTIAL_FLUSH (event 7, index 4): the CP waits until every dispatch before has finished;
+ *   ACQUIRE_MEM, GCR_CNTL = GLK_INV (bit 7) | GLV_INV (bit 8) | GL1_INV (bit 9), the form the list's start has always
+ *     used: the scalar cache (FSR's counters are read with s_buffer_load), the per-CU vector cache and GL1 drop what
+ *     they hold, so the next pass reads what the drained ones wrote. Their writes are in GL2, which every CU reads
+ *     through: no GL2 writeback or invalidate (RELEASE_MEM's GL2_WB/GL2_INV) between passes.
+ * lean: the two. full: the CS partial flush, main.c's barrier() (RELEASE_MEM with GL2 written back and invalidated, and
+ * WAIT_REG_MEM on its value: the display and the CPU read memory, not GL2), then the ACQUIRE_MEM, because RELEASE_MEM
+ * of gfx10 has no field for the scalar cache. */
+static uint32_t *lp_bar(uint32_t *at, uint64_t mk, uint32_t val) {
+  uint8_t b = g_lp_bar; g_lp_bar = LP_BAR_ASIS;
+  if (b == 0) return at;
+#ifdef FSR_BARRIER_PLAN
+  b = LP_BAR_ASIS;   /* FSR_BARRIER=plan: the plan's places with the barrier as before (to tell the two changes apart) */
+#endif
+  at[0] = 0xc0000000u | (0x46u << 8); at[1] = 0x407u; at += 2;
+  if (b != 1) at = barrier(at, mk, val);
+  if (b == LP_BAR_ASIS) return at;
+  at[0] = 0xc0065800u; at[1] = 0; at[2] = 0xffffffffu; at[3] = 0xffffffu; at[4] = 0; at[5] = 0; at[6] = 0xa; at[7] = (1u << 7) | (1u << 8) | (1u << 9);
+  return at + 8;
+}
+#endif
 static uint32_t *lp_emit(uint32_t *at, const struct lp_pass *p, uint64_t table, uint64_t mk, uint32_t val, const uint32_t *push, int npush) {
   const struct lp_kernel *kk = &g_lp->kernels[p->k];
   uint64_t cva = g_va + kk->off;                         /* code at the start of the allocation */
@@ -160,8 +195,12 @@ static uint32_t *lp_emit(uint32_t *at, const struct lp_pass *p, uint64_t table, 
   at = sh(at, 0xb900, n, v);
   at[0] = 0xc0000000u | (3u << 16) | (0x15u << 8);
   at[1] = p->gx; at[2] = p->gy; at[3] = 1; at[4] = 0x1u | 0x40u | 0x8000u; at += 5;
+#if defined(LPZ_FSR) && defined(FSR_BARRIER_LEAN)
+  return lp_bar(at, mk, val);
+#else
   at[0] = 0xc0000000u | (0x46u << 8); at[1] = 0x407u; at += 2;
   return barrier(at, mk, val);
+#endif
 }
 #if defined(LPZ_FSR) && defined(FSR_HOOK_COPY)
 /* FSR_HOOK=copy: the tags of both copy images (struct fsr_cp_gpu.tag) and the GPU clock into a struct fsr_cp_flip */
@@ -246,8 +285,17 @@ static uint32_t lp_build_stream(uint32_t *w, int k, int h, int solo, uint32_t *o
     if (!solo && !ts_mid && p->push[0] == 0xEEEE0001u) { at = gpu_ts(at, mk + 0x208); ts_mid = 1; }   /* time: start of the part with vectors */
     if (p->cap == 2 && g_lp->xpush) { at = lp_emit(at, p, table, mk, val++, g_lp->xpush + 8 * i, npush); continue; }   /* MihawkGen: fixed push */
     if (p->cap && !cap[0]) cap[0] = (uint32_t)(at - w);              /* start of the capture section */
+#if defined(LPZ_FSR) && defined(FSR_BARRIER_LEAN)
+    /* FSR_BARRIER=lean: the plan leaves the capture section out (the injector puts a NOP over it outside a capture
+     * frame); the section begins with every pass before it done and each of its passes ends with the full barrier */
+    int cap_first = p->cap && cap[0] == (uint32_t)(at - w);
+    if (cap_first && g_lp == &FT) { g_lp_bar = 2; at = lp_bar(at, mk, val++); }
+#define LP_CAP_FIRST cap_first
+#else
+#define LP_CAP_FIRST (p->cap && cap[0] == (uint32_t)(at - w))
+#endif
 #if defined(LPZ_FSR) && defined(FSR_HOOK_COPY)
-    if (p->cap && cap[0] == (uint32_t)(at - w) && g_lp == &FT) {  /* the copies' tags as the capture found them (in the section) */
+    if (LP_CAP_FIRST && g_lp == &FT) {  /* the copies' tags as the capture found them (in the section) */
       at = fsr_cp_tags(at, cpctl, cpctl + FSR_CP_CAPREC);
 #ifdef FSR_CP_FEED  /* FSR_MV=copy: and this list's own record from its start, which later lists overwrite: whether a copy
                      * landed while FSR's passes read the copy image (tools/fsr/check-copy.py) */
@@ -259,6 +307,10 @@ static uint32_t lp_build_stream(uint32_t *w, int k, int h, int solo, uint32_t *o
 #endif
     }
 #endif
+#undef LP_CAP_FIRST
+#if defined(LPZ_FSR) && defined(FSR_BARRIER_LEAN)
+    if (g_lp == &FT && !solo) g_lp_bar = p->cap ? 2 : FSR_BAR[h][i];   /* the barrier this pass ends with (lp_bar) */
+#endif
     uint32_t pext[6] = {2560, 1440, 0, 0, 0, 0};
     if (npush > 0 && npush <= 6) for (int j = 0; j < npush; j++) {    /* size of the game's texture, replaced on the fly */
       uint32_t v = p->push[j]; pext[j] = v == 0xEEEE0001u ? g_ext_w[0] : v == 0xEEEE0002u ? g_ext_h[0] : v;
@@ -269,7 +321,9 @@ static uint32_t lp_build_stream(uint32_t *w, int k, int h, int solo, uint32_t *o
     at = lp_emit(at, p, table, mk, val++, npush == 6 ? p->push : npush == 2 ? pext : zero3, npush);   /* boxcopy: 6 fixed push */
     if (p->cap) cap[1] = (uint32_t)(at - w) - cap[0];
 #if defined(LPZ_FSR) && defined(FSR_PROF)
-    /* FSR_PROF=1: the GPU clock once this pass is done (lp_emit ended with a barrier), at its index: tools/fsr/upinject.h */
+    /* FSR_PROF=1: the GPU clock once this pass is done (lp_emit ended with a barrier), at its index: tools/fsr/upinject.h.
+     * With FSR_BARRIER=lean a pass can end without one: the clock is then the end-of-pipe event's, written once the work
+     * before it is done, and the passes of one group overlap (tools/fsr/check-prof.py says so) */
     if (!solo && g_lp == &FT && !p->cap) at = gpu_ts(at, mk + FSR_PROF_AREA + 8ull * i);
 #endif
     if (npush == 3 && *ovn < 3) ov[(*ovn)++] = (uint32_t)(g_push_at - w);

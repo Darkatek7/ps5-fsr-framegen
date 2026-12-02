@@ -92,6 +92,11 @@
 #                                           again whenever it is not (tools/fsr/gateinject.h; injector only)
 #   ... FSR_MV=copy FSR_GATE=1 ...          a list that finds no fresh copy shows the current frame instead of FSR's picture
 #                                           on zero vectors (gate_copy.comp, one pass; check-gate.py)
+#   FSR_SEQ=fg ... FSR_BARRIER=lean ...     a pass ends with a barrier only where a later one depends on it, and that barrier
+#                                           drains and invalidates GL0, GL1 and the scalar cache without flushing GL2; the
+#                                           list's end and the capture section as before (tools/fsr/barrier.py plans it,
+#                                           listlint.py checks every hazard, and its --selftest runs on the build).
+#                                           FSR_BARRIER=plan: the same places, each barrier the one as before
 #   With FSR_MV=copy the injector arms the copy by itself (step 6: c6) and the list clears the copy image after use;
 #   FSR_AUTO=0 FSR_CLEAR=0 ...              leave either out: trigger files as in c5, no clear and no fresh records
 #                                           the default hook copies its inputs and forwards the call
@@ -230,6 +235,15 @@ for v in FSR_AUTO FSR_CLEAR; do
     *) echo "$v: 0, 1 or nothing" >&2; exit 1 ;;
   esac
 done
+BAR_DEF=
+case "${FSR_BARRIER:-}" in
+  lean) BAR_DEF=-DFSR_BARRIER_LEAN
+        test "${FSR_SEQ:-}" = fg || { echo "FSR_BARRIER=lean needs FSR_SEQ=fg" >&2; exit 1; } ;;
+  plan) BAR_DEF="-DFSR_BARRIER_LEAN -DFSR_BARRIER_PLAN"
+        test "${FSR_SEQ:-}" = fg || { echo "FSR_BARRIER=plan needs FSR_SEQ=fg" >&2; exit 1; } ;;
+  '') ;;
+  *) echo "FSR_BARRIER: lean, plan or nothing" >&2; exit 1 ;;
+esac
 PROF_DEF=
 case "${FSR_PROF:-}" in
   1) PROF_DEF=-DFSR_PROF
@@ -250,10 +264,26 @@ test -s "$ROOT/out/fsr/fi_interpolate_atlas.bin"
 for k in $HUD_BINS; do test -s "$ROOT/out/fsr/$k.bin"; done
 docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$ROOT:$ROOT" -w "$ROOT/lpz/source/lsfg" \
   -e LSFG_FSRT="$ROOT/tools/fsr/sequence.py" -e FSR_SEQ="${FSR_SEQ:-of}" -e FSR_PAD_MIB="${FSR_PAD_MIB:-0}" -e FSR_CAP="${FSR_CAP:-}" -e FSR_WIN="${FSR_WIN:-}" -e FSR_WINY="${FSR_WINY:-}" -e FSR_GAME="${FSR_GAME:-}" -e FSR_HOOK="${FSR_HOOK:-}" -e FSR_MV="${FSR_MV:-}" -e FSR_HUD="${FSR_HUD:-}" -e FSR_EDGE="${FSR_EDGE:-}" -e FSR_INSET="${FSR_INSET:-}" -e FSR_DM="${FSR_DM:-}" -e FSR_SIL="${FSR_SIL:-}" -e FSR_STILL="${FSR_STILL:-}" -e FSR_SHADOW="${FSR_SHADOW:-}" -e FSR_PREVZ="${FSR_PREVZ:-}" -e FSR_HOLD="${FSR_HOLD:-}" -e FSR_SHADE="${FSR_SHADE:-}" -e FSR_EDGEFIELD="${FSR_EDGEFIELD:-}" -e FSR_LIGHT="${FSR_LIGHT:-}" -e FSR_OF="${FSR_OF:-}" -e FSR_PROF="${FSR_PROF:-}" -e FSR_BORDER="${FSR_BORDER:-}" -e FSR_HUDPREV="${FSR_HUDPREV:-}" -e FSR_HUDFALL="${FSR_HUDFALL:-}" -e FSR_CLEAR="${FSR_CLEAR:-}" -e FSR_AUTO="${FSR_AUTO:-}" -e FSR_GATE="${FSR_GATE:-}" -e LSFG_NAME=FT -e LSFG_OUT="$ROOT/out/fsr" -e LSFG_FSR_DIR="$ROOT/out/fsr" "$IMAGE" python3 -I -B mklsfg.py
+# FSR_BARRIER=lean: the barrier after each pass, planned from the final pass list (tools/fsr/barrier.py -> fsr_barrier.h,
+# and into the manifest)
+rm -f "$ROOT/out/fsr/fsr_barrier.h"
+if [ -n "$BAR_DEF" ]; then
+  # the plan rests on what each kernel does with its bindings: access.py's walker checked on kernels of known use first
+  docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$ROOT:$ROOT" -w "$ROOT" "$IMAGE" python3 -I -B tools/fsr/access.py --selftest > "$ROOT/out/fsr/access_selftest.txt" ||
+    { cat "$ROOT/out/fsr/access_selftest.txt"; exit 1; }
+  tail -1 "$ROOT/out/fsr/access_selftest.txt"
+  docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$ROOT:$ROOT" -w "$ROOT" "$IMAGE" python3 -I -B tools/fsr/barrier.py out/fsr --manifest $(test "$FSR_BARRIER" = plan && echo --plan)
+fi
 # the list lint (tools/fsr/listlint.py): the injector's lists and tables of this sequence, built by its own code, checked
-# packet by packet; a finding stops the build
+# packet by packet, and every hazard between two passes against the barriers between them; a finding stops the build
 docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$ROOT:$ROOT" -w "$ROOT" "$IMAGE" \
-  python3 -I -B tools/fsr/listlint.py out/fsr --quiet --cflags "$HOOK_DEF $HUD_DEF $PROF_DEF"
+  python3 -I -B tools/fsr/listlint.py out/fsr --quiet --cflags "$HOOK_DEF $HUD_DEF $PROF_DEF $BAR_DEF"
+if [ "${FSR_BARRIER:-}" = lean ]; then   # and the hazard check must catch every barrier fault injected into these lists
+  docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$ROOT:$ROOT" -w "$ROOT" "$IMAGE" \
+    python3 -I -B tools/fsr/listlint.py out/fsr --selftest --cflags "$HOOK_DEF $HUD_DEF $PROF_DEF $BAR_DEF" > "$ROOT/out/fsr/listlint_selftest.txt" ||
+    { cat "$ROOT/out/fsr/listlint_selftest.txt"; exit 1; }
+  grep -c "caught:" "$ROOT/out/fsr/listlint_selftest.txt" | sed 's/$/ faults injected into the lists, each caught (out\/fsr\/listlint_selftest.txt)/'
+fi
 # what boot3 cuts from the game's pool: the sequence, the third display buffer (32 MiB), in steps of 32 MiB, LPZ's 128 at least
 python3 -I -c "
 import re, sys
@@ -277,7 +307,7 @@ assert 0 < len(b) <= int(sys.argv[3], 16), 'uphook.bin: %d bytes, more than its 
 open(sys.argv[2], 'w').write('/* written by tools/fsr/build-test.sh from tools/fsr/uphook.c */\nstatic const unsigned char UPHOOK[%d] = {%s};\n' % (len(b), ','.join(map(str, b))))
 print('upscaler hook %d bytes' % len(b))
 " "$ROOT/out/fsr/uphook.bin" "$ROOT/out/fsr/uphook_bin.h" "$HOOK_MAX"
-EXTRA_CFLAGS="-DLPZ_FSR ${HOOK_DEF:+$HOOK_DEF }${HUD_DEF:+$HUD_DEF }${PROF_DEF:+$PROF_DEF }${WAIT_DEF:+$WAIT_DEF }-I$ROOT/out/fsr -I$ROOT/lpz/source/lsfg -I$ROOT/tools/fsr" "$ROOT/tools/docker-build.sh" > /dev/null
+EXTRA_CFLAGS="-DLPZ_FSR ${HOOK_DEF:+$HOOK_DEF }${HUD_DEF:+$HUD_DEF }${PROF_DEF:+$PROF_DEF }${WAIT_DEF:+$WAIT_DEF }${BAR_DEF:+$BAR_DEF }-I$ROOT/out/fsr -I$ROOT/lpz/source/lsfg -I$ROOT/tools/fsr" "$ROOT/tools/docker-build.sh" > /dev/null
 mv "$ROOT/out/lpz_framegen.elf" "$ROOT/out/lpz_framegen_fsrtest.elf"
 "$ROOT/tools/docker-build.sh" > /dev/null             # the normal build again, so out/lpz_*.elf are what they always are
 grep -q fsrteste "$ROOT/out/lpz_framegen_fsrtest.elf"

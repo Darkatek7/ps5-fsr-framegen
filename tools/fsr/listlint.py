@@ -32,6 +32,8 @@ address without the allocation's base, a descriptor at 0x20000, another pass' ta
 kernel's, a capture section off by a word, ...) into this build's lists and tables, one at a time: each must be caught.
 """
 import json, os, re, subprocess, sys, tempfile, difflib
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import access, barrier   # noqa: E402  (barrier: the generated header's kernel names and where a kernel's SPIR-V is; not its plan)
 
 ROOT = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
 FSR_DIR = os.path.join(ROOT, 'out', 'fsr')
@@ -88,7 +90,11 @@ def build(gen, cflags, hdr):
         args = [exe, hex(VA), hex(GAME[0]), hex(GAME[1]), hex(GEN), '1' if hdr else '0']
         for e, w in EXT.items(): args += ['ext%d' % e] + w.split()
         for e, w in HOOK.items(): args += ['hook%d' % e] + w.split()
-        return json.loads(subprocess.run(args, check=True, stdout=subprocess.PIPE).stdout)
+        d = json.loads(subprocess.run(args, check=True, stdout=subprocess.PIPE).stdout)
+        d['knames'] = barrier.parse_pipe(os.path.join(gen, 'lsfg_pipe_ft.h'))['kernels']   # every kernel's id, LPZ's too
+        d['lean'] = '-DFSR_BARRIER_LEAN' in cflags.split() and '-DFSR_BARRIER_PLAN' not in cflags.split()
+        d['planned'] = '-DFSR_BARRIER_LEAN' in cflags.split()      # lean or plan: a pass may end without a barrier
+        return d
 
 def packets(words):
     """[(offset, opcode, packet words)] or raises at the first word that does not frame"""
@@ -166,6 +172,144 @@ def tdesc_decode(w):
     ht = ((w[2] >> 14) & 0x3fff) + 1
     sw = (w[3] >> 20) & 0x1f; typ = w[3] >> 28; sel = w[3] & 0xfff
     return dict(base=base, fmt=fmt, w=wd, h=ht, sw=sw, type=typ, sel=sel)
+
+# ---- barriers: the hazards between passes, recomputed from the descriptors the lists' tables hold
+# GCR_CNTL fields (Mesa's src/amd/registers/pkt3.json): ACQUIRE_MEM's GCR_CNTL and gfx10's RELEASE_MEM (RELEASE_MEM_OP)
+ACQ_BITS = {'GLK_INV': 1 << 7, 'GLV_INV': 1 << 8, 'GL1_INV': 1 << 9, 'GL2_INV': 1 << 14, 'GL2_WB': 1 << 15}
+REL_BITS = {'GLV_INV': 1 << 14, 'GL1_INV': 1 << 15, 'GL2_INV': 1 << 20, 'GL2_WB': 1 << 21}
+ACQ_OK = ACQ_BITS['GLK_INV'] | ACQ_BITS['GLV_INV'] | ACQ_BITS['GL1_INV']   # 0x380, the one form LPZ's ACQUIRE_MEMs have
+DISPLAY_BYTES = 3840 * 2160 * 4
+
+def kernel_access(d, k):
+    """the access of each binding of kernel k (tools/fsr/access.py on its SPIR-V) and its uniform blocks' sizes"""
+    cache = d.setdefault('_kacc', {})
+    if k not in cache:
+        sid = d['knames'][k]
+        acc, notes = access.ordered(barrier.spv_path(sid, FSR_DIR))
+        cache[k] = (acc, barrier.uniform_bytes(sid, FSR_DIR))
+    return cache[k]
+
+def pass_memory(d, slot, i):
+    """[(lo, hi, access, binding type, what)]: the memory pass i of table slot `slot` touches, by its descriptors"""
+    va, tsz, npass = d['va'], d['table_sz'], len(d['passes'])
+    p = d['passes'][i]
+    t = d['tables'][(slot * npass + i) * tsz // 4:(slot * npass + i + 1) * tsz // 4]
+    acc, ub = kernel_access(d, p['k'])
+    off, _ = table_layout(p['type'])
+    ours = [(va + d['off_images'] + im[0], va + d['off_images'] + im[0] + im[1], n) for n, im in enumerate(d['images']) if im[1]]
+    def widen(lo, hi, what):                             # an image of ours: all of it (an alias is the image it lies in)
+        for a, b, n in ours:
+            if a <= lo < b: return a, b, 'image %d' % n
+        return lo, hi, what
+    out, nu = [], 0
+    for b, (c, ref, a) in enumerate(zip(p['type'], p['ref'], acc)):
+        w = t[off[b] // 4: off[b] // 4 + 8]
+        if c == 'U':
+            n = ub[nu] if nu < len(ub) else 48; nu += 1
+        if c == 'P' or not a: continue
+        if c in 'UB':
+            lo = a64(w[0], w[1]); hi = lo + (n if c == 'U' else w[2])
+            if lo >= va + d['off_const'] and hi <= va + d['off_const'] + d['consts_len']:
+                out.append((lo, hi, a, c, 'constants +%d' % (lo - va - d['off_const']))); continue
+            if lo >= va + d['off_ui'] and lo < va + d['off_ui'] + 4096 + d['font_len']:
+                out.append((lo, hi, a, c, 'ui')); continue
+            wl, wh, what = widen(lo, hi, 'buffer %#x' % lo); out.append((wl, wh, a, c, what)); continue
+        x = tdesc_decode(w)
+        if x['base'] in (GAME[0], GAME[1], GEN):
+            out.append((x['base'], x['base'] + DISPLAY_BYTES, a, c, 'display %s' % ('generated' if x['base'] == GEN else 'buffer %d' % GAME.index(x['base']))))
+            continue
+        lo, hi, what = widen(x['base'], x['base'] + 1, 'game %#x' % x['base'])
+        out.append((lo, hi, a, c, what))
+    return out
+
+def list_dispatches(d, P):
+    """[(packet index, table slot, pass index)] of the dispatches in packets P, by the table pointer each one ran with"""
+    va, tsz, npass = d['va'], d['table_sz'], len(d['passes'])
+    regs, out = {}, []
+    for n, (o, op, w) in enumerate(P):
+        if op == 0x76:
+            for q, v in enumerate(w[2:]): regs[0xb000 + 4 * (w[1] + q)] = v
+        elif op == 0x15:
+            tb = (va & ~0xffffffff) | regs.get(0xb908, 0)
+            idx = (tb - va - d['off_tables']) // tsz
+            out.append((n, idx // npass, idx % npass))
+    return out
+
+def sinks(d, reads):
+    """images of ours no pass of any list reads and the CPU does not (tiled): writes to them need no order"""
+    va = d['va']
+    out = set()
+    for im in d['images']:
+        if not im[1] or not im[5]: continue
+        lo, hi = va + d['off_images'] + im[0], va + d['off_images'] + im[0] + im[1]
+        if not any(a < hi and lo < b for a, b in reads): out.add((lo, hi))
+    return out
+
+def hazard_check(d, lint, nm, P, sink, strict, notes):
+    """replays the list's synchronisation and checks every pair of dispatches that touch the same memory, one of them
+    writing it: the earlier one must be drained before the later starts (an EVENT_WRITE CS_PARTIAL_FLUSH, or a
+    RELEASE_MEM and the WAIT_REG_MEM on its value), and for a read of what it wrote, GL0 (GLV) and GL1 invalidated after
+    that drain, and the scalar cache (GLK) as well when the reader has it as a uniform block or a storage buffer (s_buffer_load
+    reads through it; ACO uses it for a buffer the kernel only reads). A CP packet that copies memory comes after every dispatch before it drained. At the list's end every
+    dispatch that wrote is drained and GL2 written back (the display and the CPU read memory)."""
+    disp = {n: (slot, i) for n, slot, i in list_dispatches(d, P)}
+    names = d['knames']
+    live, pending = [], None                              # live: [pass, memory, drained, caches invalidated since]
+    for n, (o, op, w) in enumerate(P):
+        if op == 0x46 and w[1] == 0x407:
+            for D in live:
+                if not D[2]: D[2] = True; D[3] = set()
+        elif op == 0x49 and (w[2] >> 29) == 1:
+            pending = (a64(w[3], w[4]), w[5], {k for k, b in REL_BITS.items() if w[1] & b}, len(live))
+        elif op == 0x3c and pending and (a64(w[2], w[3]), w[4]) == pending[:2]:
+            for D in live[:pending[3]]:
+                if not D[2]: D[2] = True; D[3] = set()
+                D[3] |= pending[2]
+            pending = None
+        elif op == 0x58:
+            for D in live:
+                if D[2]: D[3] |= {k for k, b in ACQ_BITS.items() if w[7] & b}
+        elif op == 0x40:
+            und = [D for D in live if not D[2]]
+            if und: lint.bad(nm, 'word %d: COPY_DATA while pass %d (%s) may still run' % (o, und[0][0], names[d['passes'][und[0][0]]['k']]))
+        elif op == 0x15:
+            slot, i = disp[n]
+            mem = pass_memory(d, slot, i)
+            for D in live:
+                for la, ha, aa, ca, wa in D[1]:
+                    for lb, hb, ab, cb, wb in mem:
+                        if not (la < hb and lb < ha) or ('w' not in aa and 'w' not in ab): continue
+                        if (la, ha) in sink and (lb, hb) in sink and 'r' not in aa + ab: continue
+                        pair = 'pass %d (%s) and pass %d (%s) on %s' % (D[0], names[d['passes'][D[0]]['k']], i, names[d['passes'][i]['k']], wb)
+                        if not D[2]: lint.bad(nm, 'word %d: no barrier between %s' % (o, pair)); continue
+                        if 'w' in aa and 'r' in ab:
+                            # s_buffer_load: a uniform block, or a storage buffer the reader only reads (ACO keeps a
+                            # buffer it writes, or uses atomically, on the vector path)
+                            need = {'GLV_INV', 'GL1_INV'} | ({'GLK_INV'} if cb == 'U' or (cb == 'B' and ab == 'r') else set())
+                            miss = need - D[3]
+                            if miss == {'GLK_INV'} and not strict:
+                                notes.add('%s: %s read through the scalar cache, not invalidated in between' % (nm, pair)); continue
+                            if miss: lint.bad(nm, 'word %d: the barrier between %s does not invalidate %s' % (o, pair, ', '.join(sorted(miss))))
+            live.append([i, mem, False, set()])
+    for D in live:
+        if any('w' in a for _, _, a, _, _ in D[1]) and not (D[2] and 'GL2_WB' in D[3]):
+            lint.bad(nm, 'at the list\'s end pass %d (%s) is %s' % (D[0], names[d['passes'][D[0]]['k']], 'not drained' if not D[2] else 'not written back from GL2'))
+
+def barrier_forms(d, lint, nm, P):
+    """after a dispatch: the next pass (no barrier), a clock (FSR_PROF), or a barrier: EVENT_WRITE CS_PARTIAL_FLUSH, then
+    ACQUIRE_MEM (lean) or RELEASE_MEM and WAIT_REG_MEM (full, as before), the latter optionally with the ACQUIRE_MEM.
+    Returns the counts of none, lean and full barriers."""
+    cnt = [0, 0, 0]
+    for n, (o, op, w) in enumerate(P):
+        if op != 0x15: continue
+        nxt = [(q, x) for _, q, x in P[n + 1:n + 6]]
+        while nxt and (nxt[0][0] == 0x10 or (nxt[0][0] == 0x49 and (nxt[0][1][2] >> 29) == 3)): nxt.pop(0)   # a NOP, FSR_PROF's clock
+        ops = [q for q, _ in nxt]
+        if not ops or ops[0] == 0x76: cnt[0] += 1
+        elif ops[:2] == [0x46, 0x58]: cnt[1] += 1
+        elif ops[:3] == [0x46, 0x49, 0x3c] and (nxt[1][1][2] >> 29) == 1: cnt[2] += 1
+        else: lint.bad(nm, 'word %d: a dispatch followed by %s: neither the next pass, a clock nor a barrier' % (o, [OPS.get(q, hex(q)) for q in ops[:3]]))
+    return cnt
 
 def check(d, man, lint, prof):
     va, R = d['va'], regions(d, man)
@@ -292,8 +436,8 @@ def check(d, man, lint, prof):
             elif op == 0x5f:
                 a = a64(w[1], w[2]) + 4 * w[3]   # the packet loads from address + 4 * register offset (stream-measure.md)
                 mem(a, 4 * w[4], 'load (address + 4 x register offset)', ('mark',))
-            elif op == 0x58:
-                if w[1:] != [0, 0xffffffff, 0xffffff, 0, 0, 0xa, 0x380]: lint.bad(nm, 'word %d: ACQUIRE_MEM %s' % (o, ' '.join('%x' % x for x in w[1:])))
+            elif op == 0x58:   # (which caches it invalidates is the barrier check's)
+                if w[1:] != [0, 0xffffffff, 0xffffff, 0, 0, 0xa, ACQ_OK]: lint.bad(nm, 'word %d: ACQUIRE_MEM %s' % (o, ' '.join('%x' % x for x in w[1:])))
             elif op == 0x46:
                 if w[1] not in (0x407,): lint.bad(nm, 'word %d: EVENT_WRITE %#x' % (o, w[1]))
             elif op == 0x15:
@@ -315,12 +459,29 @@ def check(d, man, lint, prof):
                     if ew * p['gx'] and (p['gx'] * 8 < ew or p['gy'] * 8 < eh): lint.bad(nm, '%s: groups cover less than %dx%d' % (pd, ew, eh))
                     for b, ref in enumerate(p['ref'][:2]):
                         if ref >= 0 and ew * eh * 4 > d['images'][ref][1]: lint.bad(nm, '%s: clears %d words of image %d (%d bytes)' % (pd, ew * eh, ref, d['images'][ref][1]))
-                # a barrier: RELEASE_MEM then WAIT_REG_MEM on the same value, after the CS partial flush
-                nxt = [q for _, q, _ in P[idx + 1:idx + 4]]
-                if nxt[:3] != [0x46, 0x49, 0x3c]: lint.bad(nm, '%s: not followed by the flush and a barrier (%s)' % (pd, [OPS.get(q) for q in nxt]))
+                # (the barrier after it, if any, is barrier_forms' and hazard_check's)
         if pi != len(order): lint.bad(nm, '%d dispatches, %d passes in this list' % (pi, len(order)))
         for q in L['ov']:
             if q and q not in user: lint.bad(nm, 'overlay words at %d..%d are not a pass\'s push words (USER_DATA_3..5)' % (q, q + 2))
+    # ---- the barriers: every hazard between two passes of a list, with the capture section and with the NOP over it
+    built = []
+    for s, L in enumerate(d['lists']):
+        try: built.append(packets(L['words']))
+        except ValueError: built.append(None)
+    reads = [(lo, hi) for s, P in enumerate(built) if P for n, slot, i in list_dispatches(d, P)
+             for lo, hi, a, c, what in pass_memory(d, slot, i) if 'r' in a]
+    sink = sinks(d, reads)
+    notes, d['_bars'] = set(), []
+    for s, (L, P) in enumerate(zip(d['lists'], built)):
+        if P is None: continue
+        nm = ('list k%d h%d' % (s // 3, s % 3)) if s < 6 else 'list k%d game only' % (s - 6)
+        bars = barrier_forms(d, lint, nm, P); d['_bars'].append(bars)
+        if not d.get('planned') and bars[:2] != [0, 0]: lint.bad(nm, '%d dispatches not followed by the flush and a barrier' % (bars[0] + bars[1]))
+        if d.get('planned') and not d.get('lean') and bars[1]: lint.bad(nm, 'FSR_BARRIER=plan with %d lean barriers' % bars[1])
+        hazard_check(d, lint, nm, P, sink, d.get('lean'), notes)
+        co, cl = L['cap']
+        if co: hazard_check(d, lint, nm + ' (no capture)', [x for x in P if not co <= x[0] < co + cl], sink, d.get('lean'), notes)
+    d['_notes'] = sorted(notes)
 
 def sig(d, o, op, w):
     """a packet as text, addresses normalised"""
@@ -366,7 +527,11 @@ def selftest(d, man):
     P = packets(words)
     def first(op, cond=lambda w: True): return next(o for o, q, w in P if q == op and cond(w))
     tsz, npass = d['table_sz'], len(d['passes'])
-    i_img = next(i for i, p in enumerate(d['passes']) if p['mode'] == 2 and 'T' in p['type'] and all(r >= 0 for r in p['ref']))
+    i_img = next((i for i, p in enumerate(d['passes']) if p['mode'] == 2 and 'T' in p['type'] and all(r >= 0 for r in p['ref'])),
+                 None)
+    if i_img is None:                                     # (a capture of other stages has no rawmvf): binding 0 an image of ours
+        i_img = next(i for i, p in enumerate(d['passes']) if p['mode'] == 2 and p['type'][0] in 'TI' and p['ref'][0] >= 0 and
+                     p['type'] != p['type'][::-1])
     def tword(i, b):                                      # word index of binding b of pass i, list variant 0
         off, _ = table_layout(d['passes'][i]['type']); return (i * tsz + off[b]) // 4
     faults = {
@@ -388,11 +553,41 @@ def selftest(d, man):
         faults['the capture section one word long'] = lambda x: x['lists'][0]['cap'].__setitem__(1, x['lists'][0]['cap'][1] + 1)
     if d['lists'][0]['ov'][0]:
         faults['the overlay words off their payload'] = lambda x: x['lists'][0]['ov'].__setitem__(0, x['lists'][0]['ov'][0] - 1)
+    want = {}                                             # fault: the finding it must give (any finding if not named)
+    if d.get('lean'):
+        # FSR_BARRIER=lean: the hazard check itself must catch each of these, by its own message (the form checks of
+        # barrier_forms and of ACQUIRE_MEM may fire as well; they are not what is tested here)
+        co, cl = d['lists'][0]['cap']
+        lean = [n for n in range(len(P) - 2) if P[n][1] == 0x15 and P[n + 1][1] == 0x46 and P[n + 2][1] == 0x58]
+        acqs = [P[n + 2][0] for n in lean]
+        def nop(x, o, n): x['lists'][0]['words'][o:o + n] = [0xc0001000 | ((n - 2) << 16)] + [0] * (n - 1)
+        def gcr(v): return lambda x: [x['lists'][0]['words'].__setitem__(o + 7, v) for o in acqs]
+        last_rel = max(o for (o, q, w), (_, q2, _) in zip(P, P[1:]) if q == 0x49 and (w[2] >> 29) == 1 and q2 == 0x3c)
+        faults['lean: a barrier left out'] = lambda x: nop(x, P[lean[0] + 1][0], 10)
+        want['lean: a barrier left out'] = 'no barrier between'
+        faults['lean: a barrier without its drain'] = lambda x: nop(x, P[lean[0] + 1][0], 2)
+        want['lean: a barrier without its drain'] = 'no barrier between'
+        faults['lean: barriers that invalidate only K$'] = gcr(ACQ_BITS['GLK_INV'])
+        want['lean: barriers that invalidate only K$'] = 'does not invalidate GL1_INV, GLV_INV'
+        faults['lean: barriers that leave K$ alone'] = gcr(ACQ_BITS['GLV_INV'] | ACQ_BITS['GL1_INV'])
+        want['lean: barriers that leave K$ alone'] = 'does not invalidate GLK_INV'
+        faults['lean: the list ends without GL2 writeback'] = lambda x: x['lists'][0]['words'].__setitem__(last_rel + 1, words[last_rel + 1] & ~REL_BITS['GL2_WB'])
+        want['lean: the list ends without GL2 writeback'] = 'not written back from GL2'
+        if co:
+            # the first barrier behind the capture section: with the section, its full barriers drain what came before
+            after = [n for n in lean if P[n + 1][0] >= co + cl]
+            if after:
+                faults['lean: a barrier only frames without a capture need'] = lambda x: nop(x, P[after[0] + 1][0], 10)
+                want['lean: a barrier only frames without a capture need'] = lambda fs: fs and all('(no capture)' in f for f in fs) and any('no barrier between' in f for f in fs)
     bad = 0
     for name, f in faults.items():
         x = copy.deepcopy(d); f(x); L = Lint(name); check(x, man, L, man.get('prof'))
-        print('selftest: %-45s %s' % (name, ('caught: ' + L.findings[0])[:150] if L.findings else 'NOT CAUGHT'))
-        bad += not L.findings
+        w = want.get(name)
+        if w is None: ok, show = bool(L.findings), L.findings[:1]
+        elif callable(w): ok, show = bool(w(L.findings)), L.findings[:1]
+        else: show = [f for f in L.findings if w in f][:1]; ok = bool(show)
+        print('selftest: %-52s %s' % (name, ('caught: ' + show[0])[:160] if ok else 'NOT CAUGHT' + (' (%d other findings, e.g. %s)' % (len(L.findings), L.findings[0][:100]) if L.findings else '')))
+        bad += not ok
     return bad
 
 def main():
@@ -415,10 +610,16 @@ def main():
     lint = Lint(gen)
     check(d, man, lint, man.get('prof'))
     words = [len(L['words']) for L in d['lists']]
-    print('listlint %s: lists %s words (game only %s), %d passes, tables %d bytes: %s' % (
+    print('listlint %s: lists %s words (game only %s), %d passes, tables %d bytes, barriers after the passes %s (none/lean/full, '
+          'list k0 h0 with its capture section): %s' % (
         os.path.basename(os.path.normpath(gen)), '/'.join(str(w) for w in words[:6]), '/'.join(str(w) for w in words[6:]),
-        len(d['passes']), 2 * 3 * len(d['passes']) * d['table_sz'], 'ok' if not lint.findings else '%d FINDINGS' % len(lint.findings)))
+        len(d['passes']), 2 * 3 * len(d['passes']) * d['table_sz'], '/'.join(str(x) for x in d['_bars'][0]) if d.get('_bars') else '?',
+        'ok' if not lint.findings else '%d FINDINGS' % len(lint.findings)))
     for f in lint.findings[:200 if not quiet else 20]: print('  ' + f)
+    if d.get('_notes'):
+        print('  note: %d reads through the scalar cache of memory an earlier pass of the list wrote, without a K$ invalidation '
+              'between (the barrier as before cannot: gfx10\'s RELEASE_MEM has no field for it; FSR_BARRIER=lean\'s do), e.g.' % len(d['_notes']))
+        for x in d['_notes'][:3 if quiet else 20]: print('    ' + x)
     if other:
         b = build(other, ocflags, not sdr)
         for slot in (0, 6): diff(d, b, os.path.basename(os.path.normpath(gen)), os.path.basename(os.path.normpath(other)), slot)
