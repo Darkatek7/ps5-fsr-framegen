@@ -1,0 +1,76 @@
+Changes to AMD FidelityFX SDK v2.4.0's FSR shader sources (MIT, see the SDK's docs/license.md), on top of
+ffx-glslang.patch and ffx-dm.patch (and ffx-sil.patch and ffx-atlas.patch when those are applied too; their hunks are
+elsewhere). tools/fsr/build.py applies this to the SDK only when one of the groups "fistill", "fiastill", "fisilstill"
+or "fiasilstill" is asked for (FSR_STILL=1).
+
+fi_disocclusion_mask's previous-frame test against something that stands still on screen. Driving in the chase camera,
+the generated frames showed a copy of the car's rear (bumper, plate, exhaust pipes) on the road below it, displaced by
+half the road's motion: the road that comes out from under the car takes the previous frame's sample at p + v/2, and
+there the previous frame shows the car. The depth test does not reject it: the reconstructed previous depth at that
+sample is the road itself (fi_reconstruct_and_dilate scatters the current depth along the vectors and keeps the
+nearest; the road comes towards the camera by the car's travel each frame, so its current depth is nearer than the
+car's), and the road just below a bumper is within the separation the test demands of the bumper anyway. The current
+frame's own dilated vector at the sample tells it: the car's, almost zero, while this texel's vector is the road's.
+Where that vector is shorter than 0.15 of this texel's half vector, differs from it by more than 4 render texels, and
+its surface is not clearly farther (view depth at most 1.25 times the depth the field entry's high priority encodes),
+the previous frame is rejected. The pass binds the dilated motion vectors for it (binding 7, an image that exists).
+Measured: stream-measure.md, "The car's rear on the road (FSR_STILL=1 ...)".
+Everything is behind FFX_FRAMEINTERPOLATION_STILL_OCCLUDER; without it the shaders preprocess to the same text. Only
+fi_disocclusion_mask changes.
+
+diff --git a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_disocclusion_mask.h b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_disocclusion_mask.h
+--- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_disocclusion_mask.h
++++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_disocclusion_mask.h
+@@ -179,6 +179,39 @@
+     const FfxInt32x2 iSamplePosCurrent = FfxInt32x2((fDepthUv - fSrcMotionVector) * RenderSize());
+     fDisocclusionMask.y = ffxSaturate(fDisocclusionMask.y + FfxFloat32(!IsOnScreen(iSamplePosCurrent, RenderSize())));
+ 
++#if defined(FFX_FRAMEINTERPOLATION_STILL_OCCLUDER)
++    // The previous frame's sample lands on something that stands still on screen (the car a chase camera follows, a
++    // third-person character) while the surface of this texel's vector moves: that thing was at the sample in the
++    // previous frame too, in front of the surface, and fi_interpolate would blend a copy of it in (the car's rear on
++    // the road below it). The depth test above misses it: the reconstructed previous depth there is the surface itself
++    // (fi_reconstruct_and_dilate scatters the current depth along the vectors and keeps the nearest; the road comes
++    // towards the camera by the car's travel each frame, so it is written in front of the car), and the road just below
++    // a bumper is within the separation the test demands of the bumper anyway. The current frame's own vector at the
++    // sample tells it: shorter than 0.15 of this texel's vector and more than 4 render texels different from it, and
++    // the thing there not clearly farther than this vector's surface (at most 1.25 times the view depth that the field
++    // entry's high priority encodes, getPriorityFactorFromViewSpaceDepth: P = HIGH_MAX / (1 + z^0.33)). Then the
++    // previous frame is rejected.
++    if (gameMv.bValid && !gameMv.bInPainted)
++    {
++        const FfxFloat32x2 fHalfVectorPx = gameMv.fMotionVector * FfxFloat32x2(RenderSize());
++        const FfxInt32x2   iStillPos     = FfxInt32x2((fDepthUv + gameMv.fMotionVector) * RenderSize());
++        if (IsOnScreen(iStillPos, RenderSize()))
++        {
++            const FfxFloat32x2 fStillVectorPx = LoadDilatedMotionVector(iStillPos) * 0.5f * FfxFloat32x2(RenderSize());
++            if (length(fStillVectorPx) < 0.15f * length(fHalfVectorPx) && length(fHalfVectorPx - fStillVectorPx) > 4.0f)
++            {
++                const FfxFloat32 fPriority   = gameMv.uHighPriorityFactor * FfxFloat32(PRIORITY_HIGH_MAX) + 0.5f;
++                const FfxFloat32 fEntryViewZ = ffxPow(ffxMax(FfxFloat32(PRIORITY_HIGH_MAX) / fPriority - 1.0f, 0.0f), 1.0f / 0.33f);
++                const FfxFloat32 fStillViewZ = abs(ConvertFromDeviceDepthToViewSpace(LoadDilatedDepth(iStillPos)));
++                if (fStillViewZ <= 1.25f * fEntryViewZ)
++                {
++                    fDisocclusionMask.x = 0.0f;
++                }
++            }
++        }
++    }
++#endif
++
+     StoreDisocclusionMask(iPxPos, fDisocclusionMask);
+ 
+ }
+diff --git a/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_disocclusion_mask_pass.hlsl b/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_disocclusion_mask_pass.hlsl
+--- a/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_disocclusion_mask_pass.hlsl
++++ b/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_disocclusion_mask_pass.hlsl
+@@ -27,6 +27,9 @@
+ #define FFX_FRAMEINTERPOLATION_BIND_SRV_RECONSTRUCTED_DEPTH_INTERPOLATED_FRAME  4
+ #define FFX_FRAMEINTERPOLATION_BIND_SRV_INPAINTING_PYRAMID                      5
+ #define FFX_FRAMEINTERPOLATION_BIND_SRV_DISTORTION_FIELD                        6
++#if defined(FFX_FRAMEINTERPOLATION_STILL_OCCLUDER)
++#define FFX_FRAMEINTERPOLATION_BIND_SRV_DILATED_MOTION_VECTORS                  7
++#endif
+ 
+ #define FFX_FRAMEINTERPOLATION_BIND_UAV_DISOCCLUSION_MASK                       0
+ 

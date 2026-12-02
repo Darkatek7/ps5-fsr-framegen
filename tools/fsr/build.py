@@ -4,7 +4,7 @@
 them LPZ's sequence builder would accept.
 
   tools/fsr/docker-build.sh            every pass
-  tools/fsr/docker-build.sh fi of      only these groups (fi, of, up; fia, fih, fihm, fie, fiae, fihme, fihe, fidm, fiadm, fisil, fiasil, fihp, fihmp, fihf, fihmf, hc only when named)
+  tools/fsr/docker-build.sh fi of      only these groups (fi, of, up; fia, fih, fihm, fie, fiae, fihme, fihe, fidm, fiadm, fisil, fiasil, fistill, fiastill, fisilstill, fiasilstill, fihp, fihmp, fihf, fihmf, hc only when named)
   FSR_SDK_DIR, FSR_OUT_DIR    other directories than out/ffx-sdk, out/fsr (relative: to the repo); docker-build.sh
                               does not pass them on, so give them to its docker run with -e
 
@@ -27,7 +27,10 @@ for the PC, <pass>_atlas_edge and <pass>_atlas_hud_edge for the console (FSR_EDG
 define, so asking for these changes no other pass. "fidm" and "fiadm" are fi_disocclusion_mask with its off-screen test
 on the half vector (ffx-dm.patch): <pass>_dm for the PC, <pass>_atlas_dm for the console (FSR_DM=1). "fisil" and
 "fiasil" add ffx-sil.patch to that (a depth estimate where the current frame left none): <pass>_dm_sil and
-<pass>_atlas_dm_sil (FSR_SIL=1). "fihp" and "fihmp"
+<pass>_atlas_dm_sil (FSR_SIL=1). "fistill" and "fiastill" add ffx-still.patch to the half-vector variant (the previous
+frame rejected where its sample lands on something that stands still on screen): <pass>_dm_still and
+<pass>_atlas_dm_still (FSR_STILL=1); "fisilstill" and "fiasilstill" the same on top of the silhouette variant:
+<pass>_dm_sil_still and <pass>_atlas_dm_sil_still (FSR_SIL=1 FSR_STILL=1). "fihp" and "fihmp"
 are fi_interpolate with the previous frame's HUD coverage as well (ffx-hudprev.patch on top of the HUD patch):
 <pass>_atlas_hudprev for the console (FSR_HUDPREV=1), <pass>_hudprev for the PC; "fihf" and "fihmf" add ffx-hudfall.patch
 (the current frame's pixel in the pockets between the HUD and the screen's edge): <pass>_atlas_hudfall (FSR_HUDFALL=1) and
@@ -114,6 +117,16 @@ SIL = ['-DFFX_FRAMEINTERPOLATION_SILHOUETTE=1']
 GROUPS['fisil'] = dict(GROUPS['fidm'], suffix='_dm_sil', patch=('ffx-dm.patch', 'ffx-sil.patch'), defs=GROUPS['fidm']['defs'] + SIL)
 GROUPS['fiasil'] = dict(GROUPS['fiadm'], suffix='_atlas_dm_sil', patch=('ffx-atlas.patch', 'ffx-dm.patch', 'ffx-sil.patch'),
                         defs=GROUPS['fiadm']['defs'] + SIL)
+# and the previous frame rejected where its sample lands on something that stands still on screen (ffx-still.patch, on top
+# of ffx-dm.patch, with or without ffx-sil.patch); FSR_STILL=1 of sequence.py
+STILL = ['-DFFX_FRAMEINTERPOLATION_STILL_OCCLUDER=1']
+GROUPS['fistill'] = dict(GROUPS['fidm'], suffix='_dm_still', patch=('ffx-dm.patch', 'ffx-still.patch'), defs=GROUPS['fidm']['defs'] + STILL)
+GROUPS['fiastill'] = dict(GROUPS['fiadm'], suffix='_atlas_dm_still', patch=('ffx-atlas.patch', 'ffx-dm.patch', 'ffx-still.patch'),
+                          defs=GROUPS['fiadm']['defs'] + STILL)
+GROUPS['fisilstill'] = dict(GROUPS['fisil'], suffix='_dm_sil_still', patch=('ffx-dm.patch', 'ffx-sil.patch', 'ffx-still.patch'),
+                            defs=GROUPS['fisil']['defs'] + STILL)
+GROUPS['fiasilstill'] = dict(GROUPS['fiasil'], suffix='_atlas_dm_sil_still',
+                             patch=('ffx-atlas.patch', 'ffx-dm.patch', 'ffx-sil.patch', 'ffx-still.patch'), defs=GROUPS['fiasil']['defs'] + STILL)
 GROUPS['hc'] = dict(glsl=True, optional=True)             # tools/fsr/*.comp
 RADV_ENV = dict(RADV_PERFTEST='cswave32', RADV_FORCE_FAMILY='navi21')
 

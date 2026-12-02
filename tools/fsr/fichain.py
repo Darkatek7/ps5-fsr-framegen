@@ -27,6 +27,10 @@ test uses the half vector, as fi_interpolate samples. Its pass label stays 'fi_d
 sil=True (with dm=True): fi_disocclusion_mask runs as its *_dm_sil variant (tools/fsr/ffx-sil.patch, build.py's group
 fisil), which takes a depth estimate from the field entry where the current frame left none (the band beside a near
 object that the background moves under). Its pass label stays 'fi_disocclusion_mask'.
+still=True (with dm=True, with or without sil=True): fi_disocclusion_mask runs as its *_dm_still or *_dm_sil_still variant
+(tools/fsr/ffx-still.patch, build.py's groups fistill and fisilstill), which rejects the previous frame where its sample
+lands on something that stands still on screen while the texel's surface moves (the car in a chase camera); that
+variant also binds the dilated motion vectors.
 border=True: before everything, tools/fsr/border_repair.comp (build.py's group hc) replaces the two frames' outermost two
 rows and columns by the third, in place (FSR_BORDER=repair of sequence.py, which runs it at the start of the console's
 list): every later pass reads the repaired frames. Labels 'border_repair (prev)' and 'border_repair (cur)'.
@@ -221,7 +225,7 @@ def uniform_members(name, index=0):
 
 class Chain:
     def __init__(self, prev, cur, vectors, depth, game=None, given=None, log=print, snapshots=True, search='model', hud=None, edge=False, dm=False,
-                 border=False, of='full', hud_prev=None, sil=False, hud_fall=False):
+                 border=False, of='full', hud_prev=None, sil=False, hud_fall=False, still=False):
         self.g = dict(GAME, **(game or {}))
         self.given, self.log, self.snapshots, self.search = dict(given or {}), log, snapshots, search
         for k, v in self.given.items():
@@ -246,6 +250,8 @@ class Chain:
         self.dm = dm                                                     # fi_disocclusion_mask's half-vector variant (ffx-dm.patch)
         self.sil = sil                                                   # and its depth estimate from the field entry (ffx-sil.patch)
         assert not sil or dm, 'the FSR_SIL kernel is built on top of the FSR_DM one'
+        self.still = still                                               # and its test against still occluders (ffx-still.patch)
+        assert not still or dm, 'the FSR_STILL kernel is built on top of the FSR_DM one'
         self.border = border                                             # the frames' border repaired first (border_repair.comp)
         assert of in ('full', 'lite', 'off'), of
         self.of = of                                                     # FSR_OF: how much of the optical flow runs
@@ -472,13 +478,15 @@ class Chain:
                        'r_previous_interpolation_source': 'prev_color', 'r_current_interpolation_source': 'cur_color',
                        'rw_optical_flow_motion_vector_field_x': 'optical_flow_motion_vector_field_x',
                        'rw_optical_flow_motion_vector_field_y': 'optical_flow_motion_vector_field_y', 'cb0': cb}, src=FI_CPP + ':1255')
-        self.dispatch('fi_disocclusion_mask' + ('_dm' if self.dm else '') + ('_sil' if self.sil else ''), (rgx, rgy),
+        self.dispatch('fi_disocclusion_mask' + ('_dm' if self.dm else '') + ('_sil' if self.sil else '') + ('_still' if self.still else ''), (rgx, rgy),
                       {'r_game_motion_vector_field_x': 'game_motion_vector_field_x', 'r_game_motion_vector_field_y': 'game_motion_vector_field_y',
                        'r_reconstructed_depth_previous_frame': 'reconstructed_depth_previous_frame', 'r_dilated_depth': 'dilated_depth',
                        'r_reconstructed_depth_interpolated_frame': 'reconstructed_depth_interpolated_frame',
                        'r_inpainting_pyramid': 'inpainting_pyramid', 'r_input_distortion_field': 'distortion_field',
-                       'rw_disocclusion_mask': 'disocclusion_mask', 'cb0': cb},
-                      'fi_disocclusion_mask', src=FI_CPP + ':1257' + (' (half-vector variant)' if self.dm else '') + (' (silhouette variant)' if self.sil else ''))
+                       'rw_disocclusion_mask': 'disocclusion_mask', 'cb0': cb,
+                       **({'r_dilated_motion_vectors': 'dilated_motion_vectors'} if self.still else {})},
+                      'fi_disocclusion_mask', src=FI_CPP + ':1257' + (' (half-vector variant)' if self.dm else '') + (' (silhouette variant)' if self.sil else '')
+                      + (' (still-occluder variant)' if self.still else ''))
         hud, hb = ('_hud', {'r_hud_layer': 'hud_layer'}) if self.hud else ('', {})
         hp, hpb = ('fall' if self.hud_fall else 'prev', {'r_hud_previous': 'hud_prev'}) if self.hud_prev else ('', {})
         self.dispatch('fi_interpolate' + hud + hp + ('_edge' if self.edge else ''), (dgx, dgy),
