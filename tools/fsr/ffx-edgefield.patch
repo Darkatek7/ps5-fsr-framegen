@@ -8,7 +8,7 @@ side edge in a turn), the band from the edge to |v/2| inside it is reached by no
 screen now. The field holds only secondaries there, which carry about the co-located vector, so the half vector jumps
 where the primaries end (by about 25 render pixels on run 76's captures, a tear across the lower screen) and both
 frames are sampled with a vector too short in the band. Here a pixel on that edge whose motion points out of the screen
-goes on outward as virtual pixels along its own motion, q = p - k 0.75 v/|v| (along the motion, not the edge's normal:
+goes on outward as virtual pixels along its own motion, q = p - k v/|v| (along the motion, not the edge's normal:
 with a diagonal motion the normal leaves a corner of the band without entries), each with the edge pixel's half vector
 extrapolated by its gradient along that line (taken against the pixel FFX_FRAMEINTERPOLATION_EDGE_FIELD_SPAN render
 pixels inside, if that one is of about the same depth; the change at most half the vector), and writes primary entries
@@ -31,7 +31,7 @@ index cda9bcf..9ec20e6 100644
 +#define FFX_FRAMEINTERPOLATION_EDGE_FIELD_SPAN 16   // render pixels inside the edge for the vector's gradient
 +#endif
 +#ifndef FFX_FRAMEINTERPOLATION_EDGE_FIELD_MAX
-+#define FFX_FRAMEINTERPOLATION_EDGE_FIELD_MAX 1024  // virtual pixels at most, 0.75 render pixels apart
++#define FFX_FRAMEINTERPOLATION_EDGE_FIELD_MAX 1024  // virtual pixels at most, one render pixel apart
 +#endif
 +#endif
 +
@@ -72,7 +72,7 @@ index cda9bcf..9ec20e6 100644
 +
 +            for (FfxInt32 k = 1; k <= FFX_FRAMEINTERPOLATION_EDGE_FIELD_MAX; k++)
 +            {
-+                const FfxFloat32 t = FfxFloat32(k) * 0.75f;
++                const FfxFloat32 t = FfxFloat32(k) * 1.00f;
 +                FfxFloat32x2 fChange = fGradPx * t;
 +                const FfxFloat32 fChangeLen = length(fChange);
 +                fChange *= (fChangeLen > fMaxChange) ? fMaxChange / fChangeLen : 1.0f;

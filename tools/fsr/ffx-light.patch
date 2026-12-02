@@ -13,16 +13,20 @@ stands still at a pixel where both frames have the same light on the path of the
 (here, half and a whole half vector away; the mean, so one point on a sliding edge does not decide) and where the light
 at the painted samples' places differs from each other (or, for one painted sample, from the light here) by a margin
 more than that. There the sample whose light is nearer this pixel's is taken, by how much nearer relative to the
-contrast present; where none is near, the current frame's own pixel. All weights come from the low-frequency light, so
+contrast present; where none is near, the current frame's own pixel. Where neither sample is painted because one lies
+off screen and the mask rejects the other (the band below a vehicle where the road leaves the screen), the choice is
+between this pixel's own and inpainting: there the light standing still here suffices, no margin and no path. All weights come from the low-frequency light, so
 they change smoothly. Thresholds are on |ln| of light ratios, which carries across SDR and HDR (PQ) signals. No constant
 of a vehicle, a screen region or a camera. The idea of holding light that stands still on screen under moving vectors is
 ps5-mvfg's (arctco, PRs #128 and #145); the rule and the code here are this repository's own.
+The reads follow the cost: the two sample places first, the light here only where the margin can still be met, the path
+only where its mean can still stay under the limits (each test exact: the picture is the same as reading all).
 Measured: stream-measure.md, "The light of the place (FSR_LIGHT=1)".
 Everything is behind FFX_FRAMEINTERPOLATION_BIND_SRV_LIGHT, which the pass defines only with FFX_FRAMEINTERPOLATION_LIGHT;
 without it the shaders preprocess to the same text. Only fi_interpolate changes.
 
 diff --git a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h
-index 1ee115a..86440c9 100644
+index 1ee115a..4abc43d 100644
 --- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h
 +++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h
 @@ -98,4 +98,34 @@ InterpolationSourceColor SampleTextureBilinear(FfxBoolean isCurrent, FfxFloat32x
@@ -60,7 +64,7 @@ index 1ee115a..86440c9 100644
 +
  void updateInPaintingWeight(inout FfxFloat32 fInPaintingWeight, FfxFloat32 fFactor)
  {
-@@ -126,4 +156,61 @@ void computeInterpolatedColor(FfxUInt32x2 iPxPos, out FfxFloat32x3 fInterpolated
+@@ -126,4 +156,75 @@ void computeInterpolatedColor(FfxUInt32x2 iPxPos, out FfxFloat32x3 fInterpolated
      InterpolationSourceColor fCurrColorGame = SampleTextureBilinear(true, fUvInScreenSpace, -gameMv.fMotionVector * fUvLetterBoxScale, DisplaySize()); // Get color in current framebuffer, of color of interpolated pixel
  
 +#if defined(FFX_FRAMEINTERPOLATION_BIND_SRV_LIGHT)
@@ -81,48 +85,62 @@ index 1ee115a..86440c9 100644
 +        const FfxFloat32x2 fHalfPx = gameMv.fMotionVector * fUvLetterBoxScale * FfxFloat32x2(DisplaySize());
 +        if (2.0f * length(fHalfPx) >= FFX_FRAMEINTERPOLATION_LIGHT_MOTION && !(gameMv.bPosOutside && gameMv.bNegOutside))
 +        {
-+            const FfxFloat32x2 fHere = SampleLight(fUvInScreenSpace);
 +            // what is painted: both samples where the mask keeps both, else the one it keeps
 +            const FfxBoolean bPrevUsed = !gameMv.bPosOutside && fDisocclusionFactor.x > 0.0f;
 +            const FfxBoolean bCurrUsed = !gameMv.bNegOutside && fDisocclusionFactor.y > 0.0f;
-+            // still along the path of the motion towards each painted sample (half and a whole half vector away, where on
-+            // screen): a shadow on a road that streams under it is; a chance match of light in foliage at a turn is not
-+            FfxFloat32 fStillWorst = abs(LightLog(fHere.x) - LightLog(fHere.y));
-+            FfxFloat32 fStillN = 1.0f;
-+#if FFX_FRAMEINTERPOLATION_LIGHT_PATH
-+            for (FfxInt32 k = -2; k <= 2; k++)
-+            {
-+                const FfxFloat32x2 fAt = fUvInScreenSpace + 0.5f * FfxFloat32(k) * gameMv.fMotionVector * fUvLetterBoxScale;
-+                const FfxBoolean bSide = (k > 0) ? (bPrevUsed || !bCurrUsed) : (bCurrUsed || !bPrevUsed);
-+                if (k != 0 && bSide && all(fAt >= 0.0f) && all(fAt <= 1.0f))
-+                {
-+                    const FfxFloat32x2 fL = SampleLight(fAt);
-+                    fStillWorst += abs(LightLog(fL.x) - LightLog(fL.y));
-+                    fStillN += 1.0f;
-+                }
-+            }
-+#endif
-+            fStillWorst /= fStillN;                  // the mean over the path: one point on a moving edge does not decide
-+            const FfxFloat32 fLogHere = 0.5f * (LightLog(fHere.x) + LightLog(fHere.y));
++            // neither frame painted, one sample off screen and the other rejected: the choice is this pixel's own or
++            // inpainting, and where the light stands still here the pixel's own is the scene (no margin asked, no path)
++            const FfxBoolean bNeither = !bPrevUsed && !bCurrUsed && (gameMv.bPosOutside || gameMv.bNegOutside);
 +            const FfxFloat32 fLogPrev = LightLog(SampleLight(fUvInScreenSpace + gameMv.fMotionVector * fUvLetterBoxScale).x);
 +            const FfxFloat32 fLogCurr = LightLog(SampleLight(fUvInScreenSpace - gameMv.fMotionVector * fUvLetterBoxScale).y);
-+            fLightDist = FfxFloat32x2(abs(fLogPrev - fLogHere), abs(fLogCurr - fLogHere));
-+            // (else whichever is on screen)
-+            const FfxFloat32 fAlong = (bPrevUsed && bCurrUsed) ? abs(fLogPrev - fLogCurr) : bPrevUsed ? fLightDist.x : bCurrUsed ? fLightDist.y :
-+                                      gameMv.bPosOutside ? fLightDist.y : gameMv.bNegOutside ? fLightDist.x : abs(fLogPrev - fLogCurr);
-+            fLightContrast = ffxMax(gameMv.bPosOutside ? 0.0f : fLightDist.x, gameMv.bNegOutside ? 0.0f : fLightDist.y);
-+            const FfxFloat32 fStill = ffxSaturate((FFX_FRAMEINTERPOLATION_LIGHT_STILL_NONE - fStillWorst) /
-+                                                  (FFX_FRAMEINTERPOLATION_LIGHT_STILL_NONE - FFX_FRAMEINTERPOLATION_LIGHT_STILL_FULL));
-+            const FfxFloat32 fMargin = ffxSaturate((fAlong - FFX_FRAMEINTERPOLATION_LIGHT_MARGIN_SCALE * fStillWorst - FFX_FRAMEINTERPOLATION_LIGHT_MARGIN_NONE) /
-+                                                   (FFX_FRAMEINTERPOLATION_LIGHT_MARGIN_FULL - FFX_FRAMEINTERPOLATION_LIGHT_MARGIN_NONE));
-+            fLightSel = fStill * fMargin;
++            // both painted and of the same light: no margin, nothing more to read (most moving pixels end here)
++            if (!(bPrevUsed && bCurrUsed) || abs(fLogPrev - fLogCurr) > FFX_FRAMEINTERPOLATION_LIGHT_MARGIN_NONE)
++            {
++                const FfxFloat32x2 fHere = SampleLight(fUvInScreenSpace);
++                const FfxFloat32 fLogHere = 0.5f * (LightLog(fHere.x) + LightLog(fHere.y));
++                fLightDist = FfxFloat32x2(abs(fLogPrev - fLogHere), abs(fLogCurr - fLogHere));
++                // (else whichever is on screen)
++                const FfxFloat32 fAlong = bNeither ? 1e3f : (bPrevUsed && bCurrUsed) ? abs(fLogPrev - fLogCurr) : bPrevUsed ? fLightDist.x :
++                                          bCurrUsed ? fLightDist.y : abs(fLogPrev - fLogCurr);
++                fLightContrast = ffxMax(gameMv.bPosOutside ? 0.0f : fLightDist.x, gameMv.bNegOutside ? 0.0f : fLightDist.y);
++                // still along the path of the motion towards each painted sample (half and a whole half vector away, where on
++                // screen): a shadow on a road that streams under it is; a chance match of light in foliage at a turn is not.
++                // The path is read only where the margin can still be met: the mean over at most five points is at least a
++                // fifth of the term here (most moving pixels end here: the cost, stream-measure.md)
++                const FfxFloat32 fStillHere = abs(LightLog(fHere.x) - LightLog(fHere.y));
++                if (0.2f * fStillHere < ffxMin(FFX_FRAMEINTERPOLATION_LIGHT_STILL_NONE,
++                                               (fAlong - FFX_FRAMEINTERPOLATION_LIGHT_MARGIN_NONE) / FFX_FRAMEINTERPOLATION_LIGHT_MARGIN_SCALE))
++                {
++                    FfxFloat32 fStillWorst = fStillHere;
++                    FfxFloat32 fStillN = 1.0f;
++#if FFX_FRAMEINTERPOLATION_LIGHT_PATH
++                    for (FfxInt32 k = -2; k <= 2; k++)
++                    {
++                        const FfxFloat32x2 fAt = fUvInScreenSpace + 0.5f * FfxFloat32(k) * gameMv.fMotionVector * fUvLetterBoxScale;
++                        const FfxBoolean bSide = (k > 0) ? (bPrevUsed || !bCurrUsed) : (bCurrUsed || !bPrevUsed);
++                        if (k != 0 && bSide && !bNeither && all(fAt >= 0.0f) && all(fAt <= 1.0f))
++                        {
++                            const FfxFloat32x2 fL = SampleLight(fAt);
++                            fStillWorst += abs(LightLog(fL.x) - LightLog(fL.y));
++                            fStillN += 1.0f;
++                        }
++                    }
++#endif
++                    fStillWorst /= fStillN;              // the mean over the path: one point on a moving edge does not decide
++                    const FfxFloat32 fStill = ffxSaturate((FFX_FRAMEINTERPOLATION_LIGHT_STILL_NONE - fStillWorst) /
++                                                          (FFX_FRAMEINTERPOLATION_LIGHT_STILL_NONE - FFX_FRAMEINTERPOLATION_LIGHT_STILL_FULL));
++                    const FfxFloat32 fMargin = ffxSaturate((fAlong - FFX_FRAMEINTERPOLATION_LIGHT_MARGIN_SCALE * fStillWorst - FFX_FRAMEINTERPOLATION_LIGHT_MARGIN_NONE) /
++                                                           (FFX_FRAMEINTERPOLATION_LIGHT_MARGIN_FULL - FFX_FRAMEINTERPOLATION_LIGHT_MARGIN_NONE));
++                    fLightSel = fStill * fMargin;
++                }
++            }
 +        }
 +    }
 +#endif
 +
      InterpolationSourceColor fPrevColorOF = SampleTextureBilinear(false, fUvInScreenSpace, +ofMv.fMotionVector * fUvLetterBoxScale, DisplaySize());
      InterpolationSourceColor fCurrColorOF = SampleTextureBilinear(true, fUvInScreenSpace, -ofMv.fMotionVector * fUvLetterBoxScale, DisplaySize());
-@@ -177,4 +264,40 @@ void computeInterpolatedColor(FfxUInt32x2 iPxPos, out FfxFloat32x3 fInterpolated
+@@ -177,4 +278,40 @@ void computeInterpolatedColor(FfxUInt32x2 iPxPos, out FfxFloat32x3 fInterpolated
              fInPaintingWeight = 1.0f;
          }
 +#if defined(FFX_FRAMEINTERPOLATION_BIND_SRV_LIGHT)

@@ -564,7 +564,7 @@ class Chain:
             # floats, previous and current mean luma), rows of the grid's width rounded up to 64 words (tools/fsr/light.comp)
             lgw, lgh = cd(dw, 16), cd(dh, 16)
             self.res['light'] = ref.Buf(bytes(4 * ((lgw + 63) & ~63) * lgh))
-            self.dispatch('light', (cd(lgw, 8), cd(lgh, 4)), {'prev_color': 'prev_color', 'cur_color': 'cur_color', 'rw_light': 'light'},
+            self.dispatch('light', (lgw, lgh), {'prev_color': 'prev_color', 'cur_color': 'cur_color', 'rw_light': 'light'},
                           'light', 'tools/fsr/light.comp (FSR_LIGHT=1)', push=[dw, dh, lgw, lgh, (lgw + 63) & ~63, 2])
             sb = {'r_light': 'light'}
         self.dispatch('fi_interpolate' + hud + hp + ('_edge' if self.edge else '') + ('_shadow' if self.shadow else '') + ('_hold' if self.hold else '') + ('_shade' if self.shade else '') + ('_light' if self.light else ''), (dgx, dgy),

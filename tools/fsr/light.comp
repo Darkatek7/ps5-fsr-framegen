@@ -5,10 +5,12 @@
 // luma (0.2126 r + 0.7152 g + 0.0722 b of the values as stored) of every second pixel in x and y (64 of 256, the same
 // texel count as shadow_luma.comp's one frame for both: the light is a low-pass) of the previous frame in the low half (a 16-bit float), of the
 // current frame in the high half. A buffer, rows of the grid's width rounded up to 64 words, not a texture: one more
-// texture would not fit fi_interpolate's descriptor table. One thread a block, a group of 8 x 4 one wave (no TG_SIZE).
+// texture would not fit fi_interpolate's descriptor table. One group of 32 threads (one wave, no TG_SIZE) a block: each
+// thread fetches two of the 64 texels of each frame, the sums meet in LDS. (One thread a block, with the 64 texels one
+// after another, took 2.1 ms on the console: run 78.)
 // Built by tools/fsr/build.py (group "hc") into out/fsr/light.*.
 #extension GL_EXT_samplerless_texture_functions : require
-layout(local_size_x = 8, local_size_y = 4) in;
+layout(local_size_x = 32) in;
 layout(binding = 0) uniform texture2D prev_color;
 layout(binding = 1) uniform texture2D cur_color;
 layout(binding = 2, std430) writeonly buffer Light { uint light[]; } rw_light;
@@ -16,15 +18,25 @@ layout(binding = 2, std430) writeonly buffer Light { uint light[]; } rw_light;
 // the step between the texels taken (2)
 layout(push_constant) uniform Params { int dw, dh, gw, gh, pitch, step; } pc;
 
+shared vec2 part[32];
+
 void main() {
-	ivec2 t = ivec2(gl_GlobalInvocationID.xy);
-	if (t.x >= pc.gw || t.y >= pc.gh) return;
+	ivec2 t = ivec2(gl_WorkGroupID.xy);
+	uint l = gl_LocalInvocationID.x;
 	vec2 sum = vec2(0.0);
-	for (int y = 0; y < 16; y += pc.step)
-		for (int x = 0; x < 16; x += pc.step) {
-			ivec2 p = min(t * 16 + ivec2(x + (y & 2) / 2, y + 1), ivec2(pc.dw - 1, pc.dh - 1));
-			vec3 a = texelFetch(prev_color, p, 0).rgb, b = texelFetch(cur_color, p, 0).rgb;
-			sum += vec2(dot(a, vec3(0.2126, 0.7152, 0.0722)), dot(b, vec3(0.2126, 0.7152, 0.0722)));
-		}
-	rw_light.light[t.y * pc.pitch + t.x] = packHalf2x16(sum * (float(pc.step * pc.step) / 256.0));
+	// the 64 texels (the step is 2): x + (y & 2) / 2 and y + 1 for x and y multiples of the step below 16, two a thread
+	for (uint k = l; k < 64u; k += 32u) {
+		int y = int(k / 8u) * pc.step, x = int(k % 8u) * pc.step;
+		ivec2 p = min(t * 16 + ivec2(x + (y & 2) / 2, y + 1), ivec2(pc.dw - 1, pc.dh - 1));
+		vec3 a = texelFetch(prev_color, p, 0).rgb, b = texelFetch(cur_color, p, 0).rgb;
+		sum += vec2(dot(a, vec3(0.2126, 0.7152, 0.0722)), dot(b, vec3(0.2126, 0.7152, 0.0722)));
+	}
+	part[l] = sum;
+	barrier();
+	for (uint s = 16u; s > 0u; s >>= 1) {
+		if (l < s) part[l] += part[l + s];
+		barrier();
+	}
+	if (l == 0u && t.x < pc.gw && t.y < pc.gh)
+		rw_light.light[t.y * pc.pitch + t.x] = packHalf2x16(part[0] * (float(pc.step * pc.step) / 256.0));
 }
