@@ -598,6 +598,28 @@ else:
                 if SHADOW: f.write('/* FSR_SHADOW=1: still content under moving vectors decided per block (shadow_decide.comp, ffx-shadow.patch) */\n#define FSR_SEQ_SHADOW 1\n')
             COPYINFO = dict(images=CP_IMG, control=CP_CTL, passes=CP_PASS, size=[RW, RH])
             if FEED: COPYINFO.update(feed=True, alias=CP_ALIAS, fed='game_vectors', flip='flip_vectors')
+        # FSR_CAP=pair (stream-measure.md, "Which frames the history variants pair (d1)"): a list number kept on the GPU
+        # (tools/fsr/pair_stamp.comp), one pass a history variant after its FSR passes, before the capture section: it
+        # stamps PYR[h] with the list's number and records how many lists old the pyramid this list's flow reads as the
+        # previous frame's is. Twelve dwords of state in a constant slot (a storage buffer, as FSR's counters), the ring of
+        # the last 64 lists in a linear image (stores only). The capture below copies the ring and the pyramids.
+        PAIR = 'pair' in (os.environ.get('FSR_CAP') or '').split(',')
+        if PAIR:
+            assert HOOK == 'copy' and OF != 'off', 'FSR_CAP=pair needs FSR_HOOK=copy (fsr_copy.h names its slot) and the optical flow'
+            pj = json.load(open(os.path.join(FSR_DIR, 'pair_stamp.json')))
+            assert not pj['rejected'] and pj['push_bytes'] == 24 and [b['kind'] for b in pj['bindings']] == ['buffer', 'buffer'], (pj['rejected'], pj['push_bytes'])
+            EXTRA['fsr_pair_stamp'] = (6, [b['vk'] for b in pj['bindings']])
+            PAIR_RN, PAIR_RW, PAIR_TAG = 64, 4, 0x5052
+            PAIR_SLOT = put(struct.pack('<12I', 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0))      # h of the last list: 3, none yet
+            PAIR_RING = named(IMG(PAIR_RN * PAIR_RW, 2, FMT_R32UI, lin=True), 'pair_ring_live', kind='pair_ring')
+            PAIR_PASSES = []
+            for h in range(3):
+                PAIR_PASSES.append(len(passes))
+                passes.append(dict(k=K('fsr_pair_stamp'), gx=1, gy=1, binds=[BUF(PAIR_SLOT), ('B', PAIR_RING)], mode=5 + h,
+                                   push=[h, 3, PAIR_RN, PAIR_RW, 1, PAIR_TAG]))
+            with open(os.path.join(OUT_DIR, 'fsr_copy.h'), 'a') as f:
+                f.write('/* FSR_CAP=pair: the list stamp\'s state (12 dwords) in this constant slot, its ring in this image */\n'
+                        '#define FSR_PAIR_SLOT %d\n#define FSR_PAIR_RING %d\n' % (PAIR_SLOT, PAIR_RING))
         # The capture: FSR_CAP's stages, every item they read or write (tools/fsr/fgcap.py plan), copied into linear
         # images at the end of the frame's FSR passes; the section runs in the capture frame only.
         # FSR_HUD=layer: FSR_CAP=hud (its default), the HUD capture below and no stage of fgcap's
@@ -607,6 +629,7 @@ else:
         assert not HUDCAP or HUD, 'FSR_CAP=hud needs FSR_HUD=layer'
         assert not SCREENCAP or HUD, 'FSR_CAP=screen needs FSR_HUD=layer'
         stages = [] if HUDCAP or SCREENCAP else fgcap.stages_of(OF, SHADOW) if stages == 'all' else stages.split(',')
+        stages = [s for s in stages if s != 'pair']        # FSR_CAP=pair: this file's own, not fgcap's
         STG = fgcap.stage_table(STILL, SHADOW)
         assert set(stages) <= set(STG), 'FSR_CAP: unknown stage %s' % ', '.join(set(stages) - set(STG))
         assert set(stages) <= set(fgcap.stages_of(OF, SHADOW)), 'FSR_CAP: FSR_OF=%s runs no fi_optical_flow_vector_field (stage ofield)' % OF
@@ -713,6 +736,25 @@ else:
                 # sets it to 1 wherever it inpaints (StoreFrameinterpolationOutput stores alpha 1 into it), so the frame's
                 # mask at the end is not what they read where it was between 0 and 1 (FSR_SHADOW's (1 - w) makes such)
                 if 'inpainting_mask' in have: copy('inpainting_mask', RES['inpainting_mask'])
+        if PAIR:
+            # FSR_CAP=pair: levels 3 and 4 of all three luma pyramids; the same levels made in this list from the current and
+            # from the previous display buffer (shadow_luma.comp, FSR's arithmetic: equal to the pyramid on lavapipe); the
+            # stamp's ring and state as the capture list left them. tools/fsr/check-pair.py.
+            PAIR_PYR = {}
+            for j_ in range(3):
+                for l in (3, 4):
+                    PAIR_PYR[(j_, l)] = named(LIN(*LS[l], FMT_R8UI), 'pair_pyr%d_%d' % (j_, l), *LS[l], kind='luma')
+                    PB(0, 0, 0, 0, LS[l][0], LS[l][1], PYR[j_][l], PAIR_PYR[(j_, l)]); passes[-1]['cap'] = 1
+            sl = json.load(open(os.path.join(FSR_DIR, 'shadow_luma.json')))
+            assert not sl['rejected'] and sl['push_bytes'] == 24 and [b['kind'] for b in sl['bindings']] == ['texture', 'image', 'image'], (sl['rejected'], sl['push_bytes'])
+            EXTRA['fsr_shadow_luma'] = (6, [b['vk'] for b in sl['bindings']])
+            for src, nm in ((GAME_CUR, 'cur'), (GAME_PREV, 'prev')):
+                i3, i4 = (named(LIN(*LS[l], FMT_R8UI), 'pair_%s_%d' % (nm, l), *LS[l], kind='luma') for l in (3, 4))
+                passes.append(dict(k=K('fsr_shadow_luma'), gx=cd(LS[3][0], 8), gy=cd(LS[3][1], 4), binds=[T(src), S(i4), S(i3)], mode=2,
+                                   push=[W, H, LS[3][0], LS[3][1], LS[4][0], LS[4][1]], cap=1))
+            PAIR_CAP = named(IMG(PAIR_RN * PAIR_RW, 2, FMT_R32UI, lin=True), 'pair_ring', kind='pair_ring')
+            PB(0, 0, 0, 0, PAIR_RN * PAIR_RW, 2, PAIR_RING, PAIR_CAP); passes[-1]['cap'] = 1
+            CAP.insert(0, PAIR_CAP)                          # the first capture image: no RGBA8, so HDR does not touch it
         if not CAP:
             # The injector runs a capture only with a capture image (cap_img[0]), and describes a capture image of RGBA8 as
             # RGBA8 in HDR too (lsfg_build.h): as the first item, the previous frame was such and arrived 8-bit in HDR,
@@ -753,10 +795,10 @@ else:
         chain_bytes, cap_bytes = before, sum(im['size'] for im in images) - before
         nfi = sum(1 for q in CHAIN if q['kernel'].startswith('fsr_'))
         print('fg: a frame runs the optical flow\'s %d passes%s, the interpolation\'s %d and %d clears; images %.1f MiB, captures of %s: '
-              '%.1f MiB in %d copies and passes' % (sum(1 for q in passes if q['mode'] == 5 and not q.get('cap') and kernels[q['k']]['sid'] != 'fsr_shadow_decide'), '' if OF == 'full' else ' (FSR_OF=%s)' % OF, nfi,
+              '%.1f MiB in %d copies and passes' % (sum(1 for q in passes if q['mode'] == 5 and not q.get('cap') and kernels[q['k']]['sid'] not in ('fsr_shadow_decide', 'fsr_pair_stamp')), '' if OF == 'full' else ' (FSR_OF=%s)' % OF, nfi,
                                                    sum(1 for q in CHAIN if q['kernel'] == 'vg_clear'),
                                                    chain_bytes / 2 ** 20, 'hud (window %dx%d at %d,%d)' % (HW, HH, HX, HY) if HUDCAP
-                                                   else 'screen (%dx%d, every %d. pixel)' % (SW, SH, STEP) if SCREENCAP else ','.join(stages),
+                                                   else 'screen (%dx%d, every %d. pixel)' % (SW, SH, STEP) if SCREENCAP else ','.join(stages + ['pair'] * PAIR),
                                                    cap_bytes / 2 ** 20, sum(1 for q in passes if q.get('cap'))))
         # The test build cuts 32 MiB more than the sequence from the game's pool (build-test.sh); 256 MiB is proven.
         assert chain_bytes + cap_bytes <= 220 << 20, 'fg with FSR_CAP=%s needs %.1f MiB of images: more than a 256 MiB cut holds' \
@@ -783,6 +825,9 @@ else:
         if HUDFALL: INFO['hud']['fallback'] = 1          # FSR_HUDFALL: fi_interpolate_atlas_hudfall (absent without it)
         if SCREENCAP: INFO['hud']['screen'] = dict(step=STEP, size=[SW, SH])   # only then: other manifests stay as they were
         if SCREENCAP: INFO['capture'] = 'screen'
+        if PAIR: INFO['pair'] = dict(state_slot=PAIR_SLOT, stamp_passes=PAIR_PASSES, records=PAIR_RN, words=PAIR_RW, tag=PAIR_TAG, nvar=3,
+                                     ring='pair_ring', live='pair_ring_live', levels=[3, 4], pyramids='pair_pyr<j>_<level>',
+                                     frames='pair_cur_<level>, pair_prev_<level>', cpu='pair_cpu.txt')   # absent without it
     assert images[-1]['sw'] == 0                          # last in memory: an image only bounded copies write
     per_list = max(sum(1 for q in passes if q['mode'] in (2, 5 + h)) for h in range(3)) + 12   # LPZ adds its overlay and menu
     assert per_list * 48 < 0x8000 // 4, per_list           # a list's slot holds 8192 words; a pass takes about 37

@@ -335,13 +335,20 @@ static void trip_report(FILE *f, int t, struct mh_state *s) {
   g_trf_lines = 0;
   g_tr_n = g_tr_bad = 0;
 }
+#if defined(LPZ_FSR) && defined(FSR_PAIR_SLOT)
+static int g_pair_rebuild;   /* FSR_CAP=pair: lsfg_rebuild is publishing; with /data/lpz/fsr_keep_hist hist then stays (pairinject.h) */
+#endif
 /* publishes the lists (slots) in the game's state and switches on (stage 5) */
 static void pipe_publish(pid_t pid, struct mh_state *s) {
 #define PUB(field) kernel_proc_copyin(pid, &s->field, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, field), sizeof s->field)
   PUB(slot_words); PUB(slot_ov); PUB(slot_rc); PUB(slot_cap); PUB(off_stream); PUB(off_ui); PUB(nvar); PUB(solo0); PUB(pipe_kind);
   s->dbl_pend_max = g_set.fila > 0 ? (uint32_t)g_set.fila : 4;   /* extra frame: only with the queue up to the normal level */
   PUB(off_dbl); PUB(dbl_words); PUB(dbl_ov); PUB(gen_idx2); PUB(dbl_ticks); PUB(dbl_pend_max); PUB(dbl_on);
+#if defined(LPZ_FSR) && defined(FSR_PAIR_SLOT)
+  if (!g_pair_rebuild || access("/data/lpz/fsr_keep_hist", F_OK)) { uint32_t z = 0; kernel_proc_copyin(pid, &z, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, hist), 4); }
+#else
   uint32_t z = 0; kernel_proc_copyin(pid, &z, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, hist), 4);
+#endif
   apply_live(pid); ui_push(pid);
   int32_t st = 5; kernel_proc_copyin(pid, &st, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, stage), 4);
 #undef PUB
@@ -591,6 +598,9 @@ static int ext_scan(pid_t pid, FILE *f) {
   return best[0] >= 0 || best[1] >= 0;
 }
 /* rebuilds the descriptor tables and the lists (after finding the game's textures) */
+#if defined(LPZ_FSR) && defined(FSR_PAIR_SLOT)
+#include "pairinject.h"   /* tools/fsr: FSR_CAP=pair, the injector's side of the list stamp */
+#endif
 static int lsfg_rebuild(pid_t pid, FILE *f, struct mh_state *s) {
   uint64_t tbl_bytes = 2ULL * LP_NVAR * g_lp->npasses * (uint64_t)g_lp->table_sz;
   uint8_t *tables = calloc(1, tbl_bytes), *streams = calloc(1, 8 * MH_STREAM_SLOT);
@@ -607,7 +617,11 @@ static int lsfg_rebuild(pid_t pid, FILE *f, struct mh_state *s) {
     }
     ok = upload(pid, g_va + g_lp->off_stream, streams, 8 * MH_STREAM_SLOT, f, "lists") == 0;
     if (ok && s->pipe_kind == 9) lp_dbl_setup(pid, f, s);
+#if defined(LPZ_FSR) && defined(FSR_PAIR_SLOT)
+    if (ok) { fsr_pair_rebuilt(pid, f); g_pair_rebuild = 1; pipe_publish(pid, s); g_pair_rebuild = 0; }
+#else
     if (ok) pipe_publish(pid, s);
+#endif
   }
   free(tables); free(streams);
   return ok;
@@ -648,15 +662,29 @@ static int cap_once(pid_t pid, FILE *f, struct mh_state *s, const char *pre, int
     if (ext_scan(pid, f)) lsfg_rebuild(pid, f, s);
   }
 #ifdef LPZ_FSR   /* the textures the game gave its upscaler in the last frames go into the tables this capture reads through */
+#ifdef FSR_PAIR_SLOT   /* FSR_CAP=pair: the CPU's side around the rebuild; /data/lpz/fsr_cap_norebuild leaves it out */
+  struct fsr_pair_at pa0, pa1, pa2; struct mh_state ps; int ps_ok = 0, pair_rb = 0, pair_keep = !access("/data/lpz/fsr_cap_norebuild", F_OK);
+  fsr_pair_at(pid, &pa0);
+  if (lp == &FT && fsr_up_watch(pid, f, 500, 1)) { if (!pair_keep) pair_rb = lsfg_rebuild(pid, f, s); }
+  fsr_pair_at(pid, &pa1);
+#else
   if (lp == &FT && fsr_up_watch(pid, f, 500, 1)) lsfg_rebuild(pid, f, s);
+#endif
 #endif
   uint32_t before = s->cap_done, one = 1, now = before;
   kernel_proc_copyin(pid, &one, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, cap_req), 4);
   for (int i = 0; i < 60 && now == before; i++) { usleep(50000); kernel_proc_copyout(pid, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, cap_done), &now, 4); }
   if (now == before) { fprintf(f, "capture: the frame did not run\n"); return 0; }
+#if defined(LPZ_FSR) && defined(FSR_PAIR_SLOT)
+  fsr_pair_at(pid, &pa2); ps_ok = !kernel_proc_copyout(pid, MH_STATE_ADDR, &ps, sizeof ps);
+#endif
   usleep(quiet ? 60000 : 200000);
 #ifdef LPZ_FSR
+#ifdef FSR_PAIR_SLOT
+  if (lp == &FT) { fsr_up_watch(pid, f, 200, 0); fsr_dump(pid, f, s, lp); fsr_pair_write(f, pair_keep, pair_rb, &pa0, &pa1, &pa2, ps_ok ? &ps : NULL); return 1; }
+#else
   if (lp == &FT) { fsr_up_watch(pid, f, 200, 0); fsr_dump(pid, f, s, lp); return 1; }
+#endif
 #endif
   static const char *nome0[8] = {"anterior", "atual", "gerado", "vetores", "profundidade", "x", "x", "x"};
   static const char *nome2[8] = {"anterior", "atual", "gerado", "cand0", "cand1", "cand2", "cand3", "x"};
@@ -801,6 +829,9 @@ int main(void) {
 #endif
 #ifdef FSR_SEQ_HUDFALL                                 /* named only when set, as FSR_DM */
           ", FSR_HUDFALL=1"
+#endif
+#ifdef FSR_PAIR_SLOT                                   /* named only when set, as FSR_DM */
+          ", FSR_CAP=pair"
 #endif
           ,
 #ifdef FSR_PROF
@@ -993,6 +1024,9 @@ int main(void) {
 #if defined(LPZ_FSR) && defined(FSR_HOOK_COPY) && defined(FSR_CP_FEED)
 #ifdef FSR_CP_CLEAR
       if (t % 10 == 9 && s.stage == 5 && s.pipe_kind == FSR_MK_PIPE) fsr_cp_fresh_report(pid, f);
+#ifdef FSR_PAIR_SLOT
+      if (t % 10 == 9 && s.stage == 5 && s.pipe_kind == FSR_MK_PIPE && g_lp == &FT) fsr_pair_report(pid, f);
+#endif
 #else
       if (t % 10 == 9 && s.stage == 5 && s.pipe_kind == FSR_MK_PIPE) fprintf(f, "fsr: copy: fresh copies not counted (FSR_CLEAR=0: no clear, no records)\n");
 #endif

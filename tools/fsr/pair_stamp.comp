@@ -1,0 +1,45 @@
+#version 450
+// SPDX-License-Identifier: GPL-3.0-or-later
+// FSR_CAP=pair of tools/fsr/sequence.py (stream-measure.md, "Which frames the history variants pair (d1)"): a list
+// number kept on the GPU. One pass a history variant h (mode 5 + h), so it runs in every list of LPZ's that writes the
+// optical flow's luma pyramid PYR[h] and reads PYR[(h + 2) % 3] as the previous frame's. The pass counts the lists
+// (n), stamps n as PYR[h]'s tag, and classifies the pair this list's flow reads: n less the previous pyramid's tag is 1
+// when that pyramid was written by the list right before, 2 or 3 when it is that many lists old; and whether h is the
+// variant after the last list's. The state is twelve dwords in a constant slot bound as a storage buffer (as FSR's
+// counters), written by one lane only; the ring of the last 64 lists' records goes to a linear image of ours through
+// a raw buffer binding, stores only. The injector reads the state every ten seconds (upinject.h, fsr_pair_report),
+// the capture copies the ring (tools/fsr/check-pair.py). Built by tools/fsr/build.py (group "hc").
+layout(local_size_x = 32) in;                    // one wave; lane 0 does the work (no TG_SIZE, no barrier)
+// state, dwords: 0 n (lists stamped), 1..3 the tags of PYR[0..2], 4 the last list's h (3: none yet), 5..8 lists whose
+// previous pyramid was 1, 2, 3, other lists old, 9 lists whose h is not the one after the last list's, 10 the last
+// list that was not (1, in turn), 11 its record word 1
+layout(std430, binding = 0) coherent buffer State { uint s[12]; } st;
+// ring: record n % rn at 4 n: n, h | last h << 4 | tag << 16, the previous pyramid's tag, this pyramid's tag before;
+// row two (dword 4 rn on) the state after this list
+layout(std430, binding = 1) writeonly buffer Ring { uint r[]; } rg;
+// six push dwords, every one used (hud_window.comp says why): this variant, the variants, the ring's records, the
+// words a record, where the tags begin in the state, and the tag in the ring's record words
+layout(push_constant) uniform Params { uint h, nv, rn, rw, t0, tag; } pc;
+
+void main() {
+	if (gl_LocalInvocationID.x != 0u) return;
+	uint n = st.s[0] + 1u;
+	uint ph = (pc.h + pc.nv - 1u) % pc.nv;
+	uint prev = st.s[pc.t0 + ph], own = st.s[pc.t0 + pc.h], lh = st.s[4];
+	uint age = prev == 0u ? 0u : n - prev;
+	bool turn = lh >= pc.nv || pc.h == (lh + 1u) % pc.nv;
+	uint w1 = pc.h | (lh << 4) | (pc.tag << 16);
+	st.s[0] = n;
+	st.s[pc.t0 + pc.h] = n;
+	st.s[4] = pc.h;
+	uint b = age == 1u ? 5u : age == 2u ? 6u : age == 3u ? 7u : 8u;
+	st.s[b] = st.s[b] + 1u;
+	if (!turn) st.s[9] = st.s[9] + 1u;
+	if (age != 1u || !turn) { st.s[10] = n; st.s[11] = w1 | (min(age, 15u) << 8); }
+	uint at = (n % pc.rn) * pc.rw;
+	rg.r[at] = n; rg.r[at + 1u] = w1 | (min(age, 15u) << 8); rg.r[at + 2u] = prev; rg.r[at + 3u] = own;
+	uint m = pc.rn * pc.rw;
+	rg.r[m] = n; rg.r[m + 1u] = st.s[1]; rg.r[m + 2u] = st.s[2]; rg.r[m + 3u] = st.s[3]; rg.r[m + 4u] = pc.h;
+	rg.r[m + 5u] = st.s[5]; rg.r[m + 6u] = st.s[6]; rg.r[m + 7u] = st.s[7]; rg.r[m + 8u] = st.s[8]; rg.r[m + 9u] = st.s[9];
+	rg.r[m + 10u] = st.s[10]; rg.r[m + 11u] = st.s[11];
+}
