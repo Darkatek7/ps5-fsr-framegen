@@ -170,7 +170,8 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   of the console's recorder. `--webp` writes the animated WebP the README shows (`assets/comparison.webp`: the owner's
   recording `a1` of v0.2.0 in HDR from second 3, `--dur 3 --white 70 --slow 4`; 3.0 MiB; a GIF of it 720 wide is 21).
   Recordings are game footage: under `out/` only.
-- Tests are the host programs `tools/fsr/test-*.c` (the hook routines, with a PM4 interpreter), the check scripts'
+- Tests are the host programs `tools/fsr/test-*.c` (the hook routines, with a PM4 interpreter) and
+  `tools/lpz/test-close.c` (the close safety; build it twice, see its header), the check scripts'
   `--selftest` and the list lint. There is no linter.
 
 ## How LPZ works
@@ -226,8 +227,30 @@ checkout `~/ps5-mcp`, which holds the console's address). Use its tools, not ad-
   while a stick is held, so the moving picture is judged from captures.
 - Closing the game leaves LPZ's residents (`payload.elf`, waiting in `nanslp`); kill those before sending another
   build, never the one in state 2 without a wait channel (RemoteEye). After the game closes the old launcher sends
-  another boot3: list the processes again after killing and kill that one too, or it races the new build's boot3
-  (seen once: `main pool ... rc=-1` and "start refused cleanly").
+  another boot3 (since the close safety below: once the game has been gone 10 s; before: 2 to 4 s after the close):
+  list the processes again after killing and kill that one too, or it races the new build's boot3 (seen once:
+  `main pool ... rc=-1` and "start refused cleanly").
+- **Close safety** (2026-12-02, ported from LPZ-Framegen d79bc97, c65686d, 6ce95b6, 3336d4c and 46b5c67; all
+  builds; not run on the console yet). The launcher sends boot3 again only after the game has been out of the
+  process list for 10 s in a row (`lpz/source/auto/quiet.h`; also when it was started with the game open):
+  upstream blames the old 2-second window for kernel panics on close, and it is where this console went down twice
+  (runs 59 and 63, "Still open"). Before every copy into or out of the game the injector, the launcher and boot3 ask
+  `sysctl(KERN_PROC_PID)` and leave a game alone once it is exiting (`P_WEXIT`, a zombie, or gone); the injector
+  also pauses while the game is stopped (rest mode), boot3 and the launcher do not (boot3 stops the game itself).
+  `lpz/source/gameguard.h`; host test `tools/lpz/test-close.c`. The injector logs `t=.. game closing (stat= flag=)`,
+  `game stopped or suspended: paused` and `running again: resumed`, and `game: no flip since t=..` (whether rest
+  mode shows as stopped on 13.00 is not known). A copy watch inside which the game stops or closes ends
+  "INCOMPLETE", never FAIL. For runs: **wait at least 10 s after a close before sending a payload by hand** (the fix
+  cannot cover a send into the teardown); a game started again within those 10 s runs without frame generation (a
+  toast says so); a close before the mode guard passed (15 s) or before the copy is "armed and healthy" (about
+  t=60) still leaves `modo_em_teste` or `fsr_copy_em_teste` (a quit and a crash both exit). The previous logs stay
+  as `mihawk_prev.txt`, `auto_prev.txt` and `boot3_prev.txt`; the first line of `mihawk.txt` says whether the
+  previous injector session ended its own way (its last line is then `injector: session ended (rc=..)`), so the
+  FSR build's variant line is now the second line. `mihawk.txt` is on the disk every 5 s, the launcher's lines at
+  once. Not taken: 5ae9da8 (boot3 again every 10 min), because the resident boot3 here is built with
+  `-DWAIT_FOREVER` and never gives up. Ported the same day, db3dd16: the texture rescans 30 s and 120 s after frame
+  generation starts keep the HUD layer chosen before (reference -22, Guard's and `FSR_HUD=layer`'s) while it is still
+  a candidate; with the map open the map's texture was picked.
 - A capture: create `/data/lpz/capturar` first, then hold the stick about 8 s; shorter holds capture after the
   camera has stopped. The window of the HUD captures is the top right of the screen, so only the top and right
   edges are ever judged.
@@ -912,7 +935,9 @@ Still open before anything useful runs:
     being sent (the game closed), and in run 63 right after `ps5_close` of the second session, where the last
     kernel-log lines are the ones every payload start prints (`EXEC ... NPXS40112`, elfldr's `recv`): most likely
     the old launcher sending boot3 again. No panic line, no core dump. About sixty other closes and sends went
-    well. Until it is understood: as few closes of the game a run as possible.
+    well. Until it is understood: as few closes of the game a run as possible. Upstream's cure for that window, the
+    launcher's 10-second wait, is in every build since 2026-12-02 ("Close safety" under "The console"); not yet
+    run.
 - **GPU time in heavier scenes.** In the marker run's scene (night, a house with a deck, cutscene cameras) the
   game no longer held 33.3 ms with the `fg` list's 7 ms: 34 to 37 ms on average and 43 to 90% of its frames late,
   from before the first marker was armed. The c4 run at the same house by day: 33.3 ms and 0 to 3% late before

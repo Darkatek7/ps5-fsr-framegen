@@ -91,6 +91,9 @@ The FPS counter is off by default; you can turn it on from the main menu.
 - HDR: frame generation now runs with HDR on (10-bit display buffers). `hdr=0` in the config keeps the old behaviour (game untouched in HDR).
 - The injected routine and the third-buffer record moved to memory that other game patches do not use, and LPZ checks that the memory is free before writing to it. Fixes a game crash when a game patch from a patch manager was active.
 - A game that closes or crashes while frame generation is starting is left alone (no writes into a dead process).
+- Closing the game: LPZ stops touching the game's memory the moment it begins closing, and after a close it waits until the game has been gone for 10 seconds before it gets ready for the next start (a new payload while the system was still tearing the game down could end in a kernel panic). While the game is suspended (rest mode) LPZ pauses and picks up again when it runs. If you start the game again within those 10 seconds it runs without frame generation, and a notification says so. Taken from LPZ-Framegen (Lilpez) v1.3 and v1.3.1.
+- The previous session's logs are kept (`mihawk_prev.txt`, `auto_prev.txt`, `boot3_prev.txt` in `/data/lpz/`), and the first line of `mihawk.txt` says whether the previous session ended normally. From LPZ-Framegen v1.3.
+- The texture searches 30 s and 120 s after frame generation starts keep the HUD layer chosen before while it is still there: with the map open, the map's own texture was picked (a crash upstream). From LPZ-Framegen v1.3.
 - MihawkGen + Guard now starts at game launch with 60% resolution: the loading-screen textures (2304x1312) are no longer rejected, and a start that is refused cleanly is no longer mistaken for a crash on the next launch (#11).
 
 **v1.1.1**
