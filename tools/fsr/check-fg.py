@@ -1012,5 +1012,10 @@ if __name__ == '__main__':
     args = [a for a in args if a != '--hdr']
     if args and args[0] == '--selftest': sys.exit(selftest(args[1:], hdr))
     folder = args[0] if args else '.'
-    results, ok = check(folder, args[1] if len(args) > 1 else os.path.join(HERE, '..', '..', 'out', 'fsr', 'fsr_manifest.json'), hdr=hdr)
+    man = args[1] if len(args) > 1 else os.path.join(HERE, '..', '..', 'out', 'fsr', 'fsr_manifest.json')
+    results, ok = check(folder, man, hdr=hdr)
+    if json.load(open(man)).get('prevz', {}).get('capture'):    # FSR_CAP=prevz: the kept previous frame (check-prevz.py)
+        sp = importlib.util.spec_from_file_location('check_prevz', os.path.join(HERE, 'check-prevz.py'))
+        cp = importlib.util.module_from_spec(sp); sp.loader.exec_module(cp)
+        results['prevz'] = 'ok' if cp.judge(*cp.load(folder, man))[0] else 'FAIL'
     sys.exit(0 if ok and all(v == 'ok' for v in results.values()) else 1)

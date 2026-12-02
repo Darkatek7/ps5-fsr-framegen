@@ -830,8 +830,13 @@ int main(void) {
 #ifdef FSR_SEQ_HUDFALL                                 /* named only when set, as FSR_DM */
           ", FSR_HUDFALL=1"
 #endif
-#ifdef FSR_PAIR_SLOT                                   /* named only when set, as FSR_DM */
+#ifdef FSR_SEQ_PREVZ                                   /* named only when set, as FSR_DM */
+          ", FSR_PREVZ=1"
+#endif
+#if defined(FSR_PAIR_SLOT) && !defined(FSR_SEQ_PREVZ)  /* named only when set, as FSR_DM */
           ", FSR_CAP=pair"
+#elif defined(FSR_PAIR_SLOT)                           /* FSR_PREVZ=1 runs the list stamp too */
+          ", the list stamp"
 #endif
           ,
 #ifdef FSR_PROF

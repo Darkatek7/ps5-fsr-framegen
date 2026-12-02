@@ -3,7 +3,8 @@
 """FSR_CAP=pair: which frames the optical flow's history variants pair, from one capture.
 
   tools/fsr/check-pair.py <capture folder> <manifest>      a capture of a build with FSR_CAP=pair (d1)
-  tools/fsr/check-pair.py --selftest                       synthetic captures: right, previous two lists old, out of
+  tools/fsr/check-pair.py --selftest                       pair_stamp.comp on lavapipe against a numpy model, and
+                                                           synthetic captures: right, previous two lists old, out of
                                                            turn, a rebuild that kept hist
 
 What a capture holds (tools/fsr/sequence.py, FSR_CAP=pair; stream-measure.md, "Which frames the history variants pair
@@ -252,8 +253,43 @@ def synth(dirn, kind):
     return mp
 
 
+def stamp_model(s, r, h, nv=3, rn=64, rw=4, tag=0x5052):
+    """pair_stamp.comp in numpy, one list of variant h: s the twelve state dwords, r the ring's dwords (both changed)"""
+    n = (s[0] + 1) & 0xffffffff
+    prev, own, lh = s[1 + (h + nv - 1) % nv], s[1 + h], s[4]
+    age = (n - prev) & 0xffffffff if prev else 0
+    turn = lh >= nv or h == (lh + 1) % nv
+    w1 = h | (lh << 4) | (tag << 16)
+    s[0], s[1 + h], s[4] = n, n, h
+    b = 5 if age == 1 else 6 if age == 2 else 7 if age == 3 else 8
+    s[b] += 1
+    if not turn: s[9] += 1
+    if age != 1 or not turn: s[10], s[11] = n, w1 | (min(age, 15) << 8)
+    at = (n % rn) * rw
+    r[at:at + 4] = [n, w1 | (min(age, 15) << 8), prev, own]
+    r[rn * rw:rn * rw + 12] = [n, s[1], s[2], s[3], h] + s[5:12]
+
+
+def kernel_test():
+    """pair_stamp.comp on lavapipe (tools/fsr/ref.py), list after list, against stamp_model: variants in turn, then a
+    reset to 0 at hist % 3 == 1 and a variant skipped"""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import ref
+    s = [0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0]; r = [0] * (64 * 4 * 2)
+    st, rg = ref.Buf(struct.pack('<12I', *s)), ref.Buf(bytes(4 * len(r)))
+    hs = [k % 3 for k in range(70)] + [0, 1, 2, 0] + [2, 0, 1, 2]       # list 71 (variant 0 after 0): a reset; list 75: a skip
+    same = True
+    for h in hs:
+        ref.run('pair_stamp', (1, 1, 1), {'st': st, 'rg': rg}, push=[h, 3, 64, 4, 1, 0x5052])
+        stamp_model(s, r, h)
+        same &= list(struct.unpack('<12I', st.data)) == s and list(struct.unpack('<%dI' % len(r), rg.data)) == r
+    print('  pair_stamp on lavapipe: %s the model over %d lists (counts 1/2/3/other %s, out of turn %d)' % (
+        'equal to' if same else 'NOT equal to', len(hs), s[5:9], s[9]))
+    return same and s[0] == len(hs) and s[9] == 2
+
+
 def selftest():
-    fails = 0
+    fails = 0 if kernel_test() else 1
     def need(c, what):
         nonlocal fails
         print('  %s: %s' % ('ok' if c else 'FAIL', what)); fails += not c

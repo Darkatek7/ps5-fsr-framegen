@@ -1,0 +1,31 @@
+#version 450
+// SPDX-License-Identifier: GPL-3.0-or-later
+// FSR_PREVZ=1 of tools/fsr/sequence.py (stream-measure.md, "The previous frame's depth and vectors kept (FSR_PREVZ)"):
+// this list's dilated depth and dilated motion vectors (fi_reconstruct_and_dilate's) at half the render size, kept in
+// the history variant's own image for the next list, which reads it as the real previous frame (this chain otherwise
+// has only the current depth scattered along the vectors). Per 2 x 2 render texels: the vector of the nearest one
+// (reversed depth: the largest) in UV as FSR's dilated vectors are, the nearest depth and the farthest, as RGBA16F.
+// The pyramid tag of tools/fsr/pair_stamp.comp is this image's tag too (written in the same list). Nothing reads it
+// yet but the capture. Built by tools/fsr/build.py (group "hc").
+#extension GL_EXT_samplerless_texture_functions : require
+layout(local_size_x = 8, local_size_y = 4) in;     // one wave
+layout(binding = 0) uniform texture2D dilated_depth;
+layout(binding = 1) uniform texture2D dilated_mv;
+layout(binding = 2, rgba16f) uniform writeonly image2D kept;
+// six push dwords, every one used (hud_window.comp says why): render size, kept size, the block's size
+layout(push_constant) uniform Params { int rw, rh, kw, kh, bx, by; } pc;
+
+void main() {
+	ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+	if (p.x >= pc.kw || p.y >= pc.kh) return;
+	ivec2 b = p * ivec2(pc.bx, pc.by), m = ivec2(pc.rw - 1, pc.rh - 1);
+	ivec2 t0 = min(b, m), t1 = min(b + ivec2(1, 0), m), t2 = min(b + ivec2(0, 1), m), t3 = min(b + ivec2(1, 1), m);
+	float d0 = texelFetch(dilated_depth, t0, 0).x, d1 = texelFetch(dilated_depth, t1, 0).x;
+	float d2 = texelFetch(dilated_depth, t2, 0).x, d3 = texelFetch(dilated_depth, t3, 0).x;
+	ivec2 tn = t0; float dn = d0;
+	if (d1 > dn) { dn = d1; tn = t1; }
+	if (d2 > dn) { dn = d2; tn = t2; }
+	if (d3 > dn) { dn = d3; tn = t3; }
+	float df = min(min(d0, d1), min(d2, d3));
+	imageStore(kept, p, vec4(texelFetch(dilated_mv, tn, 0).xy, dn, df));
+}
