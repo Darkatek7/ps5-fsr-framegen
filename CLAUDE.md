@@ -812,6 +812,18 @@ Still open before anything useful runs:
     44 lines all fresh, the list 6.6 to 8.5 ms (g1 5.1 to 6.9 in run 68, other places), late frames 41 to 74% in dense
     trees at the end; two captures, the HUD not judged (the game showed none). The injector wrote `preset=4` into the
     config again when the menu closed.
+  - **The owner's drive with g4br, and captures of the zone below the car** (runs 74 and 75, 2026-12-02, HDR;
+    recordings `out/keep/rec/owner-d/d1` to `d5`, all at 60 new frames and armed). His verdict: it still mirrors.
+    **Neither `FSR_STILL=1` nor the hold cures it on the console:** on a concrete bridge every generated frame holds a
+    dithered copy of bumper, plate (digits legible) and exhausts below the bumper (`d5` at 9 s); at dusk a dark
+    speckled patch there (`d2`); at night lane markings passing under the car break into dark fragments (`d1`). The
+    dither is the hold's per-pixel decision. Then six captures while he drove (g4brm: g4br plus
+    `FSR_CAP=pair,disocc,hold,interp FSR_WIN=1152x288 FSR_WINY=944`, taken with `fsr_cap_norebuild`,
+    `out/keep/cap/run75-g4brm-*`): the first of that zone in HDR. `check-fg.py`: `disocc` and `hold` ok in all six
+    (the gate's bits equal, 331258 to 331686 set), `interp` ok in three and FAIL in three (99.2 to 99.8% within one
+    code, worst 208 to 223: not looked into). The mask rejects the previous frame in a car-shaped area over bumper and
+    road below. The cure is to be built against these captures; **the owner: it has to work for every vehicle**, so
+    no constant of this car.
   - **The capture of `previous` in HDR is fixed** (run 66): a capture without a frame item no longer makes the
     previous display frame capture image 0, which the injector keeps RGBA8. With it `interp` was judged strictly in
     HDR for the first time: equal in 99.40 to 99.65% of the window's pixels, within one code in 99.95 to 100%
