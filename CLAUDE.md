@@ -128,7 +128,8 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   `FSR_SHADOW=1` (with `FSR_HUDFALL=1` and the optical flow: `shadow_decide.comp` decides per 16 x 16 block on the
   flow's luma pyramids where the picture stands still under moving game vectors, the car's shadow, and
   `ffx-shadow.patch` makes `fi_interpolate` take the matching game sample or the blend there; capture stage `shadow`;
-  ran on the console and fires on foot where it should not, see "The car's shadow" under "Still open"),
+  with `shadow_luma.comp` for the previous frame's levels; ran on the console, cures the shadow on the PC and still
+  fires on foot where it should not, see "The car's shadow" under "Still open"),
   `FSR_BORDER=repair` (`border_repair.comp`: the game frames' dark
   outer two rows and columns replaced by the third at the start of every list; not with `FSR_EDGE` or
   `FSR_INSET`; `check-border.py`) and `FSR_OF=lite` or `off` (the optical flow without level 0's search and
@@ -722,6 +723,25 @@ Still open before anything useful runs:
     and shirt hem (light blobs), never on a shadow (overcast; running ground motion sits at the 16-pixel gate). g2
     is not a candidate as it is. The check's `shadow` stage compared blocks whose vector taps lie outside the
     captured window (one false FAIL of eleven), and `interp` could not be judged strictly (the 8-bit `previous`).
+    **g3** (run 66, HDR, 27 and 12 minutes on foot): `shadow_luma.comp` makes the previous frame's luma levels from
+    the previous display buffer in every list, and the rule leaves alone what moves between the frames at the
+    samples' landing points (a railing). It runs, every capture "shadow ok, interp ok" with the luma pairs equal in
+    100%, and the railing's fires fall from 158 to 10 blocks (one small light patch left). **Still not a default:**
+    at a fast turn it fires in large patches of plain sky beside the standing character (595 and 725 blocks, above
+    the capture window, so unjudged), and `shadow_luma` costs 0.25 ms (the option 0.35 ms in all). g1 stays the
+    build in the Payload Manager; g3 is for the owner to try while driving (`out/fsrtest_g3_READY.txt`).
+  - **The capture of `previous` in HDR is fixed** (run 66): a capture without a frame item no longer makes the
+    previous display frame capture image 0, which the injector keeps RGBA8. With it `interp` was judged strictly in
+    HDR for the first time: equal in 99.40 to 99.65% of the window's pixels, within one code in 99.95 to 100%
+    (seven captures). `ofield` in HDR ("Open: the interpolation's flow vector field in HDR" above) can be taken
+    again the same way; it has not been.
+  - **Open: FSR's optical flow may pair frames two or three apart.** In 8 of run 65's 11 captures the luma pyramid
+    of the history variant before (what the flow and g2's shadow rule read as "previous") held a frame two or three
+    game frames old, and the flow field in those captures is 2.0 to 2.7 times the game's vectors; the variant's own
+    pyramid was always the current frame. One list is emitted per game frame and no skip is counted; the `of`
+    build had the pairing right in four captures of four. Cause not known (which list reads which pyramid at run
+    time, or the order the GPU runs the lists in). A capture of level 4 of all three pyramids beside both frames
+    would tell. stream-measure.md, "Fewer false fires (g3)" and "On the console (run 66)".
   - **v0.2.0 in SDR** (run 63, h10, two sessions of about 5 minutes): no HDR line, the ladder passed twice, armed
     at t=36, every line in play fresh, the list 5.6 to 6.1 ms, the game 33.3 to 34.0 ms a frame; three captures at a
     fast turn "HUD left alone", the border repaired; screenshots normal. The owner's "the ground mirrors completely"

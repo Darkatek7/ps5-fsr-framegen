@@ -2652,3 +2652,55 @@ must show: `out/fsrtest_g3_READY.txt`.
 - HDR thresholds: every acceptance number above is from SDR drives and synthetic scenes, the run-65 numbers from HDR
   captures (whose previous frame was captured in 8 bits).
 - The new factor's numbers (D / 2, ramp 8) were set on run 65's capture 2 and the drives.
+
+### On the console (run 66, g3i and g3, 2026-12-02; `out/keep/check-fg-run66-*.txt`, `zeroctl-run66-*.txt`, `check-prof-run66-*.txt`)
+
+Two sessions in HDR, on foot: g3i for about 27 minutes (46705 generated frames), g3 for about 12 (21316).
+
+- **Both run.** First log line with `FSR_SHADOW=1`, lists 3587 (g3i) and 2551 (g3) words, the ladder passed, armed at
+  t=53 (g3i, the profile build) and t=36 (g3), every line in play all fresh, no failed check; LPZ's menu, a pause and
+  Balanced and back recovered in both. So `shadow_luma` (a barrier inside one wave, an R8UI store), two size-0 image
+  entries over another image's memory (one at an offset) and a capture image 0 that is not RGBA8 work as built.
+- **The capture fix works: `previous` arrives in its 10-bit words, and `interp` is judged strictly in HDR for the
+  first time.** Seven captures, all "shadow ok, interp ok": 4560 blocks determined, the shadow rule 99.91 to 100%,
+  the four luma pairs equal in 100% of the texels in every capture (so `shadow_luma` reads the previous display
+  frame, and its float luma rounds as the PC's), `interp` equal in 99.40 to 99.65% of the pixels, within one code in
+  99.95 to 100%, within two in 99.97 to 100%; the worst differences (to 123 codes, single pixels) lie in blocks
+  where the rule did not fire, in the window's top and bottom bands, as in run 65. Console and PC weights differ in
+  two blocks of one capture by 2 codes and in four of another by 6 to 7; not explained.
+- **The railing:** like for like with run 65's capture 2 (a fast turn on the deck, 194 px a frame median), 10 fired
+  blocks against 158 in block rows 100 to 117. The smudged copy of a post in a gap is gone; one small light patch in
+  a post's dark band is left (2177 pixels of the window differ by more than 16 codes from the picture with the
+  decision zeroed; run 65's capture 2 with g2's decision: 16238).
+- **New, and not expected: the rule fires in large patches beside the standing character at a fast turn.** Two of
+  the four deck captures have 725 and 595 blocks with a weight of 0.1 and more (to 1.0) in the sky and the far shore
+  right beside the character's head, shoulders and arm, 2 to 4 blocks wide and up to 20 high
+  (`out/keep/png/run66-1-full.png`). That is the same case as the car: the character stands still on screen while
+  the background's vectors move, and behind its edge the background is plain, so the block is "the same in both
+  frames" although nothing there is a still thing. Nearly all of it lies above the capture window, so what it does
+  to the picture is not judged; in the window's part of it no harm is visible (15 and 521 pixels over 16 codes).
+  The PC acceptance had no fast turn around a standing character with plain sky behind it.
+- **It fires on the money display** (71 and 230 blocks, two captures while running). The interpolation writes the
+  current frame's pixel under the HUD layer whatever the decision says (`ffx-hud.patch` comes first); g3's HUD
+  captures read "HUD left alone" twice and "between the limits" once (81 px a frame in a bathroom, the HUD pixels
+  100% the current frame).
+- **Cost** (standing / turning): `shadow_luma` 0.252 / 0.252 ms, ten times the estimate (64 texture fetches a thread
+  from a 4K buffer); `shadow_decide` 0.062 / 0.061 ms; `fi_interpolate` 2.136 / 2.475 ms; the list 6.26 / 6.82 ms.
+  With it the option costs about 0.35 ms.
+- Not reached: crates, a bollard, a street, sun. Not possible for an agent: driving.
+
+**Where that leaves `FSR_SHADOW`:** it computes on the console what it computes on the PC, and on the PC it cures the
+car's shadow. It is not ready to be the default: the patches beside a standing character are unjudged, one light
+patch is left at the railing, and `shadow_luma` should take the previous frame's levels from a pyramid that is
+already there once the stale pairing is understood (below). g1 (`FSR_STILL` alone) stays the build in the Payload
+Manager; g3 is a file for the owner to try while driving.
+
+**Open, and it concerns FSR's own optical flow:** in 8 of run 65's 11 captures the pyramid of the history variant
+before held a frame two or three game frames old, and the flow field of those captures is two to three times the
+game's vectors (see "Fewer false fires (g3)"). One list is emitted per game frame (`hist` one up per CPU flip, no
+skip counted), every variant's own pyramid is the current frame, and the `of` build had the pairing right in four
+captures of four. So either two of three variants' lists read another pyramid than the one the list before wrote,
+or the lists do not run on the GPU in the order they are emitted. A capture that holds level 4 of all three
+pyramids beside both frames would tell which. Until then the flow of the released builds may pair wrong frames in
+two frames of three; it changes at most 6.6% of a fast turn's pixels on this game, and `FSR_OF=off` (1.2 ms cheaper)
+is the comparison to make.
