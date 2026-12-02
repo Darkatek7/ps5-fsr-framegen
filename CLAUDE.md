@@ -780,7 +780,8 @@ Still open before anything useful runs:
     vector in the field's holes where the picture leaves the screen, a scene-change histogram built on LDS (no
     `TG_SIZE`), a debug view that tints each pixel by the branch that made it. Its gates read the previous frame's
     real depth and vectors, which this chain does not keep.
-  - **A per-pixel hold** (`FSR_HOLD=1`, g4 and g4b, PC only; stream-measure.md, "A per-pixel hold"). The car's
+  - **A per-pixel hold** (`FSR_HOLD=1`, g4 and g4b; the numbers here are the PC's, the console's are in the two
+    bullets below; stream-measure.md, "A per-pixel hold"). The car's
     shadow on drive-1..6 2.61 / 7.55 / 2.82 / 2.95 / 2.22 / 1.99 (g4b; g3 1.90 / 9.18 / 6.38 / 4.93 / 2.28 / 5.89), no
     fires in the sky where g3 fires (run 69), but worse than g1 on synthetic scenes (h61 3.18 -> 3.80, beside the still
     character; g4, without the motion-compensated test, 11.44 at a moving fence). Not a default; g4b is for the owner
@@ -788,7 +789,8 @@ Still open before anything useful runs:
   - **The owner's sessions with g4** (runs 71 and 72, 2026-12-02, HDR, six recordings in `out/keep/rec/owner-c/`, read
     with `tools/media/clipstat.py`). Where the copy was armed and the game at 30, the car's shadow stands still in every
     frame (`c2` from 20 s, `c3`; his "no longer mirrored"). Two things spoilt the rest, neither of them the hold.
-    **The first minute:** `c1` and `c2` up to 20 s were recorded before the copy was armed (t=41), so FSR had zero
+    **The first minute:** `c1` and `c2` up to 20 s were recorded before the copy was armed (t=41; matched by the clips' lengths against the log's fresh
+    phase, the two clocks are not aligned), so FSR had zero
     vectors and every generated frame is nearly the mean of its neighbours: smeared, several copies of trees and wires
     at a turn. Known since c7c, never seen by the owner before. **The flip rate:** from t=265 on the game's submissions
     were 66.7 ms apart for good, two flips each, the flips 33.3 ms apart (`c5`, `c6`: 30 new frames a second in the
