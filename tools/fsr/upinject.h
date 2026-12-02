@@ -13,6 +13,13 @@
 #include "uphook_bin.h"      /* out/fsr, written by tools/fsr/build-test.sh: UPHOOK[] */
 
 _Static_assert(sizeof UPHOOK <= FSR_HOOK_MAX, "the upscaler hook does not fit its area");
+/* Nonzero while the game is stopped (rest mode) or closing, as the injector's last copy found it: main.c maps it to its
+ * guard (lpz/source/gameguard.h, from LPZ-Framegen c65686d and 6ce95b6), whose refused copies would otherwise read as a
+ * game that does not answer. A watch inside which that happens ends incomplete, never failed. The host tests have no
+ * guard. */
+#ifndef FSR_GAME_HELD
+#define FSR_GAME_HELD(pid) 0
+#endif
 _Static_assert(MH_BLOB_ADDR + sizeof BLOB <= FSR_HOOK_ADDR && FSR_HOOK_ADDR + FSR_HOOK_MAX <= MH_BLOB_ADDR + MH_BLOB_MAX,
                "the upscaler hook must lie behind LPZ's routine, inside the free code area");
 _Static_assert(MH_STATE_ADDR + sizeof(struct mh_state) <= FSR_PUB_ADDR && FSR_PUB_ADDR + sizeof(struct fsr_pub) <= MH_STATE_ADDR + 0xF00,
@@ -266,7 +273,7 @@ static int fsr_up_watch(pid_t pid, FILE *f, int ms, int verbose) {
       if (no < (int)sizeof order - 1) order[no++] = q < g_fsr_nmv ? (char)('0' + q) : '?';
     }
     clock_gettime(CLOCK_MONOTONIC, &tn);
-    if ((tn.tv_sec - t0.tv_sec) * 1000 + (tn.tv_nsec - t0.tv_nsec) / 1000000 >= ms) break;
+    if ((tn.tv_sec - t0.tv_sec) * 1000 + (tn.tv_nsec - t0.tv_nsec) / 1000000 >= ms || FSR_GAME_HELD(pid)) break;
     fsr_menu_idle(pid);
     usleep(1500);
   }
@@ -1142,12 +1149,12 @@ static int fsr_cp_watch(pid_t pid, FILE *f, const struct fsr_cp *m0, int stage, 
   for (int s = 0; s < (int)FSR_CP_NSLOT; s++) nw = fsr_cp_build(built[s], stage, s, patch[s]);
   memset(o, 0, sizeof o);
   uint64_t ctl = fsr_cp_ctl(), last_ts[6] = {0}, flips0 = fsr_cp_flips(pid);
-  uint32_t nfl = 0, polls = 0, fails = 0, n0 = m0->n; struct fsr_cp m = *m0;
+  uint32_t nfl = 0, polls = 0, fails = 0, n0 = m0->n, held = 0; struct fsr_cp m = *m0;
   if (!fsr_copyout(pid, ctl, &v, sizeof v)) for (int i = 0; i < 6; i++) last_ts[i] = v.flip[i].clock;
   if (arm && fsr_cp_put(pid, FSR_CP_FIELD(armed), arm, 4)) { fsr_cp_put(pid, FSR_CP_FIELD(armed), 0, 4); fprintf(f, "fsr: copy: arming failed\n"); return -2; }
   struct timespec t0; clock_gettime(CLOCK_MONOTONIC, &t0);
   do {
-    if (!fsr_cp_ctl_read(pid, &m) || fsr_copyout(pid, ctl, &v, sizeof v)) { fails++; usleep(1000); continue; }
+    if (!fsr_cp_ctl_read(pid, &m) || fsr_copyout(pid, ctl, &v, sizeof v)) { fails++; if ((held = FSR_GAME_HELD(pid)) != 0) break; usleep(1000); continue; }
     uint64_t flips = fsr_cp_flips(pid);
     polls++;
     for (uint32_t n = n0 + 1; n != m.n + 1 && n - n0 <= FSR_CP_OBS; n++) {
@@ -1200,6 +1207,11 @@ static int fsr_cp_watch(pid_t pid, FILE *f, const struct fsr_cp *m0, int stage, 
     usleep(1000);
   } while (fsr_cp_elapsed(&t0) < ms);
   fsr_menu_pay(f);
+  if (held) {                            /* polls refused, not unanswered: nothing to judge */
+    fprintf(f, "fsr: copy: %d ms, %u polls: the game stopped or began closing in the window (appends n %u..%u): INCOMPLETE (nothing judged, nothing failed)\n",
+            ms, polls, n0 + 1, m.n);
+    return 0;
+  }
   for (uint32_t i = 1; i < nfl; i++) { struct fsr_cp_fl x = fl[i]; uint32_t j = i; while (j && fl[j - 1].ts > x.ts) { fl[j] = fl[j - 1]; j--; } fl[j] = x; }
   /* with continuous arming the window ends while the newest appends may not have run or been seen: not judged */
   uint32_t made = m.n - n0, tail = want == FSR_MK_RUN ? (made < FSR_CP_TAIL ? made : FSR_CP_TAIL) : 0, judged = made - tail;
@@ -1369,7 +1381,7 @@ static int fsr_copy(pid_t pid, FILE *f, struct mh_state *s, const struct fsr_cp_
   g_cp_t[2] = fsr_now_ms();
   int ok = fsr_cp_watch(pid, f, &m, q->stage, q->want, watch ? 0 : q->want, q->ms, (const uint32_t (*)[128])ours);
   g_cp_t[3] = fsr_now_ms();
-  if (ok == -2) { fsr_cp_put(pid, FSR_CP_FIELD(cap), 0, 4); return -2; }
+  if (ok == -2) { fsr_cp_put(pid, FSR_CP_FIELD(cap), 0, 4); return FSR_GAME_HELD(pid) ? 0 : -2; }   /* arming refused by the guard: incomplete */
   if (q->want != FSR_MK_RUN) { struct fsr_cp e; if (fsr_cp_ctl_read(pid, &e) && e.armed) { fsr_cp_put(pid, FSR_CP_FIELD(armed), 0, 4); fprintf(f, "fsr: copy: disarmed with %u appends unused\n", e.armed); } }
   fsr_cp_put(pid, FSR_CP_FIELD(cap), 0, 4);
   if (fsr_cp_ctl_read(pid, &m) && m.ret) fprintf(f, "fsr: copy: apply returns to %#lx in the game\n", m.ret);
@@ -1412,6 +1424,7 @@ static void fsr_copy_auto(pid_t pid, FILE *f, struct mh_state *s) {
     for (int t = 0; t <= FSR_CP_AUTO_RETRY; t++) {
       if (t) usleep(FSR_CP_AUTO_WAIT_US);
       kernel_proc_copyout(pid, MH_STATE_ADDR, s, sizeof *s);   /* LPZ's state as it is now (stage, mode, captures) */
+      if (FSR_GAME_HELD(pid)) { fprintf(f, "fsr: copy: done (auto stopped at %s: the game is stopped or closing)\n", q->name); return; }
       fprintf(f, "fsr: copy: auto: %s%s\n", q->name, t ? " again" : "");
       if ((rc = fsr_copy(pid, f, s, q)) != 0) break;
     }
