@@ -2816,6 +2816,43 @@ in steady play: d1 stamps it.
 - The cure itself (keep `hist` across a rebuild, or rebuild without publishing) is only a trigger file in d1; no
   release build has it.
 
+### On the console (run 70, d1, HDR, on foot, 490 s)
+
+The first log line ends in `FSR_CAP=pair`, the lists are 2693 words, the ladder passed (armed at t=84: the game waited
+on a "controller disconnected" notice), the list takes 5.3 to 6.4 ms once armed (7.45 at most), the game 33.3 to
+33.7 ms a frame, a pause menu recovered by itself. No crash, no failed check.
+
+The 48 ten-second `fsr: pair:` lines sum to 17179 lists stamped on the GPU: 17176 with the previous pyramid one list
+old, one with it two old, two with it three old, none "other", three out of turn. Each of the three odd lists is list
+N + 3 after a rebuild line's GPU list N (not N + 1: two lists were under way), and its age is 1 + hist % 3:
+
+| Odd list | Age | The rebuild before it |
+|---|---|---|
+| 1992 | 3 | the copy's arming, after GPU list 1989, hist 1991 -> 0 |
+| 11714 | 3 | capture A1, after 11711, hist 9722 -> 0 |
+| 12414 | 2 | capture A2, after 12411, hist 700 -> 0 |
+
+Captures A3 and A4 had hist % 3 = 0 (549, 516) and no odd list. No odd list stands without a rebuild before it.
+
+| Capture | `check-pair.py` |
+|---|---|
+| A1, turning, with the rebuild | H5 confirmed: the previous pyramid 3 lists old, as 1 + 9722 % 3 predicts |
+| A2, turning, with the rebuild | H5 confirmed: 2 lists old, as 1 + 700 % 3 predicts |
+| A3, turning, with the rebuild | paired right; H5 confirmed with age 1 (549 % 3 = 0) |
+| A4, standing, with the rebuild | paired right; H5 confirmed with age 1 (516 % 3 = 0) |
+| B1, B2, `fsr_cap_norebuild` | paired right (PYR[2], PYR[0]); no rebuild before it |
+| C1, C2, `fsr_keep_hist` | paired right; the rebuild kept hist (1652 and 2197: both would have paired wrongly) |
+
+H1 to H4 read "not seen" in all eight. B2 and C1 had no camera shift although the stick was held; their verdicts rest
+on the pyramids' equality with the display buffers' luma. p1 in the same run (274 s): 9969 lists, 9967 one list old,
+the two others after the arming (age 2, hist 430) and after its one capture with the rebuild (age 3, hist 6827).
+
+So the history variants pair right in play, and what runs 65 and 66 saw is the capture's own reset. What follows for
+the work: a capture of any stage that reads a history variant (the flow, `ofield`, `FSR_SHADOW`'s decision, the kept
+previous frame) is to be taken without the reset; the two trigger files exist only in builds with this stage's
+injector code. Whether the reset-free publish should become the rule for every FSR build is not decided: it ran in
+two captures.
+
 ## The previous frame's depth and vectors kept (FSR_PREVZ)
 
 This chain has no previous-frame depth or vectors: FSR's "reconstructed previous depth" is the current depth scattered
@@ -2885,3 +2922,31 @@ For the mask in general (beside a near object that the background passes) nothin
   the rule as a kernel (ffx patch) reading `KEPT`, which this task left out.
 - `check-prevz.py`'s thresholds on real frames (camera motion changes depth between frames; 3% may be tight in a fast
   forward walk).
+
+### On the console (run 70, p1, HDR, on foot, 274 s)
+
+It runs: the first log line ends in `FSR_PREVZ=1, the list stamp`, lists 2831 words, armed at t=36, the list 5.7 to
+6.4 ms (7.05 at most), every ten-second line fresh, no crash. The game's late frames were 31 to 57% during the
+captures at a place other than d1's, with the list no longer than d1's: not attributable to the keep pass.
+
+`check-prevz.py` reads "NOT the previous frame" in all six captures, five of them taken with `fsr_cap_norebuild` and
+paired right by `check-pair.py`:
+
+| Capture | moving texels | agrees at p + v | at p + 2 v |
+|---|---|---|---|
+| 1, fast turn | 631114 | 58.8% | 30.2% |
+| 2, fast turn | 599947 | 44.2% | 18.8% |
+| 3, walking (the character alone moves) | 4827 | 6.1% | 4.2% |
+| 4, standing | 3279 | 67.1% | 50.1% |
+| 5, with the rebuild (pairs wrongly, age 3) | 624178 | 0.0% | 0.0% |
+| 6, moderate turn | 313214 | 81.7% | 73.6% |
+
+Looked at on those files (`out/keep/prevz-scan-run70-p1.txt`): at the fast turns the depth term is what fails (58 and
+47% of the texels pass it, 92 and 77% pass the vector term), and it fails more the farther a texel lies from the
+centre column (91% down to 26%, 76% down to 2%): a camera turn changes a point's view depth, and the test allows 3%.
+In capture 3 the vector term fails on the walking character (6.3%) while depth passes (99.6%). So the test's model is
+too simple for this game, and **that the kept image is the previous frame is not shown**; what speaks for it is the
+construction (the image is indexed like the pyramids, which the stamp shows paired right) and capture 5, where a
+pairing known to be wrong reads 0%. The check needs the depth change of a turn in its model, and a selftest with a
+rotating camera, before the kept image is used by any pass.
+

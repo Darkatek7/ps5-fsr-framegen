@@ -784,16 +784,22 @@ Still open before anything useful runs:
     runs 65 and 66 the capture list was the first list after that reset (the copy it read was appended at hist 0), so
     variant 0 paired its frame with the pyramid 1 + (hist % 3) lists old; the predicted age fits every capture whose
     flow can be judged. Outside a rebuild (every capture, the copy's arming, a texture change) the CPU's records show
-    every list in turn. d1 (`FSR_CAP=pair`, `pair_stamp.comp`, `check-pair.py`) stamps the GPU's side; not run.
-  - **Open (cause above): FSR's optical flow may pair frames two or three apart.** In 8 of run 65's 11 captures the luma pyramid
-    of the history variant before (what the flow and g2's shadow rule read as "previous") held a frame two or three
-    game frames old, and the flow field in those captures is 2.0 to 2.7 times the game's vectors; the variant's own
-    pyramid was always the current frame. In run 66 the same ratio is 1 in five captures of seven and 3.00 in one
-    (the seventh is a turn too fast for the search). One list is emitted per game frame and no skip is counted; the
-    `of` build had the pairing right in four captures of four. Cause not known: an age of three frames fits a
-    history counter that went up by two for one executed list, and nothing in `mh_live` or the injector does that.
-    A capture of level 4 of all three pyramids beside both frames, with the list's `hist`, would tell.
-    stream-measure.md, "Fewer false fires (g3)" and "On the console (run 66)".
+    every list in turn. d1 (`FSR_CAP=pair`, `pair_stamp.comp`, `check-pair.py`) stamps the GPU's side.
+    **Confirmed on the console** (run 70, HDR, on foot, d1 490 s and p1 274 s, no crash): of 17179 and 9969 lists
+    stamped on the GPU all but 3 and 2 read a previous pyramid one list old, and each of those five is the third
+    list after a rebuild line (the copy's arming, a capture), its age 1 + hist % 3. Eight captures of d1: with the
+    rebuild two of four paired wrongly, as their `hist` predicts; without it (`/data/lpz/fsr_cap_norebuild`) and with
+    the rebuild keeping `hist` (`/data/lpz/fsr_keep_hist`, tried where `hist` would have predicted a wrong pairing)
+    all four right. So the released builds' flow pairs right in play, one list after each rebuild aside, and a
+    capture of anything that reads a history variant has to be taken with one of the two files (only in builds with
+    `FSR_CAP=pair`'s injector code so far).
+  - **The previous frame's depth and vectors kept** (`FSR_PREVZ=1`, p1, run 70): it runs (lists 2831 words, armed at
+    t=36, the list 5.7 to 6.4 ms, 218.7 of 220 MiB of images; nothing of FSR's reads the kept image yet). **Not
+    verified that it holds the previous frame:** `check-prevz.py` reads "NOT the previous frame" in all six captures,
+    also in the five whose pyramids `check-pair.py` finds paired right. At fast turns its depth term fails more the
+    farther a texel is from the centre column (a camera turn changes a point's view depth; the test allows 3%); at
+    a moderate turn it reads 82% against 74% one frame further. The check has to be made right before the kept
+    image is trusted or used. stream-measure.md, "The previous frame's depth and vectors kept (FSR_PREVZ)".
   - **v0.2.0 in SDR** (run 63, h10, two sessions of about 5 minutes): no HDR line, the ladder passed twice, armed
     at t=36, every line in play fresh, the list 5.6 to 6.1 ms, the game 33.3 to 34.0 ms a frame; three captures at a
     fast turn "HUD left alone", the border repaired; screenshots normal. The owner's "the ground mirrors completely"
