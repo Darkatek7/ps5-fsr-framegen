@@ -3334,6 +3334,13 @@ The output's rows with a vertical luma step more than 6 codes above both frames'
 same row). Crops (prev / g1 / edgefield / cur, bottom 400 display rows at half size): `out/keep/png/z2a-run62-dN-bottom.png`
 (not in the repository).
 
+Negatives (pixels changed by more than 24 codes against g1, whole frames; crops `z2a-run69-*-edge.png`): the
+continuation acts at every edge the picture leaves through, so at a fast turn the side edges change. run 69 sky-r2 62186
+(left edge), sky-l1 32242 (right edge), beach-1 33393, water-1 18232, railing-1 4734, sky-r1 3516, railing-2 926, run-1
+372, railing-still 2; in the crops the leaving edge is about as good as g1's (fronds reach the edge, a few blocky gaps in
+a frond at sky-l1's right edge where g1 has holes too). Synthetic h61 3.178 (g1 3.179), nf36 2.852 (2.852), sh61 3.285
+(3.285): unchanged.
+
 **It does not remove most of `e2`'s artefact.** The road is continuous now, but below the bumper the second thing
 stays: the shadow, which stands still on screen while the game's vectors move, is drawn displaced down by the half
 vector, and with the band's samples now taken with the full-length vector the previous frame copies the shadow down
