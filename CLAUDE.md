@@ -825,6 +825,20 @@ Still open before anything useful runs:
     code, worst 208 to 223: not looked into). The mask rejects the previous frame in a car-shaped area over bumper and
     road below. The cure is to be built against these captures; **the owner: it has to work for every vehicle**, so
     no constant of this car.
+  - **Below the vehicle on the console's captures** (`FSR_SHADE=1`, z1, PC only; run 75's six g4brm captures while
+    driving, HDR, one pickup, sun). A branch map of `fi_interpolate` on the console's own inputs names three things: g4b's
+    hold switches pixel by pixel between held and current-only samples (the dither); where `FSR_STILL` rejects the
+    previous frame the current-only sample comes from sunlit road farther down and lands, in the field's 8 x 8 blocks,
+    on the shade under the car (dark fragments, broken lane markings, g1's sunlit band); a legible copy of the plate
+    is in none of the six with `FSR_STILL` (v0.2.0's mask has it). `ffx-shade.patch`: where exactly one frame is
+    rejected, the frames agree at the pixel and the used sample moved, that sample's colour is scaled by the ratio of
+    the frames' local means here and there; no constant of the car. In the region where the frames agree (game motion
+    over 16 px), pixels more than 32 codes off the frames' mean: z1 7579 / 14047 / 6551 / 18742 / 5556 / 4610, g1
+    16035 / 30340 / 13822 / 36593 / 26508 / 4639, g4b 7227 / 21983 / 3827 / 18340 / 6461 / 4577, and z1 has no dither.
+    Cost on the PC's synthetic scenes: +3 to 4% mean error beside a still character (h61, sh61), **about twice the
+    error at a still near fence with the background moving** (nf36: 5.57 against 2.85). Built z1 and z1m
+    (`out/fsrtest_z1_READY.txt`), not run on the console. stream-measure.md, "Below the vehicle on the console's
+    captures (run 75)".
   - **The capture of `previous` in HDR is fixed** (run 66): a capture without a frame item no longer makes the
     previous display frame capture image 0, which the injector keeps RGBA8. With it `interp` was judged strictly in
     HDR for the first time: equal in 99.40 to 99.65% of the window's pixels, within one code in 99.95 to 100%

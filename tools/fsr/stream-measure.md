@@ -3177,3 +3177,69 @@ without the define: `097ef177...`, `a47e9215...`, `2f2c94fc...`.
   whole session; why is not known).
 
 Not shown: the watch against the real cause (not met again), SDR, and the picture of g4br by eye.
+
+## Below the vehicle on the console's captures (run 75)
+
+Six captures of g4brm (g4b's kernels, `FSR_CAP` with the window on the car's rear) taken by the owner while driving in
+sun, HDR, all in one pickup on one road. Every stage of `fi_interpolate` was run again on the PC from the console's own
+inputs (mask, field, frames, HUD layer), with g4b's kernel (it reproduces the console's picture where the samples stay
+inside the window), with a debug copy of it that writes which branch made each pixel, and with other kernels.
+
+### What the branch map shows
+
+- **The dither** is g4b's hold: a hard per-pixel decision, so neighbouring pixels under the car alternate between the
+  held game sample and the current-only sample.
+- **The dark fragments and broken lane markings** are `FSR_STILL`'s success: the previous frame is rejected in a
+  car-shaped region below the bumper, the current frame's sample at p - h is then taken alone, and it lies farther down
+  the road, in sun; the field's 8 x 8 blocks give the patches their edges. In g1 this is the sunlit band with the car's
+  outline the owner saw in run 68.
+- **A legible plate copy** (hypothesis A of the brief) is in none of the six captures with `FSR_STILL`; it is there with
+  v0.2.0's mask (the previous frame accepted below the bumper). Whether it comes back at another camera distance these
+  captures cannot say.
+
+### The rule (`FSR_SHADE=1`, `ffx-shade.patch`, on `fi_interpolate_atlas_hudfall`)
+
+Where the mask rejects exactly one frame, the HUD rules have not decided the pixel, it was not inpainted and the game's
+motion is over 16 display pixels, a weight is the product of
+- the frames agree at p: their 3 x 3 box means (at a 2-pixel step) differ by 12 codes or less (full) to 24 (none);
+- the used frame's sample moved: that frame a whole vector further on its side differs from the other frame at p by 24
+  codes or more (full) down to 12 (none), so content that moves with the vectors (a fence, a railing) is left alone;
+- the sample's surroundings are flat (range 24 to 48 codes; no effect on the captures).
+
+The output is the sample scaled channel by channel by the ratio of the box means of the frames here and there (clamped
+to 1/4 .. 4), mixed in by the weight. The shade keeps its brightness and takes the sample's texture. No constant of a
+vehicle's size, position, depth or camera distance; the rule assumes that what is still on screen while the vectors move
+has the same texture as the place the sample comes from, only another light (shade, shadow).
+
+### Numbers (PC; judged: the frames agree over 3 x 3 within 16 codes, game motion over 16 px, both samples inside the window)
+
+| capture | pixels | g1 >32 / >96 | g4b >32 / >96 | z1 >32 / >96 | mean g1 / g4b / z1 | speckle g1 / g4b / z1 |
+|---|---|---|---|---|---|---|
+| 1 | 80125 | 16035 / 2377 | 7227 / 247 | 7579 / 248 | 22.7 / 13.7 / 14.6 | 3.45 / 3.28 / 3.07 |
+| 2 | 74489 | 30340 / 16200 | 21983 / 13696 | 14047 / 6294 | 50.3 / 40.1 / 26.4 | 3.75 / 4.23 / 3.50 |
+| 3 | 53649 | 13822 / 6621 | 3827 / 77 | 6551 / 1174 | 36.9 / 12.8 / 18.5 | 3.19 / 2.90 / 3.22 |
+| 4 | 133274 | 36593 / 553 | 18340 / 109 | 18742 / 27 | 23.8 / 14.7 / 15.2 | 2.74 / 2.99 / 2.54 |
+| 5 | 88075 | 26508 / 9844 | 6461 / 17 | 5556 / 648 | 34.8 / 11.7 / 13.1 | 3.48 / 2.93 / 3.45 |
+| 6 | 320588 | 4639 / 927 | 4577 / 927 | 4610 / 927 | 5.6 / 5.6 / 5.5 | 1.64 / 1.62 / 1.63 |
+
+"Off" is against the mean of the two frames, a stand-in for a true mid frame that holds only where they agree. Speckle
+is the mean of the error's high-pass (5 x 5). Crops: `out/keep/png/z-run75-capN-*.png` (not in the repository).
+
+Synthetic scenes (whole-frame mean error against the true mid frame): h61 g1 3.18, g4b 3.80, z1 3.28; sh61 3.29 / 3.97
+/ 3.41; nf36 (a still near picket fence, the background moving) 2.85 / 3.24 / **5.57**; the chase scene with a shadow at
+100 px a frame 1.22 / 0.98 / 1.11, at 30 px 0.52 / 0.47 / 0.51. A first version without the moving-sample test was
+better on captures 2 and 4 and tripled the error at fences.
+
+### Builds (2026-12-02, not run on the console)
+
+z1 (`2379090d...`, g1 + `FSR_SHADE=1`) and z1m (`afef2fbb...`, + `FSR_CAP=pair,disocc,interp FSR_WIN=1152x288
+FSR_WINY=944`): 219.7 / 215.8 MiB of images, 2459 / 3463 list words, listlint ok; the kernel 9400 bytes, 15 bindings.
+
+### Not shown
+
+Any other road, light, vehicle or camera distance (all six captures are one pickup); water; the cost on the console
+(about 45 more texel loads on one-sided moving pixels, no new pass); the nf36 regression's cure; why `check-fg.py` reads
+"interp FAIL" on run 75's captures 2 to 4; `check-fg.py --selftest` has no fault for the shade kernel.
+`ffx-prevz.patch` (the previous frame's kept depth and vectors read by the mask, `FSR_PREVZ=2`) builds and runs in
+`fichain.py` but is not plumbed into the sequence; on the chase scene it does not cure the ghost (test a alone) or helps
+little.
