@@ -559,6 +559,7 @@ static int ext_scan(pid_t pid, FILE *f) {
     if (alt < 0 || c[j].n > c[alt].n) alt = j;
   g_ext_cnt[0] = best[0] >= 0 ? c[best[0]].n : 0; g_ext_cnt[1] = best[1] >= 0 ? c[best[1]].n : 0;
   /* candidates for the scene without HUD: 4K colour textures (other than the display buffers), the 4 most referenced */
+  uint64_t hud_prev = g_ext_addr[2];   /* the HUD layer chosen before stays while it is still a candidate (LPZ-Framegen db3dd16) */
   for (int e = 2; e < 6; e++) g_ext_addr[e] = 0;
   for (int e = 2; e < 6; e++) {
     int bj = -1;
@@ -567,6 +568,7 @@ static int ext_scan(pid_t pid, FILE *f) {
       if (c[j].base == g_game[0] || c[j].base == g_game[1] || c[j].base == g_gen) continue;
       int used = 0; for (int q = 2; q < e; q++) if (g_ext_addr[q] == c[j].base) used = 1;
       if (!used && (bj < 0 || c[j].n > c[bj].n)) bj = j;
+      if (e == 2 && hud_prev && c[j].base == hud_prev && c[j].fmt == 56) { bj = j; break; }   /* with the map open the most used is the map's */
     }
     if (bj < 0) break;
     g_ext_addr[e] = c[bj].base; g_ext_w[e] = c[bj].w; g_ext_h[e] = c[bj].h; g_ext_sw[e] = c[bj].sw; g_ext_fmt[e] = c[bj].fmt; g_ext_n[e] = c[bj].n;
