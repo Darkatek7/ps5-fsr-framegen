@@ -810,8 +810,13 @@ int main(void) {
 #ifdef FSR_SEQ_SIL                                     /* named only when set, as FSR_INSET */
           ", FSR_SIL=1"
 #endif
-#ifdef FSR_SEQ_STILL                                   /* named only when set, as FSR_INSET */
+#if defined(FSR_SEQ_STILL) && FSR_SEQ_STILL == 2       /* named only when set, as FSR_INSET */
+          ", FSR_STILL=2"
+#elif defined(FSR_SEQ_STILL)
           ", FSR_STILL=1"
+#endif
+#ifdef FSR_SEQ_HOLD                                    /* named only when set, as FSR_INSET */
+          ", FSR_HOLD=1"
 #endif
 #ifdef FSR_SEQ_SHADOW                                  /* named only when set, as FSR_INSET */
           ", FSR_SHADOW=1"

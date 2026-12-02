@@ -49,6 +49,16 @@
 #                 stands still on screen while the texel's surface moves (the car a chase camera follows), told by the
 #                 current frame's dilated vector at the sample, which the kernel binds as well (stream-measure.md, "The
 #                 car's rear on the road"). One kernel and one more binding of an existing image.
+#                 FSR_STILL=2 runs it as fi_disocclusion_mask_atlas_dm_sil_still2 (tools/fsr/ffx-still2.patch, needs FSR_SIL=1):
+#                 the vector at the sample counts as standing still by its projection on the texel's motion, not by its
+#                 length, so an occluder that slides sideways is still told (stream-measure.md, "FSR_STILL=2").
+#                 FSR_HOLD=1 (with FSR_DM=1, FSR_SIL=1, FSR_STILL=1 or 2 and FSR_HUDFALL=1; not with FSR_SHADOW=1): the
+#                 per-pixel hold (tools/fsr/ffx-hold.patch): fi_disocclusion_mask runs as *_hold and also writes the gate's
+#                 depth part, one bit per render texel, into a linear R32UI image read raw as a storage buffer, and
+#                 fi_interpolate runs as fi_interpolate_atlas_hudfall_hold, which holds pixels whose content stands still on
+#                 screen under moving vectors (a car's shadow) at the matching game sample or the frames' own pixel
+#                 (stream-measure.md, "A per-pixel hold"). Two kernels; the bits lie in an unused flow image (0.4 MiB
+#                 of their own with FSR_OF=off).
 #                 FSR_SHADOW=1 (with FSR_HUDFALL=1 and the optical flow) runs tools/fsr/shadow_luma.comp (the previous
 #                 frame's luma levels 3 and 4, from the previous display buffer, every list) and tools/fsr/shadow_decide.comp
 #                 before the interpolation, once per history variant (the current luma is the variant's own pyramid):
@@ -118,11 +128,13 @@ SIL = os.environ.get('FSR_SIL', '') not in ('', '0')      # FSR_SIL=1: the mask'
 assert os.environ.get('FSR_SIL', '') in ('', '0', '1'), 'FSR_SIL: 1, 0 or nothing'
 assert not SIL or DM, 'FSR_SIL=1 needs FSR_DM=1 (its kernel is built on the half-vector one)'
 STILL = os.environ.get('FSR_STILL', '') not in ('', '0')  # FSR_STILL=1: the previous frame rejected on a still occluder
-assert os.environ.get('FSR_STILL', '') in ('', '0', '1'), 'FSR_STILL: 1, 0 or nothing'
+assert os.environ.get('FSR_STILL', '') in ('', '0', '1', '2'), 'FSR_STILL: 1, 2, 0 or nothing'
 assert not STILL or DM, 'FSR_STILL=1 needs FSR_DM=1 (its kernel is built on the half-vector one)'
 PREVZ = os.environ.get('FSR_PREVZ', '') not in ('', '0')    # FSR_PREVZ=1: this list's dilated depth and vectors kept for the next (prevz_keep.comp)
 assert os.environ.get('FSR_PREVZ', '') in ('', '0', '1'), 'FSR_PREVZ: 1, 0 or nothing'
 assert not PREVZ or SEQ == 'fg', 'FSR_PREVZ=1 needs FSR_SEQ=fg'
+STILL2 = os.environ.get('FSR_STILL', '') == '2'           # FSR_STILL=2: the still occluder told by the projection (ffx-still2.patch)
+assert not STILL2 or SIL, 'FSR_STILL=2 needs FSR_SIL=1 (its kernel is built on the silhouette one)'
 SHADOW = os.environ.get('FSR_SHADOW', '') not in ('', '0')  # FSR_SHADOW=1: still content under moving vectors (shadow_decide.comp)
 assert os.environ.get('FSR_SHADOW', '') in ('', '0', '1'), 'FSR_SHADOW: 1, 0 or nothing'
 PROF = os.environ.get('FSR_PROF', '') not in ('', '0')    # FSR_PROF=1: a GPU clock after every pass (the injector, -DFSR_PROF)
@@ -137,6 +149,11 @@ assert OF == 'full' or SEQ in ('of', 'fg'), 'FSR_OF=%s needs FSR_SEQ=fg (or, for
 assert OF != 'off' or SEQ == 'fg', 'FSR_OF=off needs FSR_SEQ=fg'
 assert not SHADOW or (SEQ == 'fg' and HUDFALL and OF != 'off'), \
     'FSR_SHADOW=1 needs FSR_SEQ=fg, FSR_HUDFALL=1 (its kernel is built on that one) and the optical flow (its luma pyramids)'
+HOLD = os.environ.get('FSR_HOLD', '') not in ('', '0')    # FSR_HOLD=1: the per-pixel hold (ffx-hold.patch)
+assert os.environ.get('FSR_HOLD', '') in ('', '0', '1'), 'FSR_HOLD: 1, 0 or nothing'
+assert not HOLD or (SEQ == 'fg' and DM and SIL and STILL and HUDFALL and not SHADOW), \
+    'FSR_HOLD=1 needs FSR_SEQ=fg, FSR_DM=1, FSR_SIL=1, FSR_STILL=1 or 2 and FSR_HUDFALL=1 (its kernels are built on those), not FSR_SHADOW=1'
+STILLARG = 2 if STILL2 else STILL                        # fichain's and fgcap's still=
 passes.clear(); del images[3:]; CAP = []
 # formats LPZ has no use for; the numbers are the hardware's (GFX10_FORMAT_* in Mesa's gfx10-rsrc.json)
 FMT_R8UI = 5; BPP[FMT_R8UI] = 1                            # 8_UINT: FSR's luma
@@ -406,7 +423,7 @@ else:
         FMT_RG16F = 29; BPP[FMT_RG16F] = 4                 # 16_16_FLOAT: the dilated motion vectors
         FMT = dict(rgba8=FMT_RGBA8, r8=FMT_R8, r8ui=FMT_R8UI, rg8=FMT_RG8, rg16f=FMT_RG16F, rgba16f=FMT_RGBA16F, r32f=FMT_R32F, r32ui=FMT_R32UI,
                    rg16i=FMT_RG16I, raw_mv=FMT_RGBA8, raw_depth=FMT_RGBA8)
-        rec = fgcap.record(G, hud=bool(HUD), edge=EDGE, dm=DM, of=OF, sil=SIL, **({'still': True} if STILL else {}), **({'hudprev': True} if HUDPREV else {}), **({'hudfall': True} if HUDFALL else {}),
+        rec = fgcap.record(G, hud=bool(HUD), edge=EDGE, dm=DM, of=OF, sil=SIL, **({'still': STILLARG} if STILL else {}), **({'hold': True} if HOLD else {}), **({'hudprev': True} if HUDPREV else {}), **({'hudfall': True} if HUDFALL else {}),
                            **({'shadow': True} if SHADOW else {}))
         # constants: cbOF per level and cbOF_SPD (the optical flow above reads slots 0..7), cbFI, the two
         # cbInpaintingPyramid, the counters. Every block packed by fichain; with fichain's defaults its cbOF are this
@@ -479,6 +496,22 @@ else:
                 images.append(dict(images[F2[0]], off=images[F2[0]]['off'] + at, w=r.w, h=r.h, fmt=FMT_R8UI, size=0))
                 assert cd(r.w, BLK[1][0]) * cd(r.h, BLK[1][1]) * 0x10000 <= (0x40000 if l == 3 else 0x10000)
                 RES[n] = len(images) - 1                        # tiled: not in the manifest (the injector dumps linear images)
+        HOLD_BUF = None
+        if HOLD:
+            # FSR_HOLD=1: the gate's bits, a buffer to both kernels (fichain's ref.Buf 'hold_gate'), written and read inside
+            # one list. With the optical flow it lies in the memory of F2[0], which no list uses (see the optical flow
+            # above): the kernels bind F2[0]'s entry raw (LPZ's 'B' binding of an image: its address and size, 768 KiB), and
+            # a linear R32UI entry of rows of 64 words over the same memory, no size of its own, is what a capture copies.
+            # Without the flow (FSR_OF=off) an image of its own, 0.4 MiB. On its own the gate would take the default HUD
+            # capture's build over the 220 MiB its cut holds (g1: 219.7).
+            HPW, HPH = fgcap.hold_grid(RW, RH)
+            assert len(rec.res['hold_gate'].data) == 4 * HPW * HPH
+            if OF != 'off':
+                assert images[F2[0]]['size'] >= 4 * HPW * HPH and images[F2[0]]['sw']
+                images.append(dict(images[F2[0]], w=HPW, h=HPH, fmt=FMT_R32UI, size=0, sw=0))
+                RES['hold_gate'], HOLD_BUF = len(images) - 1, F2[0]
+            else:
+                RES['hold_gate'] = HOLD_BUF = IMG(HPW, HPH, FMT_R32UI, lin=True)
         RFMT = dict(r32f=FMT_R32F, rg16f=FMT_RG16F, r32ui=FMT_R32UI, rg8=FMT_RG8, r8=FMT_R8, r8ui=FMT_R8UI)
         for n, r in rec.res.items():
             if n in RES or n in ('dummy', 'counters', 'inpainting_pyramid') or n.startswith(('luma_', 'flow_')): continue
@@ -508,6 +541,7 @@ else:
                 r = e['binds'][b['name']]; used.add(b['name'])
                 if r == 'counters': assert b['kind'] == 'buffer'; b_.append(BUF(COUNTERS)); continue
                 if r == 'still_shadow': assert b['kind'] == 'buffer'; b_.append(('B', RES[r])); continue     # FSR_SHADOW=1
+                if r == 'hold_gate': assert b['kind'] == 'buffer'; b_.append(('B', HOLD_BUF)); continue      # FSR_HOLD=1
                 assert b['kind'] in ('texture', 'image') and isinstance(r, str), (kern, b['name'], r)
                 b_.append(T(RES[r]) if b['kind'] == 'texture' else S(RES[r]))
             assert used == set(e['binds']), (kern, set(e['binds']) - used)
@@ -591,7 +625,9 @@ else:
                 if INSET: f.write('/* FSR_INSET=%d: FSR\'s colour and interpolation rects inset by %d texels */\n#define FSR_SEQ_INSET %d\n' % (INSET, INSET, INSET))
                 if DM: f.write('/* FSR_DM=1: fi_disocclusion_mask tests the half vector (ffx-dm.patch) */\n#define FSR_SEQ_DM 1\n')
                 if SIL: f.write('/* FSR_SIL=1: fi_disocclusion_mask takes a depth estimate from the field entry where none (ffx-sil.patch) */\n#define FSR_SEQ_SIL 1\n')
-                if STILL: f.write('/* FSR_STILL=1: fi_disocclusion_mask rejects the previous frame on a still occluder (ffx-still.patch) */\n#define FSR_SEQ_STILL 1\n')
+                if STILL and not STILL2: f.write('/* FSR_STILL=1: fi_disocclusion_mask rejects the previous frame on a still occluder (ffx-still.patch) */\n#define FSR_SEQ_STILL 1\n')
+                if STILL2: f.write('/* FSR_STILL=2: the still occluder told by the projection on the texel\'s motion (ffx-still2.patch) */\n#define FSR_SEQ_STILL 2\n')
+                if HOLD: f.write('/* FSR_HOLD=1: the per-pixel hold of still content under moving vectors (ffx-hold.patch) */\n#define FSR_SEQ_HOLD 1\n')
                 if EDGE: f.write('/* FSR_EDGE=1: fi_interpolate leaves the frames\' outermost %d rows and columns out */\n#define FSR_SEQ_EDGE %d\n' % (2, 2))
                 if BORDER: f.write('/* FSR_BORDER=repair: the game frames\' outermost 2 rows and columns replaced by the third */\n#define FSR_SEQ_BORDER 1\n')
                 if OF == 'lite': f.write('/* FSR_OF=lite: the optical flow without level 0\'s search and filter */\n#define FSR_SEQ_OF_LITE 1\n')
@@ -651,17 +687,17 @@ else:
         SCREENCAP = stages == 'screen'                    # the whole screen at every second pixel (check-screen.py)
         assert not HUDCAP or HUD, 'FSR_CAP=hud needs FSR_HUD=layer'
         assert not SCREENCAP or HUD, 'FSR_CAP=screen needs FSR_HUD=layer'
-        stages = [] if HUDCAP or SCREENCAP else fgcap.stages_of(OF, SHADOW) if stages == 'all' else stages.split(',')
+        stages = [] if HUDCAP or SCREENCAP else fgcap.stages_of(OF, SHADOW, HOLD) if stages == 'all' else stages.split(',')
         stages = [s for s in stages if s not in ('pair', 'prevz')]   # FSR_CAP=pair, prevz: this file's own, not fgcap's
-        STG = fgcap.stage_table(STILL, SHADOW)
+        STG = fgcap.stage_table(STILL, SHADOW, HOLD)
         assert set(stages) <= set(STG), 'FSR_CAP: unknown stage %s' % ', '.join(set(stages) - set(STG))
-        assert set(stages) <= set(fgcap.stages_of(OF, SHADOW)), 'FSR_CAP: FSR_OF=%s runs no fi_optical_flow_vector_field (stage ofield)' % OF
+        assert set(stages) <= set(fgcap.stages_of(OF, SHADOW, HOLD)), 'FSR_CAP: FSR_OF=%s runs no fi_optical_flow_vector_field (stage ofield)' % OF
         win = os.environ.get('FSR_WIN') or '640x400'
         window = None if win == 'full' else tuple(int(x) for x in win.split('x'))
         if os.environ.get('FSR_WINY'):                    # the window's top at this render row (default: centred)
             assert window is not None, 'FSR_WINY needs a window (FSR_WIN not full)'
             window = window + (int(os.environ['FSR_WINY']),)
-        items = fgcap.plan(W, H, RW, RH, stages, window, OF, STILL, SHADOW)
+        items = fgcap.plan(W, H, RW, RH, stages, window, OF, STILLARG, SHADOW, HOLD)
         before = sum(im['size'] for im in images)
         CAP, CAPS = [], {}
         for it in items:
@@ -844,7 +880,8 @@ else:
         if COPYINFO: INFO['copy'].update(clear=CLEAR, auto=SELFARM)
         INFO['edge'] = 2 if EDGE else 0
         if SIL: INFO['sil'] = 1                          # FSR_SIL: fi_disocclusion_mask_atlas_dm_sil (absent without it)
-        if STILL: INFO['still'] = 1                      # FSR_STILL: fi_disocclusion_mask_atlas_dm[_sil]_still (absent without it)
+        if STILL: INFO['still'] = 2 if STILL2 else 1     # FSR_STILL: fi_disocclusion_mask_atlas_dm[_sil]_still[2] (absent without it)
+        if HOLD: INFO['hold'] = 1                        # FSR_HOLD: fi_disocclusion_mask_*_hold and fi_interpolate_atlas_hudfall_hold (absent without it)
         if SHADOW: INFO['shadow'] = 1                    # FSR_SHADOW: shadow_decide and fi_interpolate_atlas_hudfall_shadow (absent without it)
         INFO['dm'] = 1 if DM else 0                       # FSR_DM: fi_disocclusion_mask_atlas_dm (check-fg.py runs the _dm kernel)
         INFO['inset'] = G['rect_inset']                   # FSR_INSET (also in game and constants)
