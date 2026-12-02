@@ -2711,3 +2711,105 @@ twice for one frame when it is late (a list emitted and then dropped), and the G
 lines count as many lists as flips. A capture that holds level 4 of all three pyramids beside both frames, and the
 list's `hist` in a constant slot, would tell. The flow changes at most 6.6% of a fast turn's pixels on this game;
 `FSR_OF=off` (1.2 ms cheaper) is the comparison to make once this is understood.
+
+## Which frames the history variants pair (d1)
+
+LPZ emits one list per game frame in one of three history variants, `h = hist % 3` (`mh_live` in
+`lpz/source/mihawk/blob.c`: `slot = idx * 3 + hist % 3`, `hist++` once per emitted list). Variant h writes the optical
+flow's luma pyramid `PYR[h]` and reads `PYR[(h + 2) % 3]` as the previous frame's (`sequence.py`). In 8 of run 65's 11
+captures and in one of run 66's seven that pyramid held a frame two or three game frames old, and FSR's flow field was 2
+to 3 times the game's vectors ("Fewer false fires (g3)", "On the console (run 66 ...)").
+
+### The hypotheses, and what one capture would show
+
+- **H1** `hist` went up by more than one between two lists that ran (a list emitted and not run, a second entry into
+  the flip path, a retry): the GPU's list numbers show a variant skipped (n's variant is not the one after n - 1's) and
+  the previous pyramid 3 lists old; fewer lists stamped than emitted.
+- **H2** lists ran in another order than emitted, or one ran twice: a variant out of turn or repeated, more lists
+  stamped than emitted.
+- **H3** the game flips the same display buffer twice: the flips' buffer index repeats, and the previous display buffer
+  equals no pyramid while the pyramids are right.
+- **H4** the capture misleads: the copies made inside the capture list against what the injector dumps 400 ms later.
+- **H5** (found while looking, below) the capture's own rebuild of the lists sets `hist` to 0: the capture list is
+  variant 0 whatever the turn was and pairs its frame with the pyramid 1 + (hist at the reset % 3) lists old.
+
+### What the existing captures already say: H5, in every capture of runs 65 and 66
+
+`cap_once` in `lpz/source/mihawk/main.c` calls `fsr_up_watch` and then, since the upscaler is called in play, always
+`lsfg_rebuild`, whose `pipe_publish` writes `hist = 0` (every capture of run 65 logs `upload tables` / `upload lists`
+right before its dump). The `of` build never did: its pipe has no `need_ext` (sequence.py sets it only for the
+sequences that read the game's textures), and `lsfg_rebuild` publishes only with it. Run 57's log is not kept.
+
+The copy's control area is dumped with every capture (image 40 of g2i and g3i): 32 CPU records of the last appends,
+each with LPZ's `hist` at the append, and `FSR_CP_CAPLIST`, the copy tag the capture list found. In **all 21 captures of
+runs 65 and 66 (and B1 to B3)** the copy the capture list read was appended at `hist` 0 (n - hist is constant over the
+32 records, none has a step): the capture list was the first list after the reset. The age it pairs then follows from
+`hist` just before the reset, H, as 1 + H % 3, and H is the number of appends since the reset before (the previous
+capture's): in steady play one append, one list and one `hist` a game frame (the records show all three in step).
+
+| capture | appends since the capture before | predicted age | flow / game vectors (`ofs.py`, median) |
+|---|---|---|---|
+| 65-1 | (first; the arming's reset not recorded) | ? | 0.96 |
+| 65-2 | 9935 | 3 | 0.59, p75 2.51 (a turn too fast for the search) |
+| 65-3 | 6882 | 1 | 1.03 |
+| 65-4 | 3095 | 3 | 0.84 (1275 cells, cos -0.08: not judgeable) |
+| 65-5 | 1348 | 2 | 2.13 |
+| 65-6 | 1886 | 3 | 2.71 |
+| 65-7 | 846 | 1 | 1.05 |
+| 65-8 | 704 | 3 | 2.71 |
+| 65-9 | 859 | 2 | 2.01 |
+| 65-10 | 3247 | 2 | 1.35 (p75 1.67) |
+| 65-11 | 842 | 3 | 2.49 |
+| 66-1 | (first) | ? | 1.68 (a fast turn) |
+| 66-2 | 3042 | 1 | 1.05 |
+| 66-3 | 4608 | 1 | 1.03 |
+| 66-4 | 1581 | 1 | 0.98 |
+| 66-5 | 13236 | 1 | 1.03 |
+| 66-6 | 1422 | 1 | 1.02 |
+| 66-7 | 1088 | 3 | 3.00 |
+
+Every capture predicted right is 1 (seven), every one predicted stale is above 1.3 where the flow can be judged, and
+the run-65 pair test of `luma_prev` ("Fewer false fires") found exactly 2, 4, 5, 6, 8, 9, 10, 11 stale. Run 66's
+"one or two of seven" is its gaps' remainders, five of six divisible by three (chance, as far as is known). The ages 2
+measured as 2.0 to 2.1, the ages 3 as 2.5 to 3.0 (the motion over three frames is not a straight line, or the search
+underestimates; not looked at).
+
+**So the stale pairing is a property of the capture, not of play.** Outside a rebuild every list read the pyramid of
+the list right before it, as far as the CPU records show (hist + 1 per append in every capture, the copy's watches' lists
+in turn). Every rebuild (every capture, the copy's arming in `upinject.h`, a change of the game's textures) makes one
+list pair wrongly with probability 2/3. The released builds' optical flow is right in steady play; g2's shadow rule
+fired on stale frames only because every look at it was a capture. What the CPU records cannot show is the GPU's side
+in steady play: d1 stamps it.
+
+### What d1 adds (`FSR_CAP=pair`)
+
+- `tools/fsr/pair_stamp.comp`, three passes (one a variant, after the FSR passes, before the capture section): a list
+  number n kept on the GPU, each pyramid's tag (the n of the list that wrote it), and per list whether the previous
+  pyramid was 1, 2, 3 or another number of lists old and whether the list's variant was the one after the last list's.
+  State: twelve dwords in a constant slot bound as a storage buffer (as FSR's counters), written by one lane; a ring of
+  the last 64 lists' records and a copy of the state in a linear R32UI image (stores through a raw buffer binding).
+- In the capture section: levels 3 and 4 of all three pyramids, the same levels made in the capture list from the current
+  and from the previous display buffer (`shadow_luma.comp`), and the ring as the capture list left it.
+- The injector (`tools/fsr/pairinject.h`, included only when sequence.py names the stamp's slot): every ten seconds
+  `fsr: pair: N lists stamped on the GPU, M generated frames, F flip calls; the previous pyramid 1 list old in a, 2 in
+  b, 3 in c, other d; out of turn e` and the last odd list; a line at every rebuild with the GPU's list number and
+  `hist`; at a capture `/data/lpz/fsr/pair_cpu.txt` (hist, flip calls, generated frames and the stamp's state before
+  the capture's rebuild, after it, when the capture list had run and at the last rebuild; the routine's ring of the
+  last 32 flips with the display buffer index). Two trigger files: `/data/lpz/fsr_cap_norebuild` leaves the capture's
+  rebuild out; `/data/lpz/fsr_keep_hist` makes a rebuild keep `hist` (the cure, under test; `pipe_publish` behind
+  `FSR_PAIR_SLOT`). No change to `blob.c`.
+- `tools/fsr/check-pair.py <capture> <manifest>` prints the pairing and one verdict line per hypothesis;
+  `--selftest` builds four synthetic captures (right; the capture list first after a reset at hist % 3 == 1, two lists
+  apart; a variant skipped ten lists earlier; a rebuild that kept hist) and passes.
+- d1 = g1 + `FSR_CAP=pair`: images 175.3 MiB + 13.3 MiB of captures, sequence 192 MiB, pool cut 224 MiB, lists 2693
+  words, listlint ok. Without `FSR_CAP=pair` every build is byte for byte what it was (the three normal payloads,
+  v0.2.0, g1, g3 rebuilt and compared). The procedure: `out/fsrtest_d1_READY.txt`.
+
+### Not tested
+
+- Nothing of d1 has run on the console: the stamp kernel's read-modify-write in a constant slot by one lane (FSR's
+  counters ran with atomics), `shadow_luma` on the current display buffer, the reset-free publish.
+- Steady play on the GPU side (the point of the ten-second line), and whether anything but a rebuild makes a list
+  pair wrongly. The table above rests on the CPU's records and on the flow's scale.
+- The cure itself (keep `hist` across a rebuild, or rebuild without publishing) is only a trigger file in d1; no
+  release build has it.

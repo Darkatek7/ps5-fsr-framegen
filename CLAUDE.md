@@ -134,7 +134,10 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   fires on foot where it should not, see "The car's shadow" under "Still open"),
   `FSR_BORDER=repair` (`border_repair.comp`: the game frames' dark
   outer two rows and columns replaced by the third at the start of every list; not with `FSR_EDGE` or
-  `FSR_INSET`; `check-border.py`) and `FSR_OF=lite` or `off` (the optical flow without level 0's search and
+  `FSR_INSET`; `check-border.py`), `FSR_CAP=pair` (with `FSR_HOOK=copy` and the flow: `pair_stamp.comp` numbers every
+  list on the GPU and tags each history variant's luma pyramid; the injector prints a ten-second `fsr: pair:` line and
+  writes `pair_cpu.txt` at a capture; `/data/lpz/fsr_cap_norebuild` and `/data/lpz/fsr_keep_hist` switch the capture's
+  rebuild and its reset of `hist` off; `check-pair.py`, d1) and `FSR_OF=lite` or `off` (the optical flow without level 0's search and
   filter, or none at all; pass list only). v0.1.0 (f1) is
   `FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy FSR_HUD=layer FSR_DM=1 FSR_BORDER=repair FSR_OF=lite`; v0.2.0 (h10) adds
   `FSR_HUDPREV=1 FSR_HUDFALL=1 FSR_SIL=1`. Every test build ends with `listlint.py`, which rebuilds
@@ -772,7 +775,13 @@ Still open before anything useful runs:
     HDR for the first time: equal in 99.40 to 99.65% of the window's pixels, within one code in 99.95 to 100%
     (seven captures). `ofield` in HDR ("Open: the interpolation's flow vector field in HDR" above) can be taken
     again the same way; it has not been.
-  - **Open: FSR's optical flow may pair frames two or three apart.** In 8 of run 65's 11 captures the luma pyramid
+  - **Found: the stale pairing is the capture's own** (d1, 2026-12-02; stream-measure.md, "Which frames the history
+    variants pair (d1)"). Every capture rebuilds the lists, and `pipe_publish` sets `hist` to 0: in all 21 captures of
+    runs 65 and 66 the capture list was the first list after that reset (the copy it read was appended at hist 0), so
+    variant 0 paired its frame with the pyramid 1 + (hist % 3) lists old; the predicted age fits every capture whose
+    flow can be judged. Outside a rebuild (every capture, the copy's arming, a texture change) the CPU's records show
+    every list in turn. d1 (`FSR_CAP=pair`, `pair_stamp.comp`, `check-pair.py`) stamps the GPU's side; not run.
+  - **Open (cause above): FSR's optical flow may pair frames two or three apart.** In 8 of run 65's 11 captures the luma pyramid
     of the history variant before (what the flow and g2's shadow rule read as "previous") held a frame two or three
     game frames old, and the flow field in those captures is 2.0 to 2.7 times the game's vectors; the variant's own
     pyramid was always the current frame. In run 66 the same ratio is 1 in five captures of seven and 3.00 in one
