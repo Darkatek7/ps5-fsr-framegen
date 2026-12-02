@@ -155,7 +155,10 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   frame; "Never a frame interpolated without the game's vectors" under "Still open") and `FSR_CUT=1` on top of
   `FSR_GATE=1` (the gate also shows the current frame at a camera cut of the game: the copy routine keeps the upscaler's
   reset byte, input +0x3d, in its append record and `gate_copy_cut` reads it there; `check-gate.py --selftest`,
-  `test-cphook.c` with `-DFSR_CUT`; int4, not run on the console). v0.1.0 (f1) is
+  `test-cphook.c` with `-DFSR_CUT`; int4, not run on the console), `FSR_LIGHTZ=1` (with `FSR_LIGHT=1 FSR_DM=1
+  FSR_SIL=1 FSR_STILL=1`: `ffx-lightz.patch`, `FSR_LIGHT`'s rule gated by a depth bit the mask pass writes behind the
+  light buffer and by the light over the whole vector; capture stage `lightz`, judged whenever `disocc` and `light` are
+  captured; z4, PC only, "The light rule gated by depth" under "Still open"). v0.1.0 (f1) is
   `FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy FSR_HUD=layer FSR_DM=1 FSR_BORDER=repair FSR_OF=lite`; v0.2.0 (h10) adds
   `FSR_HUDPREV=1 FSR_HUDFALL=1 FSR_SIL=1`. Every test build ends with `listlint.py`, which rebuilds
   the per-frame lists with the injector's own builder on the PC and checks packet framing, every address and every
@@ -944,6 +947,18 @@ Still open before anything useful runs:
     it; once without a jump), on no other call. int3 (int2 + 1cec669) is built, not run: **the console went down right
     after its capture sibling was sent and the game launched** (the third time at a payload's start; game closed with
     the launcher killed first, more than 10 s before).
+  - **The light rule gated by depth** (`FSR_LIGHTZ=1`, z4, 2026-12-02, PC only; stream-measure.md, "The light rule gated
+    by depth (FSR_LIGHTZ=1, z4)"). z3's open case: one frame rejected beside an occluder, the light here still by
+    coincidence, and the rule paints the occluder. fi_disocclusion_mask writes one bit per render texel (the current depth
+    within log ratios -0.25 / +0.5 of the depth the field entry's priority encodes) behind light.comp's words in the same
+    buffer (no binding more); fi_interpolate keeps the rule out where the bit is clear, and where the light is the same over
+    the whole vector on both sides (one side where the mask keeps one frame and the other side lands on another motion). On
+    the PC: the drives keep z3's cure (96.6 to 99.8% of its change, the bottom 400 rows equal to z3's, no seam), run 76's
+    windows within 33 pixels of z3; sky-r2's changed pixels 59632 -> 17607 (frond pieces fewer, not gone), h61 / sh61
+    8.40 / 7.88 -> 3.66 / 3.79 (g1 3.18 / 3.29; sh61's shadow 6.91, g1 7.51), but the strip beside the still character
+    stays (15.7 against g1's 5.6); drive-3's lane dash as z3. Chosen after seeing these scenes (the fence at 25 / 40 / 90 px
+    held out). Cost estimated +0.05 to 0.1 ms (one lean barrier more a list), not measured. Builds z4 (int3 +
+    `FSR_LIGHTZ=1`) and z4m (`out/fsrtest_z4_READY.txt`), not run on the console.
   - **The capture of `previous` in HDR is fixed** (run 66): a capture without a frame item no longer makes the
     previous display frame capture image 0, which the injector keeps RGBA8. With it `interp` was judged strictly in
     HDR for the first time: equal in 99.40 to 99.65% of the window's pixels, within one code in 99.95 to 100%

@@ -3589,3 +3589,147 @@ call of every cut (14 field-of-view jumps, each on the same call; once without a
 - FSR's passes run in the cut's list as well (only its output is replaced), so what the next list reads as the previous
   frame's (the luma pyramid, the kept HUD coverage) is the cut frame's, of the new view. FSR's own reset (its constant,
   its counters) is not set; whether a pass carries anything older across the cut is not looked at.
+
+## The light rule gated by depth (FSR_LIGHTZ=1, z4)
+
+2026-12-02, PC only (lavapipe; no console run). z3 left open what its section names: sky-r2's palm and the h61 / sh61
+fence, where one frame's sample is rejected beside an occluder and the light here stands still by coincidence, so
+`FSR_LIGHT`'s rule paints the current frame's pixel, the occluder. fi_interpolate has 16 of 16 bindings.
+
+### The rule (`ffx-lightz.patch`, on `fi_disocclusion_mask_atlas_dm_sil_still` and `fi_interpolate_atlas_hudfall_light`)
+
+- **A depth gate, from the mask pass.** `fi_disocclusion_mask` has both depths. Per render texel one bit: the current
+  frame's dilated depth here within log ratios -0.25 and +0.5 of the view depth the field entry's high priority encodes
+  (`P = 1023 / (1 + z^0.33)`, so `z = (1023 / (P + 0.5) - 1)^(1 / 0.33)`; `UnpackVectorFieldEntries` already turns a
+  secondary entry's priority back). An empty or inpainted entry sets the bit. Gathered per 8 x 8 group in LDS and stored
+  in `FSR_HOLD`'s layout (words of 8 x 4 texels, rows of ceil(render width / 8) words) behind light.comp's words in the
+  same buffer, which fi_interpolate already binds (`r_light`): no binding more. The buffer is 34560 + 93312 words at
+  4K, rounded to 500 rows of 256 words (500 KiB), in `F2[0]` (768 KiB) as before.
+- **The same light over the whole vector, in fi_interpolate.** Only where the rule would act (`fLightSel > 0`) and at
+  least one frame is painted: side A compares the current frame's light here with the previous frame's a whole vector
+  away (where this content was), side B the previous frame's light here with the current frame's a whole vector back. A
+  side is evidence where its place is on screen and the field there holds about the same vector (within a quarter of its
+  length and a pixel); it says "the same light" at |ln| 0.05 or less. The rule goes where both sides are evidence and
+  say so, or, where the mask keeps one frame only, where one side is and says so and the other's place is on screen on
+  another motion (the occluder the rejected sample lands on). Two field words and two bilinear reads of the light
+  buffer.
+- No constant of a vehicle, a screen region or a camera: the bounds are ratios of depths, of vectors and of light. All
+  of them were chosen on the PC after seeing the scenes below; only the fence at 25, 40 and 90 px a frame was held out
+  entirely (the chase at 60, 150, 200 and -100 px was held out from the light test, but its depth ratios were looked at
+  when the bounds were widened).
+
+### How it was chosen (each step after a failure on these sets)
+
+- **Where z3's rule acts against ef** (`FSR_EDGEFIELD` alone), by ln(depth here / entry depth) at its changed pixels
+  (> 24 codes): the drives q5 to q95 -0.01 to 0.17 (all entries valid and primary; per drive and bin of |half vector| 60
+  to 400 px, q95 0.10 to 0.17, q99 at most 0.17 above 60 px); sky-r2 52% at -0.15 or below (about -10: the trunk here,
+  a sky entry), 15% about +10, 33% the same depth; h61 22% at -0.35 (the fence at 4.2 m here, the foliage entry at
+  6 m), 76% at 0, 1.7% at +0.36. So depth alone cannot take most of h61: there the current sample is rejected and lands
+  on the still character, and both frames' content at the pixel is the same fence. The reconstructed interpolated depth
+  is cleared in the drives' bands (no use there).
+- Depth alone, bounds (-0.15, +0.25) (z4a, committed as 9829917): sky-r2's changed pixels 59632 -> 19725, h61 8.40 ->
+  7.26. Wider bounds moved the drives by under 1% and gave back 10 to 30% of the negatives.
+- The light along the whole vector, one side enough (z4b): h61 3.61, but on drive-2 a black patch below the shadow's
+  lower edge: side A lands a whole road vector above, on the pickup's body, whose light matches sunlit road by chance,
+  and side B is off screen. Hence the field check at the place (z4c). Run 76's capture 2 (HDR, a bridge shadow, both
+  frames painted) then lost 5656 of z3's 56973 changed pixels to a flat strip: side A on the pickup again (another
+  motion), side B inside the bridge's large shadow, where the light a whole vector back is the same whether the content
+  moves or not (ln light here -1.05 in both frames, -1.04 a vector back). Hence one-sided evidence only where the mask
+  keeps one frame (z4f), and nothing where neither frame is painted (z4e). Limits 0.02 / 0.03 / 0.05 / 0.10 were
+  emulated: 0.05 kept 91 to 99% of the drives' change with the one-sided rule of the time, 0.10 lost more and gained
+  little.
+- **The bounds widened to (-0.25, +0.5)** (z4g, the build): on the synthetic chase the ratio at the rule's pixels grows
+  with the speed (q95 0.04 at 60 px a frame, 0.065 at 100, 0.098 at 150, 0.13 at 200; -0.05 reversing at 100), and the
+  drives reach 0.17 against the old 0.25. Against z4f it costs sky-r2 1721 changed pixels more (17607 against 15886) and
+  h61 3.66 against 3.57, and gains d1 (96.6% of z3's change kept against 96.0%); the other drives and the chase are
+  equal.
+
+### Numbers (PC, the whole chain from the console's inputs; g1, z3 = g1 + `FSR_EDGEFIELD=1 FSR_LIGHT=1`, z4 = z3 + `FSR_LIGHTZ=1`)
+
+Run 62's six SDR drive captures, the whole frame: pixels off g1 by more than 24 codes, and the share of z3's change
+(z3 against edgefield alone, > 24 codes) z4 keeps within 8 codes. The bottom 400 display rows of z4 equal z3's in all six
+(0 pixels > 24 codes; the whole frame 381 to 3467); rows with a vertical luma step more than 6 codes above both frames' 0
+in all six (g1 0 / 1 / 2 / 2 / 1 / 3).
+
+| drive | z3 vs g1 | z4 vs g1 | z4 keeps |
+|---|---|---|---|
+| 1 | 304666 | 301693 | 96.6% |
+| 2 | 371794 | 371179 | 99.8% |
+| 3 | 321484 | 320515 | 99.7% |
+| 4 | 415593 | 414659 | 99.7% |
+| 5 | 272830 | 272442 | 99.8% |
+| 6 | 179971 | 179580 | 99.5% |
+
+What d1 loses is roadside foliage and the top branches, where z3's rule fired beside thin occluders as at the palm.
+
+Run 76's windows (HDR, the console's field and mask, light and gate from the captured frames; pixels > 32 codes where
+both samples, the path and the whole vector lie inside the 480-row window, so z4 reads nothing of the zero fill):
+z3 against g1 44171 / 94 / 205 / 13 / 860 / 381 (captures 1 to 6), z4 against z3 0 / 0 / 0 / 1 / 16 / 33. Without the
+whole-vector condition (z4 then reads zeros beyond the window, which makes a side "another motion"): z3 against g1
+78246 / 56973 / 205 / 59260 / 1018 / 55474, z4 against z3 0 / 0 / 0 / 9 / 16 / 961.
+
+Run 69's negatives (SDR, on foot): pixels off edgefield alone by more than 24 codes, z3 / z4 (z4 keeps of z3's change):
+sky-r2 59632 / 17607 (29%), sky-r1 6477 / 1607 (25%), sky-l1 21044 / 6014 (29%), railing-1 3650 / 1647 (45%),
+railing-2 14335 / 6657 (47%), railing-still 0 / 0, beach-1 21449 / 12428 (57%), run-1 296 / 241 (81%), water-1
+8167 / 6776 (83%). sky-r2's palm (crops prev / cur / z3 / z4 / g1 / edgefield): the trunk is intact in all, z3's frond
+pieces in the sky are fewer with z4, some remain (g1 and edgefield alone have pieces of their own there).
+
+Synthetic scenes against the true mid frame, mean error g1 / z3 / z4 (regions as zfull names them: "onlyone" the pixels
+where the mask keeps one frame, "fenceedge" the fence's edges, "shadow" and "below" the chase car's):
+
+| scene | region | g1 | z3 | z4 |
+|---|---|---|---|---|
+| h61 (fence 61.3 px a frame) | all | 3.18 | 8.40 | 3.66 |
+| | onlyone | 5.56 | 17.98 | 15.71 |
+| | fenceedge | 19.13 | 55.64 | 20.44 |
+| sh61 (h61 with a shadow) | all | 3.29 | 7.88 | 3.79 |
+| | shadow | 7.51 | 10.95 | 6.91 |
+| | onlyone | 5.55 | 17.98 | 15.71 |
+| nf36 (near fence) | all | 2.85 | 3.05 | 2.99 |
+| chase 100 px | all / shadow / below | 1.18 / 9.70 / 6.40 | 0.60 / 3.19 / 2.97 | 0.60 / 3.19 / 2.97 |
+| chase 30 px | all / shadow | 0.52 / 4.29 | 0.46 / 1.76 | 0.46 / 1.76 |
+| *held out:* chase 60 px | all / shadow | 0.73 / 5.02 | 0.51 / 2.51 | 0.51 / 2.52 |
+| chase 150 px | all / shadow | 2.07 / 38.90 | 0.76 / 4.91 | 0.76 / 4.91 |
+| chase 200 px | all / shadow | 3.08 / 50.75 | 1.05 / 5.91 | 1.05 / 5.91 |
+| chase -100 px (reversing) | all / shadow | 0.62 / 8.18 | 0.56 / 3.75 | 0.56 / 3.75 |
+| fence 25 px | all / onlyone | 0.92 / 1.81 | 0.93 / 2.21 | 0.93 / 2.14 |
+| fence 40 px | all / onlyone | 1.65 / 3.93 | 1.68 / 4.61 | 1.66 / 4.46 |
+| fence 90 px | all / onlyone | 3.70 / 7.06 | 3.86 / 8.03 | 3.84 / 7.73 |
+
+So: the drives and the chase keep z3's cure (the shadow, the band, the seam), the fence's edges are back near g1
+(20.44 against 19.13; z3 55.64) and h61 / sh61 as a whole near it (3.66 / 3.79 against 3.18 / 3.29; sh61's shadow better
+than g1). **Not back to g1:** the strip where the mask keeps one frame beside the still character (onlyone 15.71
+against g1's 5.56; z3 17.98): there both sides' places are the fence, the light over the whole vector is the same, and
+the rule should go, but where side A or B lands on the character its field holds another motion and the place is not
+evidence. The palm is better, not cured. drive-3's lane dash and drive-4's thin dark lines are as in z3 (both inside the
+rows where z4 equals z3).
+
+### Builds (2026-12-02, not run on the console)
+
+z4 (`12cc8a0d...`, `out/lpz_framegen_fsrtest_z4.elf`) = `FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy FSR_HUD=layer FSR_DM=1
+FSR_BORDER=repair FSR_OF=lite FSR_HUDPREV=1 FSR_HUDFALL=1 FSR_SIL=1 FSR_STILL=1 FSR_EDGEFIELD=1 FSR_LIGHT=1 FSR_WAIT=1
+FSR_GATE=1 FSR_BARRIER=lean FSR_LIGHTZ=1` (int3 + `FSR_LIGHTZ=1`), and z4m (`0fcbd421...`, +
+`FSR_CAP=pair,disocc,light,interp FSR_WIN=1152x288 FSR_WINY=1008`): 2157 / 3366 list words (int3 2147 / 3356), 219.7 /
+215.9 MiB of images, a 256 MiB cut, listlint ok and its 20 faults caught.
+`fi_disocclusion_mask_atlas_dm_sil_still_lightz` 5888 bytes (5164 without the gate; `FSR_HOLD`'s mask with the same
+gather 5872), 12 bindings, LDS; `fi_interpolate_atlas_hudfall_lightz` 11168 bytes (9808), 16 bindings. Every other
+kernel equals int3's byte for byte, and without `FSR_LIGHTZ` the tree builds int3's ELF and manifest byte for byte
+(`8d77883e...`, `a65ff60a...`). The barrier plan has one lean barrier more a list, after the mask: the mask now writes
+`F2[0]`, which light.comp writes as well (the planner takes the image as one resource; the words do not overlap).
+`check-fg.py --hdr` on a z4m capture judges the stage `lightz` (the gate words, rule "gate") from the `disocc` and
+`light` items, `light` on light.comp's rows, and `interp` with fi_interpolate_lightz (no HUD).
+
+**Cost, estimated, not measured:** the mask's per-texel decode, the LDS gather and 373 KB of stores, about as
+`FSR_HOLD`'s gate or `FSR_STILL` (0.03 to 0.04 ms on the mask, run 64): +0.02 to 0.05 ms; fi_interpolate's two field
+words, two bilinear reads and the gate word only where the rule would act (inside the 17 to 31% of the frame where z3
+reads the light here on the drives): +0.01 to 0.04 ms; the barrier between the mask and light.comp, which int3 let
+overlap (run 81's profile build ran them one after the other, 0.33 and 0.17 ms): a few hundredths. About +0.05 to
+0.1 ms on run 81's 6.2 ms. A build with `FSR_PROF=1` measures it; light.comp could also move in front of an existing
+barrier before the mask (it reads only the two frames).
+
+### Not shown
+
+No console run: neither kernel ran on the console, and no capture of z4m exists. The HUD: the PC has no HUD variant of
+fi_interpolate_lightz (as for z3); the patch's hunk only clears `fLightSel` after ffx-light.patch has computed it, and
+the HUD's branches are untouched. The onlyone strip beside a still character and the palm's remaining pieces (above).
+Any vehicle but the pickup; reversing and a road streaming away only in the synthetic chase; night, rain, water.
