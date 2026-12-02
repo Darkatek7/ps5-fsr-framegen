@@ -47,6 +47,8 @@ instruction for instruction the same, only the string pool is ordered anew).
   game binaries, dumps or disassembly, frame captures, firmware files (PUPs), anything from Sony's SDK,
   `Lossless.dll` or anything derived from it, Remote Play pairing keys, host names, user names or absolute home
   paths. Use `~` and environment variables for local paths.
+  One exception, the owner's decision of 2026-12-02: the README's comparison clip (`assets/comparison.webp`, three
+  seconds of a recording through `tools/media/compare.py`). Recordings and captures themselves stay under `out/`.
 - **The repo is GPL-3.0-or-later in effect**, because `lpz/` is, and so are the other references (ps5vk,
   ps5-mvfg, MihawkGen's `framegen/`, ps5-framegen's `src/`). FSR's shaders and C++ are MIT and compatible. Keep
   every `Copyright` and `SPDX-License-Identifier` header of anything taken over and name the source in the commit.
@@ -152,7 +154,9 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
 - `tools/media/compare.py <recording> <out.mp4>` makes the README's comparison from one 60 Hz recording with frame
   generation on: left the game's own frames held twice, right every frame; it finds which frames are the game's from
   the HUD, frame by frame, and leaves a recording's repeated frames out. Tried on a synthetic clip and on one clip
-  of the console's recorder. Recordings are game footage: under `out/` only.
+  of the console's recorder. `--webp` writes the animated WebP the README shows (`assets/comparison.webp`: the owner's
+  recording `a1` of v0.2.0 in HDR from second 3, `--dur 3 --white 70 --slow 4`; 3.0 MiB; a GIF of it 720 wide is 21).
+  Recordings are game footage: under `out/` only.
 - Tests are the host programs `tools/fsr/test-*.c` (the hook routines, with a PM4 interpreter), the check scripts'
   `--selftest` and the list lint. There is no linter.
 
@@ -670,7 +674,8 @@ Still open before anything useful runs:
     current frame inside an interpolated picture, with a hard step at its end and small islands of the current frame
     beside the top right icons at a fast turn, and against a true mid frame on the PC it scores worse than the flat
     fill in 12 of 14 synthetic runs. Gaps between two HUD elements (both samples on the HUD) stay flat. Which of the
-    two is less visible in motion nobody has seen; h8 is the candidate without it.
+    two is less visible in motion nobody has seen; h8 is the candidate without it. **The owner keeps the strip as it
+    is** (2026-12-02): `FSR_HUDFALL=1` stays in the default.
   - **The menu in the first minute, an FSR 3 preset, a mode change** (m3, then the loop's log buffered; runs 59b
     and 60). The owner could not switch the fps box off: while the copy's ladder ran, LPZ's menu lost most button
     presses. The watches were not the cause: **an unbuffered log line is a write of tens of milliseconds**, and 90 of

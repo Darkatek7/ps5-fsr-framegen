@@ -6,7 +6,8 @@ only the game's own frames (every second frame of the recording, each held for t
 same run, which two separate recordings never are.
 
   tools/media/compare.py <recording> <out.mp4> [--start S] [--dur S] [--slow N] [--parity 0|1|auto]
-                         [--hud X,Y,W,H] [--crop X,Y,W,H | --scale] [--gif out.gif] [--gifw W] [--hdr auto|0|1] [--white N] [--keep-repeats]
+                         [--hud X,Y,W,H] [--crop X,Y,W,H | --scale] [--gif out.gif] [--webp out.webp] [--gifw W] [--webpq Q]
+                         [--hdr auto|0|1] [--white N] [--keep-repeats]
 
   --start, --dur   the part of the recording to use, in seconds (default 0 and 4)
   --slow N         every frame is shown N times as long (default 4; 1 is real speed: needs a 60 Hz player)
@@ -22,6 +23,8 @@ same run, which two separate recordings never are.
   --crop X,Y,W,H   the part of the 1920x1080 picture each half shows (default the middle 960x1080: sharp, not scaled);
                    --scale shows the whole picture in each half at half size instead (output 1920x540)
   --gif out.gif    also a GIF of the same, --gifw pixels wide (default 960), at 60 / N unique frames a second
+  --webp out.webp  also an animated WebP of the same and of that width, quality --webpq (default 65): a fraction of the
+                   GIF's size on game footage, and what the README shows
   --hdr            the recording is PQ / BT.2020 and is tone-mapped to SDR (auto: from the stream's transfer function)
   --white N        the HDR white level for that, in nits (default 200; lower is brighter)
 
@@ -127,6 +130,7 @@ def main():
     ap.add_argument('--slow', type=int, default=4); ap.add_argument('--parity', default='auto')
     ap.add_argument('--hud', default='60,880,620,180'); ap.add_argument('--crop', default='480,0,960,1080')
     ap.add_argument('--scale', action='store_true'); ap.add_argument('--gif'); ap.add_argument('--gifw', type=int, default=960)
+    ap.add_argument('--webp'); ap.add_argument('--webpq', type=int, default=65)
     ap.add_argument('--keep-repeats', action='store_true'); ap.add_argument('--white', type=int, default=200)
     ap.add_argument('--hdr', default='auto'); ap.add_argument('--left', default='30 FPS'); ap.add_argument('--right', default='60 FPS  FSR 3 frame generation')
     a = ap.parse_args()
@@ -177,6 +181,11 @@ def main():
              'fps=%d,scale=%d:-2:flags=lanczos,split[p][q];[p]palettegen=stats_mode=diff[pal];[q][pal]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle' % (g, a.gifw),
              '-loop', '0', a.gif])
         print('%s: %d wide at %d frames a second' % (a.gif, a.gifw, g))
+    if a.webp:
+        g = 60 // a.slow
+        run(['ffmpeg', '-v', 'error', '-y', '-i', a.out, '-vf', 'fps=%d,scale=%d:-2:flags=lanczos' % (g, a.gifw), '-an', '-c:v', 'libwebp_anim',
+             '-lossless', '0', '-q:v', str(a.webpq), '-compression_level', '6', '-loop', '0', a.webp])
+        print('%s: %d wide at %d frames a second, quality %d' % (a.webp, a.gifw, g, a.webpq))
 
 
 if __name__ == '__main__':
