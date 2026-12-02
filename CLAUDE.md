@@ -866,7 +866,8 @@ Still open before anything useful runs:
     `ffx-light.patch` takes the sample whose light matches the pixel's where the light is still along the motion's path
     and the painted samples' light differs by a margin (log ratios, no constant). On run 62's six drives and run 76's HDR
     windows the shadow stays in place; the chase scene's shadow error 9.7 -> 3.2. Costs: frond pieces at a very fast turn
-    (sky-r2), and the synthetic h61 / sh61 fence (moving one period a frame) 3.2 -> 8.4 / 7.8. Builds z2, z2m
+    (sky-r2), and the synthetic h61 / sh61 fence (moving nearly one period a frame; equal at other speeds) 3.2 -> 8.4 /
+    7.8. Cost unmeasured (z2p has `FSR_PROF=1`), HUD untested. Builds z2, z2m, z2p
     (`out/fsrtest_z2_READY.txt`); idea after ps5-mvfg (arctco); stream-measure.md, "The light of the place (FSR_LIGHT=1)".
   - **The capture of `previous` in HDR is fixed** (run 66): a capture without a frame item no longer makes the
     previous display frame capture image 0, which the injector keeps RGBA8. With it `interp` was judged strictly in

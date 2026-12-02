@@ -3396,9 +3396,12 @@ rows with a vertical luma step more than 6 codes above both frames' 0 in all six
 drive-4 a smeared strip where both samples are rejected (inpainting, as with `FSR_EDGEFIELD` alone) and dark specks below
 it; a lane dash through the shadow broken in drive-3 (one block).
 
-Run 76's windows (HDR, the console's field and mask, light from the captured frames; `z2-run76-capN.png`: prev / g1 /
-light / cur): the shadow below the bumper and beside the car stays in place, the displaced exhaust and bumper copy of g1
-is gone. The tear at row A stays there: the console's field had no `FSR_EDGEFIELD`.
+Run 76's windows (HDR, captures 1, 2, 4 and 6; the console's field and mask, light from the captured frames;
+`z2-run76-capN.png`: prev / g1 / light / cur, greyed where a sample or the light's path leaves the 480-row window and
+reads its zero fill): judgeable are 387k to 567k of 952k pixels a capture, there 55k to 78k change by more than 32
+codes. Below the bumper g1 repeats the bumper's lower edge and loses the exhausts; with the light the exhausts and the
+shade stand where they are. The tear at row A stays there: the console's field had no `FSR_EDGEFIELD`. Captures 3 and 5
+and run 75's were not run.
 
 Synthetic chase scene (pzscene, the true mid frame), mean error: at 100 px a frame g1 1.18, edgefield 0.81, + light 0.60
 (shadow region 9.70 -> 3.19, ghost 6.53 -> 2.04, below 6.40 -> 2.97); at 30 px 0.52 / 0.51 / 0.46 (shadow 4.29 -> 1.76).
@@ -3408,15 +3411,27 @@ Negatives (pixels changed by more than 24 codes, edgefield + light against edgef
 trunk is intact, `-trunk.png`), sky-r1 6255, sky-l1 20015, railing-1 3645, railing-2 14002 (no visible harm,
 `z2-run69-railing-2.png`), railing-still 0, beach-1 18394, run-1 240, water-1 7782. Synthetic, whole-frame mean error
 against the true mid frame, g1 / edgefield / + light: nf36 2.85 / 2.85 / 3.05 (z1 5.57); **h61 3.18 / 3.18 / 8.37, sh61
-3.29 / 3.29 / 7.85**: the fence in those scenes moves about one period (76 px) a frame at 61 px a frame, so its 16-pixel
-light stands still while the background in the gaps has other vectors, and the rule fills the gaps with slats
-(`z2-h61.png`). A stroboscopic case; the real railings of run 69 do not show it.
+3.29 / 3.29 / 7.85** (sh61's shadow region 7.51 -> 10.95: worse in the rule's own case there): the fence in those
+scenes has a period of 70 px and moves 61.3 px a frame, nearly one period, so its 16-pixel light stands still while the
+background in the gaps has other vectors, and the rule fills the gaps with slats (`z2-h61.png`). The same scene at 25,
+40 and 90 px a frame: g1 0.925 / 1.652 / 3.705, + light 0.930 / 1.681 / 3.776. So a near-stroboscopic case; the real
+railings of run 69 do not show it, but a railing whose bars move about one gap a frame would.
 
 ### Builds (2026-12-02, not run on the console)
 
 z2 (`f7989669...`, g1 + `FSR_EDGEFIELD=1 FSR_LIGHT=1`) and z2m (`3947ed76...`, + `FSR_CAP=pair,disocc,light,interp
 FSR_WIN=1152x288 FSR_WINY=1008`): 219.7 / 215.6 MiB of images, 2505 / 3555 list words, listlint ok; light 332 bytes,
-3 bindings, six push dwords; fi_interpolate_atlas_hudfall_light 9692 bytes, 16 bindings. Cost not measured: light.comp
-reads half a texel per display pixel (shadow_luma, one texel per pixel of one frame, took 0.25 ms), fi_interpolate about
-ten bilinear reads of the light buffer per moving pixel; estimate +0.2 to 0.4 ms. Stage 'light' of check-fg.py compares
-the buffer (two 16-bit floats within two steps); interp is judged with the PC's fi_interpolate_light (no HUD).
+3 bindings, six push dwords; fi_interpolate_atlas_hudfall_light 9692 bytes, 16 bindings. **Cost unmeasured, and it may
+exceed the +0.5 ms allowed**: light.comp reads half a texel per display pixel of the two frames (shadow_luma, one texel
+per pixel of one frame, took 0.25 ms), and fi_interpolate up to seven bilinear reads of the light buffer (28 loads) on
+every pixel that moves 8 pixels or more, which while driving is every pixel. z2p (`e8186fa2...`, z2 + `FSR_PROF=1`)
+measures it. Stage 'light' of check-fg.py compares the buffer (two 16-bit floats within two steps); interp is judged with
+the PC's fi_interpolate_light (no HUD).
+
+### Not shown
+
+The HUD: neither `FSR_EDGEFIELD` nor `FSR_LIGHT` ran with a HUD layer on the PC (light.comp averages frames that hold the
+HUD; the edge continuation lengthens the band's vectors where the minimap sits): `check-hud.py --hdr` on the first
+console capture. The console kernel itself (only its PC twin without HUD ran). Any vehicle but the pickup, water, night.
+The chase scene was used as it was (its road leaves through the bottom edge already). beach-1, sky-l1 and water-1 were
+judged by counts only.
