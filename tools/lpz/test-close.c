@@ -142,6 +142,28 @@ static void test_quiet(void) {
   /* the game's process back in the list for one poll during the teardown: the count starts again */
   lpz_quiet_step(&q, 1); q.left = 1; int b1 = q.back;
   CHECK(wait_until(&q, "000000000" "1" "0000000000") == 19 && q.back == b1 + 1);
+  CHECK(!lpz_quiet_tell(&q));                       /* a hiccup inside the teardown: no toast */
+  lpz_quiet_sent(&q);
+  CHECK(!lpz_quiet_tell(&q));
+  /* started again 4 s after the close and kept: told once, after LPZ_QUIET_S steps with it, not before */
+  lpz_quiet_step(&q, 1); q.left = 1;
+  wait_until(&q, "0000" "111111111");
+  CHECK(q.here == LPZ_QUIET_S - 1 && !lpz_quiet_tell(&q));
+  lpz_quiet_step(&q, 1);
+  CHECK(lpz_quiet_tell(&q) && !lpz_quiet_tell(&q));
+  lpz_quiet_step(&q, 1);
+  CHECK(!lpz_quiet_tell(&q));
+  lpz_quiet_sent(&q);
+  /* back for 3 s, gone 2 s, back for good: told once, LPZ_QUIET_S steps into the last stay */
+  lpz_quiet_step(&q, 1); q.left = 1;
+  wait_until(&q, "00" "111" "00" "111111111");
+  CHECK(!lpz_quiet_tell(&q));
+  lpz_quiet_step(&q, 1);
+  CHECK(lpz_quiet_tell(&q));
+  lpz_quiet_sent(&q);
+  /* the launcher's first game (not seen before): never told */
+  wait_until(&q, "11111111111111111111");
+  CHECK(!lpz_quiet_tell(&q));
   lpz_quiet_sent(&q);
   /* a new game at once after the close (another pid in the first poll): counted as back */
   lpz_quiet_step(&q, 1); q.left = 1; int b0 = q.back;

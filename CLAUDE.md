@@ -242,12 +242,13 @@ checkout `~/ps5-mcp`, which holds the console's address). Use its tools, not ad-
   mode shows as stopped on 13.00 is not known). A copy watch inside which the game stops or closes ends
   "INCOMPLETE", never FAIL. For runs: **wait at least 10 s after a close before sending a payload by hand** (the fix
   cannot cover a send into the teardown); a game started again within those 10 s runs without frame generation (a
-  toast says so); a close before the mode guard passed (15 s) or before the copy is "armed and healthy" (about
+  toast says so once it has run 10 s, never inside the teardown); a close before the mode guard passed (15 s) or before the copy is "armed and healthy" (about
   t=60) still leaves `modo_em_teste` or `fsr_copy_em_teste` (a quit and a crash both exit). The previous logs stay
   as `mihawk_prev.txt`, `auto_prev.txt` and `boot3_prev.txt`; the first line of `mihawk.txt` says whether the
   previous injector session ended its own way (its last line is then `injector: session ended (rc=..)`), so the
-  FSR build's variant line is now the second line. `mihawk.txt` is on the disk every 5 s, the launcher's lines at
-  once. Not taken: 5ae9da8 (boot3 again every 10 min), because the resident boot3 here is built with
+  FSR build's variant line is now the second line. `mihawk.txt` is on the disk every 5 s (a line every 60 loops says
+  how long the longest of the last 12 flushes took: it holds the loop that ticks the menu), the launcher's lines at once, with a
+  monotonic clock on the close, the 10 s wait (and the old game's state then) and boot3's launch. Not taken: 5ae9da8 (boot3 again every 10 min), because the resident boot3 here is built with
   `-DWAIT_FOREVER` and never gives up. Ported the same day, db3dd16: the texture rescans 30 s and 120 s after frame
   generation starts keep the HUD layer chosen before (reference -22, Guard's and `FSR_HUD=layer`'s) while it is still
   a candidate; with the map open the map's texture was picked.

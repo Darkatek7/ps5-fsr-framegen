@@ -15,6 +15,7 @@
 #include <stdbool.h>
 #include <unistd.h>
 #include <signal.h>
+#include <time.h>
 #include <ps5/kernel.h>
 #include "../name.h"
 #include "../gameguard.h"   /* is the game closing? (LPZ-Framegen 6ce95b6) */
@@ -48,6 +49,7 @@ static FILE *g_log;
 /* every line on the disk at once (fsync): a line or two a game session, and the last ones before a kernel panic are the
  * ones worth having */
 static void logf2(const char *msg) { if (g_log) { fprintf(g_log, "%s\n", msg); fflush(g_log); fsync(fileno(g_log)); } }
+static long now_s(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (long)t.tv_sec; }   /* for the log */
 /* the two embedded payloads (paths passed by the build: -DBOOT3_ELF / -DMIHAWK_ELF) */
 #define STR2(x) #x
 #define STR(x) STR2(x)
@@ -88,6 +90,8 @@ int main(void) {
   if (unlocker_running()) { logf2("warning: GTA VI FPS Unlocker running alongside (not needed)"); notify(FG_NAME ": GTA VI FPS Unlocker is not needed - remove it from autoload"); }
   notify(FG_NAME ": automatic frame generation active");
   struct lpz_quiet qw = {0};
+  pid_t last = -1;                                  /* the game of the cycle before */
+  static const char *const STATE[] = {"running", "stopped", "exiting or gone"};
   for (int ciclo = 1; ; ciclo++) {
     char line[160];
     /* 1. no game: launch boot3 (it waits for the game forever). Once the game was seen (it closed, or it was open when
@@ -95,22 +99,28 @@ int main(void) {
      * still tearing the game down, and a new payload then could end in a kernel panic (LPZ-Framegen d79bc97). */
     for (int back = qw.back; ; sleep(1)) {
       int go = lpz_quiet_step(&qw, find_game() > 0);
-      if (qw.back != back) {
+      if (qw.back != back) {                        /* in the list again after it had left: started again, or a hiccup */
         back = qw.back;
-        snprintf(line, sizeof line, "cycle %d: the game started again within %d s of its close: it runs without frame generation", ciclo, LPZ_QUIET_S); logf2(line);
+        snprintf(line, sizeof line, "cycle %d: the game is in the process list again within %d s of its close (t=%ld s)", ciclo, LPZ_QUIET_S, now_s()); logf2(line);
+      }
+      if (lpz_quiet_tell(&qw)) {                    /* it stayed: said now, not inside the teardown */
+        snprintf(line, sizeof line, "cycle %d: the game was started again too soon (t=%ld s): it runs without frame generation", ciclo, now_s()); logf2(line);
         notify(FG_NAME ": the game was started again too soon after closing - close it, wait 10 s and start it again for frame generation");
       }
       if (go) break;
     }
-    if (qw.seen) { snprintf(line, sizeof line, "cycle %d: no game for %d s in a row", ciclo, qw.quiet); logf2(line); }
+    if (qw.seen) {
+      const char *was = last > 0 ? STATE[lpz_game_state(last)] : "not known (it was open when the launcher started)";
+      snprintf(line, sizeof line, "cycle %d: no game for %d s in a row (t=%ld s; the game before, pid %d: %s)", ciclo, qw.quiet, now_s(), last, was); logf2(line);
+    }
     int r = launch(elf_boot3, elf_boot3_end);
-    snprintf(line, sizeof line, "cycle %d: boot3 launched rc=%d", ciclo, r); logf2(line);
+    snprintf(line, sizeof line, "cycle %d: boot3 launched rc=%d (t=%ld s)", ciclo, r, now_s()); logf2(line);
     lpz_quiet_sent(&qw);
     if (r) { sleep(10); continue; }
     /* 2. wait for the game to start and the third buffer to be registered */
     pid_t pid = -1;
     for (;;) { pid = find_game(); if (pid > 0) break; sleep(1); }
-    lpz_quiet_step(&qw, 1);
+    lpz_quiet_step(&qw, 1); last = pid;
     int ok = 0;
     /* safety net: boot3 stops the game (SIGSTOP) to apply the fixes; if boot3 dies halfway, the game
      * would stay stopped forever. For the first 30 s, send SIGCONT every second (no effect if it is already running). */
@@ -135,12 +145,14 @@ int main(void) {
         r = launch(elf_mihawk, elf_mihawk_end);
         snprintf(line, sizeof line, "cycle %d: frame gen launched rc=%d", ciclo, r); logf2(line);
       }
-    } else {
+    } else if (find_game() == pid && !lpz_game_leaving(pid)) {
       notify(FG_NAME ": third buffer missing, frame generation not started");
+    } else {                                        /* closed while it started: no toast inside its teardown */
+      snprintf(line, sizeof line, "cycle %d: the game closed before its third buffer was registered", ciclo); logf2(line);
     }
     /* 3. wait for the game to close */
     while (find_game() == pid) sleep(2);
-    snprintf(line, sizeof line, "cycle %d: game closed", ciclo); logf2(line);
+    snprintf(line, sizeof line, "cycle %d: game closed (t=%ld s)", ciclo, now_s()); logf2(line);
     qw.left = 1;                                    /* a game in the list from now on was started again */
   }
   return 0;

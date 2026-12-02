@@ -1154,7 +1154,12 @@ int main(void) {
 #endif
 #endif
       }
-      if (t % 5 == 4) { fflush(f); fsync(fileno(f)); }   /* on the disk every 5 s: the last lines survive a kernel panic (LPZ-Framegen 3336d4c, 46b5c67) */
+      if (t % 5 == 4) {                               /* on the disk every 5 s: the last lines survive a kernel panic (LPZ-Framegen 3336d4c, 46b5c67) */
+        static double sync_max; struct timespec a, b;   /* it holds this loop, and with it the menu: the longest of every 12 */
+        clock_gettime(CLOCK_MONOTONIC, &a); fflush(f); fsync(fileno(f)); clock_gettime(CLOCK_MONOTONIC, &b);
+        double ms = (b.tv_sec - a.tv_sec) * 1e3 + (b.tv_nsec - a.tv_nsec) / 1e6; if (ms > sync_max) sync_max = ms;
+        if (t % 60 == 59) { fprintf(f, "t=%d log: the longest of the last 12 flushes with fsync took %.1f ms\n", t, sync_max); sync_max = 0; }
+      }
       if (g_gone_pid == pid) { fprintf(f, "t=%d game closing (stat=%d flag=%#lx): its memory is no longer touched, generated=%lu\n", t, g_game_stat, g_game_flag, s.gen_frames); return log_end(f, 0); }
       { /* the game stopped or suspended (rest mode): everything waits until it runs again (LPZ-Framegen 6ce95b6) */
         static int was_paused, t_calls = -1, still_logged; static uint64_t calls0;
