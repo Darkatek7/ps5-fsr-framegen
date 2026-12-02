@@ -1,0 +1,52 @@
+#version 450
+// SPDX-License-Identifier: GPL-3.0-or-later
+// FSR_GATE=1 of tools/fsr/sequence.py: no frame interpolated without the game's vectors. FSR_MV=copy feeds FSR's passes
+// the copy of the game's motion vectors that the block behind the upscaler call made (tools/fsr/uphook.c), and the list
+// clears that copy after use, so a list that finds no copy newer than the list before (a pause menu, a loading screen,
+// the copy not armed, any frame the game does not call its upscaler in) gives FSR zero vectors: its picture is then
+// nearly the mean of the two frames, every moving edge doubled. This pass runs right after FSR's last write of the
+// generated frame and, in such a list, overwrites the generated frame with the current one; in a list with a fresh copy
+// it does nothing. FSR's passes run either way (their history: the luma pyramids, the counters, the kept HUD).
+// "Fresh" is the injector's rule (upinject.h, fsr_cp_fresh_sample): the newest copy's tag now is newer than the newest
+// the list before found right after its clear (uphook.h: struct fsr_cp_gpu's tag per slot, FSR_CP_CLEARED), each tag
+// counted only with its own high word ("CP" << 16 | slot), so an area nobody has written yet counts as "no copy". Both
+// are read from the copy's control area, bound raw as a storage buffer (coherent: loads through L2, as pair_stamp.comp's).
+// One lane of the whole dispatch (picked by its local ID: gl_LocalInvocationIndex would need TG_SIZE) also counts, at
+// pc.count, the lists the pass ran in and those it showed the current frame in: the injector reports both every 10 s.
+// Copied through the display buffers' own descriptors (texelFetch, imageStore: the hardware converts by the format, as
+// LPZ's boxcopy and border_repair.comp move texels), so RGBA8 (SDR) and 2:10:10:10 (HDR) words come back unchanged.
+// A group of 8 x 8 threads covers 32 x 32 texels, so a list with a fresh copy starts 120 x 68 groups that only read
+// eight words each. Six push dwords, every one used (hud_window.comp says why): the size (w | h << 16), the dword of
+// slot 0's tag, the dwords from one slot's tag to the next, the dword of FSR_CP_CLEARED, the dword of the two counters,
+// and the tags' high word. Built by tools/fsr/build.py (group "hc") into out/fsr/gate_copy.*.
+#extension GL_EXT_samplerless_texture_functions : require
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform texture2D cur;
+layout(binding = 1, rgba8) uniform writeonly image2D gen;
+layout(std430, binding = 2) coherent buffer Control { uint w[]; } ctl;
+layout(push_constant) uniform Params { uint size, tags, stride, cleared, count, tag; } pc;
+
+uint newest(uint at, uint step) {                // the larger n of both slots' tags whose high word is right; 0: none
+	uint n = 0u;
+	for (uint s = 0u; s < 2u; s++) {
+		uint lo = ctl.w[at + s * step], hi = ctl.w[at + s * step + 1u];
+		if (hi == (pc.tag | s) && lo > n) n = lo;
+	}
+	return n;
+}
+
+void main() {
+	bool fresh = newest(pc.tags, pc.stride) > newest(pc.cleared, 2u);
+	if (gl_WorkGroupID.x == 0u && gl_WorkGroupID.y == 0u && gl_LocalInvocationID.x == 0u && gl_LocalInvocationID.y == 0u) {   // no TG_SIZE
+		ctl.w[pc.count] = ctl.w[pc.count] + 1u;
+		if (!fresh) ctl.w[pc.count + 1u] = ctl.w[pc.count + 1u] + 1u;
+	}
+	if (fresh) return;
+	uvec2 size = uvec2(pc.size & 0xffffu, pc.size >> 16);
+	uvec2 base = gl_WorkGroupID.xy * 32u + gl_LocalInvocationID.xy;
+	for (uint j = 0u; j < 4u; j++)
+		for (uint i = 0u; i < 4u; i++) {
+			uvec2 p = base + uvec2(i, j) * 8u;
+			if (p.x < size.x && p.y < size.y) imageStore(gen, ivec2(p), texelFetch(cur, ivec2(p), 0));
+		}
+}

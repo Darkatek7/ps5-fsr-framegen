@@ -10,6 +10,10 @@
  * and c6's injector (stream-measure.md, step 6): the automatic arming (fsr_copy_tick) through a menu wait, a pause
  * inside the ladder, the guard file, the kill switch and a pause after arming; the stale-vector count against the
  * records lsfg_build.h makes its lists write (emulated in flip_list); appends that did not run at a window's end.
+ * With -DFSR_FG_WAIT as well: FSR_WAIT=1 and FSR_GATE's report (gateinject.h): frame generation held off from the
+ * sequence's publication until the copy is armed, the whole ladder on LPZ's "game only" lists, a mode change away and
+ * back, the kill switch and the guard file (held for good), fsr_copy_noauto (not held); the gate's counters and the
+ * read-only cut probe.
  * The watch windows run in real time: a few minutes.
  * (tools/fsr/test-mkhook.c covers FSR_HOOK=marker, test-uphook.c FSR_HOOK=measure.)
  */
@@ -155,6 +159,16 @@ static uint32_t *gpu_ts(uint32_t *at, uint64_t a) {
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 #include "upinject.h"
 #pragma GCC diagnostic pop
+#if defined(TEST_FEED) && defined(FSR_FG_WAIT)  /* FSR_WAIT=1 and FSR_GATE=1 (gateinject.h): what it takes from LPZ's menu code */
+#define FSR_SEQ_GATE 1
+static struct { int fg; } g_set = {1};
+#define FG_NAME "FSR Framegen"
+static char toast[256]; static unsigned toasts, applies;
+static void notify(const char *m) { snprintf(toast, sizeof toast, "%s", m); toasts++; }
+static int fsr_fg_held(pid_t pid);
+static void apply_live(pid_t pid) { st->fg_on = g_set.fg && !fsr_fg_held(pid); applies++; }   /* menu_logic.h's term for fg_on */
+#include "gateinject.h"
+#endif
 
 /* ---- the game ---- */
 static struct { uint64_t slot, padding[4], self; } fake_tls;
@@ -332,7 +346,10 @@ static void gpu_resume(void) {               /* the rest of a paused block: its 
   gpu_paused = 0;
   gpu_done(paused_worker, gpu_exec(paused_at, paused_end, 0));
 }
+static int sim_solo; static unsigned ft_lists, solo_lists;   /* FSR_WAIT: frame generation off runs the "game only" list */
 static void flip_list(void) {                /* what lsfg_build.h emits: both slots' tags into list k * 3 + h; the capture section */
+  if (sim_solo && !st->fg_on) { st->calls++; st->solo_frames++; solo_lists++; return; }   /* blob.c: no records, no clear, no hist, no capture */
+  ft_lists++;
   uint64_t ctl = lp_img_addr(FSR_CP_CTL_IMG);
   unsigned k = frame & 1, h = st->hist % LP_NVAR;
   struct fsr_cp_flip *r = (void *)(ctl + FSR_CP_FLIP + (k * LP_NVAR + h) * sizeof *r);
@@ -494,6 +511,119 @@ static void test_auto(void) {
   g_ca_manual = 0;
   remove(ca_guard); remove(ca_noauto); remove(ca_auto);
   puts("PASS c6 noauto: the old behaviour");
+}
+#endif
+
+#if defined(TEST_FEED) && defined(FSR_FG_WAIT)
+/* ---- FSR_WAIT=1: frame generation held off until the copy is armed (gateinject.h). With frame generation off the
+ * routine runs LPZ's "game only" list: the ladder must still pass on what its own blocks write. ---- */
+static char htext[4096], acc[1 << 20];
+static const char *hold_tick(void) {
+  FILE *log = tmpfile(); assert(log);
+  fsr_fg_hold_tick(1, log, tick_t);
+  rewind(log); size_t len = fread(htext, 1, sizeof htext - 1, log); htext[len] = 0; fclose(log);
+  if (getenv("SHOW_LOG")) fputs(htext, stdout);
+  return htext;
+}
+#define HMUST(s) do { if (!strstr(htext, s)) { fputs(htext, stderr); fprintf(stderr, "missing: %s\n", s); abort(); } } while (0)
+static void ca_reset(void) {
+  memset(&g_ca, 0, sizeof g_ca); g_ca.st = -1; g_ca_manual = 0;
+  pub->cp.kill = 0; pub->cp.armed = 0; g_cp_level = 0; sim_menu = 0;
+  for (int i = 0; i < WORKERS; i++) gpu_at[i] = 0;
+  remove(ca_guard); remove(ca_noauto); remove(ca_auto);
+}
+static void until_armed(int max) {          /* seconds of steady calls; hold_tick after each, held until ARMED; acc: the log */
+  acc[0] = 0;
+  for (int i = 0; i < max && g_ca.st != FSR_CA_ARMED; i++) {
+    tick(2, 1); strncat(acc, text, sizeof acc - strlen(acc) - 1);
+    if (g_ca.st != FSR_CA_ARMED) { hold_tick(); assert(!htext[0] && st->fg_on == 0); }
+  }
+  assert(g_ca.st == FSR_CA_ARMED && pub->cp.armed == FSR_MK_RUN && !pub->cp.kill);
+  memcpy(text, acc, strlen(acc) + 1);
+}
+static void test_wait(void) {
+  sim_solo = 1; g_set.fg = 1; ca_reset(); g_fg_hold = -1; toasts = 0;
+  /* pipe_publish writes pipe_kind, then calls apply_live: held before the copy's first tick */
+  st->pipe_kind = FSR_MK_PIPE; st->fg_on = 1; apply_live(1); assert(st->fg_on == 0);
+  tick(2, 0); MUST("auto: on; waiting for LPZ's mode guard");
+  hold_tick(); HMUST("fsr: wait: t="); HMUST(": frame generation held off until the copy of the game's vectors is armed (the copy: waiting)");
+  assert(st->fg_on == 0 && toasts == 1 && strstr(toast, "FSR Framegen: waiting for the game's motion vectors"));
+  hold_tick(); assert(!htext[0] && toasts == 1);
+  /* the whole ladder on "game only" lists: no FSR list, no history step */
+  unsigned ft0 = ft_lists, so0 = solo_lists; uint32_t hist0 = st->hist;
+  until_armed(80);
+  MUST("auto: s1 passed"); MUST("auto: s10 passed"); MUST("auto: r1 passed"); MUST("auto: r10 passed"); MUST("auto: c1 passed");
+  MUST("auto: c10 passed"); MUST("ARMED (continuous)"); assert(!HAS("FAIL") && !HAS("INCOMPLETE") && g_cp_level == 6);
+  assert(ft_lists == ft0 && solo_lists > so0 + 100 && st->hist == hist0);
+  printf("PASS FSR_WAIT ladder: s1 s10 r1 r10 c1 c10 run passed with frame generation held off: %u \"game only\" lists, no FSR list\n",
+         solo_lists - so0);
+  hold_tick(); HMUST(": frame generation on: the copy is armed");
+  assert(st->fg_on == 1 && toasts == 2 && strstr(toast, "FSR Framegen: motion vectors ready - frame generation ON"));
+  unsigned so1 = solo_lists; frames(10); assert(ft_lists == ft0 + 10 && solo_lists == so1);
+  /* a pause after arming (no upscaler calls): still armed, frame generation stays on (FSR_GATE shows the current frame) */
+  sim_menu = 1; ticks(3, 5, 1); sim_menu = 0; hold_tick(); assert(!htext[0] && st->fg_on == 1 && g_ca.st == FSR_CA_ARMED);
+  puts("PASS FSR_WAIT: held (log line, toast) from the sequence's publication until ARMED, then on (line, toast); FSR lists");
+  puts("     only from then on; a pause after arming changes nothing");
+  /* another mode and back: never held there; held again at once by the publication's apply_live, until armed again */
+  { FILE *lg = tmpfile(); assert(lg); fsr_copy_leave(1, lg, tick_t); fclose(lg); }
+  assert(g_ca.st == FSR_CA_WAIT);
+  st->pipe_kind = 9; apply_live(1); assert(st->fg_on == 1);
+  tick(2, 1); hold_tick(); assert(!htext[0] && st->fg_on == 1);
+  st->pipe_kind = FSR_MK_PIPE; apply_live(1); assert(st->fg_on == 0);
+  hold_tick(); HMUST("held off until the copy of the game's vectors is armed (the copy: waiting)"); assert(st->fg_on == 0 && toasts == 3);
+  ft0 = ft_lists; until_armed(80); assert(ft_lists == ft0 && !HAS("FAIL"));
+  hold_tick(); HMUST(": frame generation on: the copy is armed"); assert(st->fg_on == 1 && toasts == 4);
+  puts("PASS FSR_WAIT mode change: another mode is never held; back in FSR held at once, armed again, then on");
+  /* the kill switch: off for good, frame generation stays off in this mode */
+  run_req("off"); tick(2, 1); MUST("the kill switch is set: off"); assert(g_ca.st == FSR_CA_OFF);
+  hold_tick(); HMUST("the copy of the game's vectors is off: frame generation stays off in this mode");
+  assert(st->fg_on == 0 && toasts == 5 && strstr(toast, "the copy of the motion vectors is off - frame generation stays off"));
+  ft0 = ft_lists; frames(10); assert(ft_lists == ft0);
+  /* the guard file of an attempt that did not finish: never armed, never on */
+  ca_reset(); g_fg_hold = -1; touch(ca_guard); apply_live(1); assert(st->fg_on == 0);
+  tick(2, 1); MUST("NOT arming:"); hold_tick(); HMUST("frame generation stays off in this mode"); assert(st->fg_on == 0);
+  ticks(6, 2, 1); hold_tick(); assert(!htext[0] && st->fg_on == 0 && g_ca.st == FSR_CA_OFF);
+  /* the upscaler hook not installed: nothing will ever arm the copy, so off, not waiting */
+  ca_reset(); g_fg_hold = -1; g_fsr_up = 0; apply_live(1); assert(st->fg_on == 0);
+  tick(2, 1); hold_tick(); HMUST("the upscaler hook is not installed (its line above says why)"); assert(st->fg_on == 0 && g_fg_hold == 2);
+  g_fsr_up = 1;
+  /* the user's frame generation off: lines, no toast */
+  ca_reset(); g_fg_hold = -1; g_set.fg = 0; unsigned t0 = toasts;
+  apply_live(1); tick(2, 0); hold_tick(); HMUST("held off until"); assert(st->fg_on == 0 && toasts == t0); g_set.fg = 1;
+  /* fsr_copy_noauto: the trigger files alone, nothing waited for (as before FSR_WAIT) */
+  ca_reset(); g_fg_hold = -1; touch(ca_noauto); tick(2, 1); MUST("the trigger files only"); assert(g_ca_manual);
+  apply_live(1); assert(st->fg_on == 1); hold_tick(); assert(!htext[0] && st->fg_on == 1);
+  puts("PASS FSR_WAIT off: the kill switch, the guard file and a hook not installed keep frame generation off (line, toast); the user's own");
+  puts("     setting off: no toast; fsr_copy_noauto: not held");
+  /* FSR_GATE's report: differences of the GPU's counters, from whatever the memory held, across a wrap */
+  { uint32_t *c = (uint32_t *)(lp_img_addr(FSR_CP_CTL_IMG) + FSR_CP_GATE); c[0] = 0xfffffff0u; c[1] = 7;
+    FILE *lg = tmpfile(); assert(lg);
+    fsr_gate_report(1, lg); c[0] += 300; c[1] += 25; fsr_gate_report(1, lg);
+    rewind(lg); size_t len = fread(text, 1, sizeof text - 1, lg); text[len] = 0; fclose(lg);
+    MUST("fsr: gate: 300 lists ran the gate, 25 of them without a fresh copy: the current frame shown there\n");
+    const char *p = strstr(text, "fsr: gate:"); assert(p && !strstr(p + 1, "fsr: gate:")); }
+  puts("PASS FSR_GATE report: the first read sets the base, the next one says the differences (across the counters' wrap)");
+  /* the cut probe (read-only): the reset byte (+0x3d) and field-of-view jumps (+0x48) of the published input blocks */
+  { memset(&g_cut, 0, sizeof g_cut); pub->seq = 2;
+    const float fv[] = {0.80f, 0.81f, 0.81f, 0.50f, 0.50f}; const uint8_t rb[] = {0, 0, 1, 0, 0}; uint32_t b;
+    FILE *lg = tmpfile(); assert(lg);
+    pub->calls = 100; pub->in[7] = 0; memcpy(&b, &fv[0], 4); pub->in[9] = b; fsr_cut_sample(1); fsr_cut_report(lg);   /* the base */
+    for (int i = 0; i < 5; i++) {
+      pub->calls = 101 + (uint64_t)i; pub->in[7] = (uint64_t)rb[i] << 40 | 0xff; memcpy(&b, &fv[i], 4); pub->in[9] = 0x3f000000ull << 32 | b;
+      fsr_cut_sample(1); fsr_cut_sample(1);                                   /* read twice: one call */
+    }
+    pub->seq = 3; pub->calls = 106; pub->in[7] = 1ull << 40; fsr_cut_sample(1); pub->seq = 4;   /* the routine writing: not read */
+    pub->calls = 110; pub->in[7] = 0; b = 0x3f666666u; pub->in[9] = b; fsr_cut_sample(1);   /* 0.9 after a gap: no jump judged */
+    fsr_cut_report(lg);
+    rewind(lg); size_t len = fread(text, 1, sizeof text - 1, lg); text[len] = 0; fclose(lg);
+    if (getenv("SHOW_LOG")) fputs(text, stdout);
+    MUST("fsr: cut: 10 upscaler calls, 6 seen: 1 with the reset byte (+0x3d) set, 1 field-of-view jumps over 0.05 rad (the largest change 0.310)\n");
+    MUST("fsr: cut:   call 103: reset byte 0x1, field of view 0.810 -> 0.810\n");
+    MUST("fsr: cut:   call 104: reset byte 0, field of view 0.810 -> 0.500\n");
+    assert(!strstr(text, "call 106") && !strstr(text, "call 110")); }
+  puts("PASS FSR_GATE cut probe: calls with the reset byte and field-of-view jumps between consecutive calls counted and named;");
+  puts("     a call read twice counts once, one read while the routine writes not at all, a jump across a gap not judged");
+  ca_reset(); sim_solo = 0; st->pipe_kind = FSR_MK_PIPE; st->fg_on = 0;
 }
 #endif
 
@@ -834,6 +964,9 @@ int main(int argc, char **argv) {
 #ifdef TEST_FEED
   test_auto();
   test_prof();
+#endif
+#if defined(TEST_FEED) && defined(FSR_FG_WAIT)
+  test_wait();
 #endif
   if (argc == 3) {
     install(argv[2], hook_page, 0x936B800ULL, 0x400);

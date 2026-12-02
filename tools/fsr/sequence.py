@@ -179,6 +179,9 @@ LIGHT = os.environ.get('FSR_LIGHT', '') not in ('', '0')  # FSR_LIGHT=1: samples
 assert os.environ.get('FSR_LIGHT', '') in ('', '0', '1'), 'FSR_LIGHT: 1, 0 or nothing'
 assert not LIGHT or (SEQ == 'fg' and HUDFALL and not HOLD and not SHADOW and not SHADE), \
     'FSR_LIGHT=1 needs FSR_SEQ=fg and FSR_HUDFALL=1 (its console kernel is built on fi_interpolate_atlas_hudfall), not FSR_HOLD=1, FSR_SHADOW=1 or FSR_SHADE=1'
+GATE = os.environ.get('FSR_GATE', '') not in ('', '0')    # FSR_GATE=1: no fresh copy, the current frame (gate_copy.comp)
+assert os.environ.get('FSR_GATE', '') in ('', '0', '1'), 'FSR_GATE: 1, 0 or nothing'
+assert not GATE or CLEAR, 'FSR_GATE=1 needs FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy with the copy image\'s clear (not FSR_CLEAR=0)'
 passes.clear(); del images[3:]; CAP = []
 # formats LPZ has no use for; the numbers are the hardware's (GFX10_FORMAT_* in Mesa's gfx10-rsrc.json)
 FMT_R8UI = 5; BPP[FMT_R8UI] = 1                            # 8_UINT: FSR's luma
@@ -696,6 +699,29 @@ else:
                 if SHADOW: f.write('/* FSR_SHADOW=1: still content under moving vectors decided per block (shadow_decide.comp, ffx-shadow.patch) */\n#define FSR_SEQ_SHADOW 1\n')
             COPYINFO = dict(images=CP_IMG, control=CP_CTL, passes=CP_PASS, size=[RW, RH])
             if FEED: COPYINFO.update(feed=True, alias=CP_ALIAS, fed='game_vectors', flip='flip_vectors')
+        GATE_PASS = None
+        if GATE:
+            # FSR_GATE=1: a list that finds no copy newer than the list before (tools/fsr/gate_copy.comp says how it tells)
+            # shows the current frame instead of FSR's picture on zero vectors. One pass of every list, after FSR's last
+            # write of the generated frame (fi_inpainting) and before the capture section, whose first pass begins after
+            # it: the injector puts a NOP over the whole section in a list without a capture (mh_live), and a pause-menu
+            # capture shows what the gate did. It reads the copy's tags and FSR_CP_CLEARED and counts at FSR_CP_GATE,
+            # where uphook.h puts them; the stale lists' clear and the tags after it (lsfg_build.h) stay last in the list.
+            # No image of its own.
+            import re
+            uh = open(os.path.join(os.path.dirname(os.path.abspath(FSRT)), 'uphook.h')).read()
+            cp = {k: int(v, 0) for k, v in re.findall(r'#define\s+(FSR_CP_\w+)\s+(0x[0-9a-fA-F]+|\d+)(?:ULL|u)?\b', uh)}
+            assert 'struct fsr_cp_gpu { uint64_t c0, c1, tag; uint32_t sync, pad[9]; }' in uh and cp['FSR_CP_NSLOT'] == 2, \
+                'gate_copy.comp reads two slots\' tags at +16 of 64-byte records (uphook.h changed)'
+            gj = json.load(open(os.path.join(FSR_DIR, 'gate_copy.json')))
+            assert not gj['rejected'] and gj['push_bytes'] == 24 and [b['kind'] for b in gj['bindings']] == ['texture', 'image', 'buffer'], (gj['rejected'], gj['push_bytes'])
+            EXTRA['fsr_gate_copy'] = (6, [b['vk'] for b in gj['bindings']])
+            GATE_PASS = len(passes)
+            passes.append(dict(k=K('fsr_gate_copy'), gx=cd(W, 32), gy=cd(H, 32), binds=[T(GAME_CUR), S(GAME_GEN), ('B', CP_CTL)], mode=2,
+                               push=[W | H << 16, (cp['FSR_CP_GPU'] + 16) // 4, 64 // 4, cp['FSR_CP_CLEARED'] // 4, cp['FSR_CP_GATE'] // 4, cp['FSR_CP_TAG']]))
+            with open(os.path.join(OUT_DIR, 'fsr_copy.h'), 'a') as f:
+                f.write('/* FSR_GATE=1: a list without a fresh copy shows the current frame (gate_copy.comp, pass %d) */\n'
+                        '#define FSR_SEQ_GATE 1\n' % GATE_PASS)
         # FSR_CAP=pair (stream-measure.md, "Which frames the history variants pair (d1)"): a list number kept on the GPU
         # (tools/fsr/pair_stamp.comp), one pass a history variant after its FSR passes, before the capture section: it
         # stamps PYR[h] with the list's number and records how many lists old the pyramid this list's flow reads as the
@@ -936,6 +962,7 @@ else:
                     constants={r[0]: list(r[1]) for r in rec.cb_fi_rows}, chain=CHAIN)
         if COPYINFO: INFO['copy'] = COPYINFO
         if CLEAR: INFO['copy']['clear_pass'] = len(passes) - 1
+        if GATE: INFO['copy']['gate'] = dict(pass_index=GATE_PASS, counters=cp['FSR_CP_GATE'])   # FSR_GATE=1 (absent without it)
         if COPYINFO: INFO['copy'].update(clear=CLEAR, auto=SELFARM)
         INFO['edge'] = 2 if EDGE else 0
         if SIL: INFO['sil'] = 1                          # FSR_SIL: fi_disocclusion_mask_atlas_dm_sil (absent without it)

@@ -929,7 +929,32 @@ Still open before anything useful runs:
 - **Per-frame constants.** Near and the field of view change with the camera and would have to come from the
   upscaler hook per frame; the sequence uses fixed values (on foot). The render size was 2304x1296 in every
   capture; LPZ's Guard treats it as changing per frame (`vg_ext` measures the drawn area).
-
+- **Never a frame interpolated without the game's vectors** (`FSR_WAIT=1 FSR_GATE=1` on g1's defines, "gate",
+  2026-12-02; built and tested on the PC, not run on the console). Until the copy is armed (about 40 s from every
+  start: run 72's `c1`, `c2`) and in every list without a fresh copy (menus, loading, any frame without an upscaler
+  call) FSR's passes read the cleared copy image, zero vectors, and the generated frame is nearly the mean of its
+  neighbours. `FSR_WAIT=1` (`tools/fsr/gateinject.h`, the injector only): `apply_live` keeps `fg_on` at 0 while the
+  FSR sequence runs and the copy is not ARMED or HEALTHY (before the first tick, waiting, the ladder, after a mode
+  change back, and for good when the arming is off or the upscaler hook is not installed), so the routine runs the
+  "game only" list at 30 Hz; once a second
+  the injector applies a change of the copy's state (`fsr: wait:` lines, a toast). The ladder passes without FSR's
+  list: its verdict rests on what the blocks write (tags, clocks, registers, words); the flip lists' records feed only
+  log lines (host test: the whole ladder on "game only" lists). So the FSR list first runs after LPZ's mode guard is
+  gone, and `fsr_copy_em_teste` is its only crash guard. That file stays when the game is closed before the copy has
+  run healthy for 20 s (about t=60; a quit looks like a crash to the injector), and the next start then keeps frame
+  generation off for its whole session (a toast says so) until `/data/lpz/fsr_copy_auto`. A capture is not served while
+  held (the "game only" list has no capture section). The first FSR list after the hold reads a luma pyramid and a kept
+  HUD coverage no list of this session has written: a frame or two of cold history at the "ON" toast. `FSR_GATE=1` (`tools/fsr/gate_copy.comp`, one pass right after the inpainting, before the
+  capture section and the clear): the injector's fresh rule on the GPU, and without a fresh copy the generated frame is
+  the current one, bit for bit; it counts its lists at `ctl + FSR_CP_GATE` (`fsr: gate:` every 10 s, next to `fsr:
+  copy: ... without`). `check-gate.py --selftest` (lavapipe, 36 cases, RGBA8 and 2:10:10:10). 46 words more in a list,
+  no image; its GPU time is not measured (estimated a few microseconds with a fresh copy, a 4K copy without).
+  **Camera cuts are not caught**: their lists have a fresh copy. `FSR_GATE=1` also logs, read-only, the calls whose
+  input block has byte +0x3d set (the game's reset, by ps5-mvfg's reading) and the field of view's (+0x48) jumps over
+  0.05 rad (`fsr: cut:`, from the routine's published input block, 100 reads a second). If those mark the cuts, the copy
+  routine can store the input's qword +0x38 in its append record (`fsr_cp_rec.pad[0]`, in the control area: 12 bytes
+  of code, the routine then 1190 of its 1200 bytes, compiled), and the gate shows the current frame when the newest
+  copy's record (n % 32, its `n` checked) has byte +0x3d set.
 - **Scene change detection.** Its histogram pass needs `TG_SIZE`, and it needs `32_UINT` images, atomics and a
   clear. Without it the interpolation gets no reset on a cut.
 - **Image formats.** `mklsfg.py` knows four (RGBA8, R8, RGBA16F, R32F); `sequence.py` adds `8_UINT`,

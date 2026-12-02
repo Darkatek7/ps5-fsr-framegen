@@ -1,0 +1,114 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * FSR test build: no frame interpolated without the game's motion vectors. The injector's side of two options, included
+ * by lpz/source/mihawk/main.c after upinject.h (it uses the copy's automatic arming there).
+ *
+ * FSR_WAIT=1 (-DFSR_FG_WAIT, tools/fsr/build-test.sh): frame generation is held off while the FSR sequence runs and the
+ * copy of the game's vectors is not armed continuously. Without the copy FSR's passes read the cleared copy image, zero
+ * vectors, and every generated frame is nearly the mean of its two neighbours (the owner's clips c1 and c2 of run 72:
+ * the first 40 s of every session). apply_live (menu_logic.h) asks fsr_fg_held, so every path that sets fg_on (LPZ's
+ * menu, its shortcut, a rebuild's pipe_publish, also inside the ladder's watches) keeps the hold; fsr_fg_hold_tick, once
+ * a second after fsr_copy_tick, applies a change of the copy's state (armed, off) that no other path would apply, and
+ * says so in the log and in a toast. While held the routine in the game runs LPZ's "game only" list and asks for 30 Hz,
+ * as with frame generation off: the copy's ladder judges only what its own blocks write on the GPU (fsr_cp_watch), LPZ's
+ * mode guard counts those lists too, and the flip-rate watch (main.c, fsr_rate_tick) looks only while frame generation
+ * is on. Held: in the FSR sequence (the state's pipe_kind, which pipe_publish writes before it calls apply_live), with
+ * the automatic arming (not /data/lpz/fsr_copy_noauto), and the copy not ARMED or HEALTHY: before the first tick,
+ * waiting, inside the ladder, after a mode change back to FSR, and for good when the arming is off (the guard file of an
+ * attempt that did not finish, the kill switch, too many refusals; and when the upscaler hook could not be installed,
+ * since then nothing ever arms the copy). The FSR list then first runs once the copy is armed,
+ * well after LPZ's own mode guard (/data/lpz/modo_em_teste, 15 s) is gone: a list that crashes the game is caught by the
+ * copy's guard file (/data/lpz/fsr_copy_em_teste, kept until the copy has run healthy for 20 s), which keeps the next
+ * start from arming, and so from running the list.
+ *
+ * FSR_GATE=1 (FSR_SEQ_GATE in fsr_copy.h, tools/fsr/sequence.py): the list's gate pass (tools/fsr/gate_copy.comp) shows
+ * the current frame in a list without a fresh copy, and counts on the GPU the lists it ran in and those it took the
+ * current frame in; fsr_gate_report writes both every 10 s next to the CPU's own count (fsr_cp_fresh_report).
+ */
+#pragma once
+#ifdef FSR_FG_WAIT
+#if !defined(FSR_HOOK_COPY) || !defined(FSR_CP_SELFARM)
+#error "FSR_WAIT=1 needs FSR_HOOK=copy FSR_MV=copy with the automatic arming (not FSR_AUTO=0)"
+#endif
+static uint32_t fsr_fg_kind(pid_t pid) {   /* the sequence the routine runs; 0 when the game cannot be read */
+  uint32_t kind = 0;
+  if (kernel_proc_copyout(pid, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, pipe_kind), &kind, 4)) return 0;
+  return kind;
+}
+static int fsr_fg_held(pid_t pid) {
+  if (fsr_fg_kind(pid) != FSR_MK_PIPE || g_ca_manual) return 0;
+  return g_ca.st != FSR_CA_ARMED && g_ca.st != FSR_CA_HEALTHY;
+}
+static int g_fg_hold = -1;               /* as last applied: -1 not yet, 0 not held, 1 held while the copy arms, 2 held, the copy off */
+static void fsr_fg_hold_tick(pid_t pid, FILE *f, int t) {
+  int h = fsr_fg_held(pid) ? (g_ca.st == FSR_CA_OFF || !g_fsr_up ? 2 : 1) : 0, was = g_fg_hold;
+  if (h == was) return;
+  g_fg_hold = h;
+  apply_live(pid);
+  int fsr = fsr_fg_kind(pid) == FSR_MK_PIPE;
+  if (h == 1) fprintf(f, "fsr: wait: t=%d: frame generation held off until the copy of the game's vectors is armed (the copy: %s)\n", t,
+                      g_ca.st < 0 ? "not started" : fsr_ca_name(g_ca.st));
+  else if (h == 2 && !g_fsr_up) fprintf(f, "fsr: wait: t=%d: the upscaler hook is not installed (its line above says why): no copy of the "
+                                         "game's vectors, frame generation stays off in this mode\n", t);
+  else if (h == 2) fprintf(f, "fsr: wait: t=%d: the copy of the game's vectors is off: frame generation stays off in this mode "
+                              "(/data/lpz/fsr_copy_auto tries again unless the kill switch is set)\n", t);
+  else if (was >= 0) fprintf(f, "fsr: wait: t=%d: frame generation on: %s\n", t, !fsr ? "another mode" :
+                             g_ca_manual ? "the copy by trigger files only (fsr_copy_noauto), not waited for" : "the copy is armed");
+  if (fsr && g_set.fg && !g_ca_manual && (h || was >= 0))
+    notify(h == 1 ? FG_NAME ": waiting for the game's motion vectors" : h == 2 ? FG_NAME ": the copy of the motion vectors is off - frame generation stays off"
+                  : FG_NAME ": motion vectors ready - frame generation ON");
+}
+#endif
+
+#ifdef FSR_SEQ_GATE
+#if !defined(FSR_HOOK_COPY) || !defined(FSR_CP_CLEAR)
+#error "FSR_GATE=1 needs FSR_HOOK=copy FSR_MV=copy with the copy image's clear"
+#endif
+/* Camera cuts are not caught: a cut's list has a fresh copy, and FSR interpolates across it. Whether the upscaler's
+ * input marks them is measured here, read-only and from the injector alone: the routine publishes every call's input
+ * block (uphook.c, fsr_pub.in); the main loop reads it 100 times a second (a game frame is 33 ms) and counts the calls
+ * whose byte +0x3d (the game's reset, by ps5-mvfg's reading) is not zero, and the jumps of the field of view (the float
+ * at +0x48) between two calls seen one after the other. fsr_gate_report writes both every 10 s, and the first few such
+ * calls by number. If they mark the cuts, the routine can hand the byte to the gate (CLAUDE.md, "Never a frame
+ * interpolated without the game's vectors"). */
+#define FSR_CUT_FOV_JUMP 0.05f
+static struct { uint64_t calls, prev; float fov, big; uint32_t seen, reset, jumps, nev; int have; struct { uint64_t call; uint8_t r; float a, b; } ev[4]; } g_cut;
+static void fsr_cut_sample(pid_t pid) {
+  struct { uint64_t seq, calls, arg[6], in[10]; } r; uint64_t again;
+  _Static_assert(__builtin_offsetof(struct fsr_pub, in) == __builtin_offsetof(struct fsr_pub, seq) + 64, "fsr_pub: seq, calls, arg[6], in");
+  if (kernel_proc_copyout(pid, FSR_PUB_ADDR + __builtin_offsetof(struct fsr_pub, seq), &r, sizeof r) ||
+      kernel_proc_copyout(pid, FSR_PUB_ADDR + __builtin_offsetof(struct fsr_pub, seq), &again, 8)) return;
+  if ((r.seq & 1) || again != r.seq || r.calls == g_cut.calls) return;   /* the routine is writing, or no new call */
+  uint8_t rb = (uint8_t)(r.in[7] >> 40);                                  /* +0x3d */
+  uint32_t fb = (uint32_t)r.in[9]; float fov; memcpy(&fov, &fb, 4);       /* +0x48 */
+  int next = g_cut.have && r.calls == g_cut.calls + 1;                    /* the call right after the last one seen */
+  float d = next ? fov - g_cut.fov : 0.0f; if (d < 0) d = -d;
+  int jump = next && d > FSR_CUT_FOV_JUMP;
+  g_cut.seen++; if (rb) g_cut.reset++; if (jump) g_cut.jumps++; if (d > g_cut.big) g_cut.big = d;
+  if ((rb || jump) && g_cut.nev < 4) g_cut.ev[g_cut.nev++] = (typeof(g_cut.ev[0])){r.calls, rb, g_cut.fov, fov};
+  g_cut.calls = r.calls; g_cut.fov = fov; g_cut.have = 1;
+}
+static void fsr_cut_report(FILE *f) {
+  if (g_cut.prev && g_cut.calls > g_cut.prev) {
+    fprintf(f, "fsr: cut: %lu upscaler calls, %u seen: %u with the reset byte (+0x3d) set, %u field-of-view jumps over %.2f rad "
+               "(the largest change %.3f)\n", (unsigned long)(g_cut.calls - g_cut.prev), g_cut.seen, g_cut.reset, g_cut.jumps, FSR_CUT_FOV_JUMP, g_cut.big);
+    for (uint32_t i = 0; i < g_cut.nev; i++)
+      fprintf(f, "fsr: cut:   call %lu: reset byte %#x, field of view %.3f -> %.3f\n", (unsigned long)g_cut.ev[i].call, g_cut.ev[i].r, g_cut.ev[i].a, g_cut.ev[i].b);
+  }
+  g_cut.prev = g_cut.calls; g_cut.seen = g_cut.reset = g_cut.jumps = g_cut.nev = 0; g_cut.big = 0;
+}
+
+static struct { uint64_t at; uint32_t c[2]; } g_gate;   /* the counters' address and their values at the last report */
+static void fsr_gate_report(pid_t pid, FILE *f) {
+  fsr_cut_report(f);
+  uint32_t c[2]; uint64_t at = fsr_cp_ctl() + FSR_CP_GATE;
+  if (fsr_copyout(pid, at, c, sizeof c)) return;
+  if (g_gate.at == at)                    /* the counters start from whatever the memory held: differences only */
+    fprintf(f, "fsr: gate: %u lists ran the gate, %u of them without a fresh copy: the current frame shown there%s\n",
+            c[0] - g_gate.c[0], c[1] - g_gate.c[1],
+#ifdef FSR_FG_WAIT
+            g_fg_hold > 0 ? "; frame generation held off (the copy not armed)" :
+#endif
+            "");
+  g_gate.at = at; g_gate.c[0] = c[0]; g_gate.c[1] = c[1];
+}
+#endif

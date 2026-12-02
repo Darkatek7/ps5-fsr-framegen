@@ -633,6 +633,7 @@ static int g_cap_n;
 #define FSR_MENU_IDLE           /* the watches tick the menu (upinject.h); only the resident build has one */
 #endif
 #include "upinject.h"   /* tools/fsr: the hook on the game's upscaler call, which shows the textures it is given */
+#include "gateinject.h" /* tools/fsr: FSR_WAIT=1 and FSR_GATE=1, no frame interpolated without the game's vectors */
 #ifdef AUTO
 static void fsr_scan_idle(pid_t pid) { fsr_menu_idle(pid); }
 #endif
@@ -901,6 +902,12 @@ int main(void) {
 #ifdef FSR_SEQ_PREVZ                                   /* named only when set, as FSR_DM */
           ", FSR_PREVZ=1"
 #endif
+#ifdef FSR_FG_WAIT                                     /* named only when set, as FSR_DM */
+          ", FSR_WAIT=1"
+#endif
+#ifdef FSR_SEQ_GATE                                    /* named only when set, as FSR_DM */
+          ", FSR_GATE=1"
+#endif
 #if defined(FSR_PAIR_SLOT) && !defined(FSR_SEQ_PREVZ)  /* named only when set, as FSR_DM */
           ", FSR_CAP=pair"
 #elif defined(FSR_PAIR_SLOT)                           /* FSR_PREVZ=1 runs the list stamp too */
@@ -1087,6 +1094,9 @@ int main(void) {
 #if defined(LPZ_FSR) && defined(FSR_HOOK_COPY) && defined(FSR_CP_FEED)
 #ifdef FSR_CP_CLEAR
         if (s.stage == 5 && s.pipe_kind == FSR_MK_PIPE && g_lp == &FT) fsr_cp_fresh_sample(pid);   /* every list's fresh/stale record */
+#ifdef FSR_SEQ_GATE
+        if (s.stage == 5 && s.pipe_kind == FSR_MK_PIPE) fsr_cut_sample(pid);   /* read-only: does the upscaler's input mark cuts (gateinject.h) */
+#endif
 #endif
 #ifdef FSR_PROF
         if (s.stage == 5 && s.pipe_kind == FSR_MK_PIPE && g_lp == &FT) fsr_prof_sample(pid, &s);
@@ -1097,6 +1107,9 @@ int main(void) {
 #if defined(LPZ_FSR) && defined(FSR_HOOK_COPY) && defined(FSR_CP_FEED)
 #ifdef FSR_CP_CLEAR
       if (t % 10 == 9 && s.stage == 5 && s.pipe_kind == FSR_MK_PIPE) fsr_cp_fresh_report(pid, f);
+#ifdef FSR_SEQ_GATE
+      if (t % 10 == 9 && s.stage == 5 && s.pipe_kind == FSR_MK_PIPE && g_lp == &FT) fsr_gate_report(pid, f);
+#endif
 #ifdef FSR_PAIR_SLOT
       if (t % 10 == 9 && s.stage == 5 && s.pipe_kind == FSR_MK_PIPE && g_lp == &FT) fsr_pair_report(pid, f);
 #endif
@@ -1139,6 +1152,9 @@ int main(void) {
 #ifdef FSR_CP_FEED
 #ifdef FSR_CP_SELFARM
       fsr_copy_tick(pid, f, &s, t, !g_guard_on && g_guard_t >= 0); RD();   /* c6: arms the copy by itself (upinject.h) */
+#ifdef FSR_FG_WAIT
+      fsr_fg_hold_tick(pid, f, t);                   /* frame generation off until the copy is armed (gateinject.h) */
+#endif
 #endif
 #ifdef FSR_PROF
       if (s.stage == 5 && s.pipe_kind == FSR_MK_PIPE && g_lp == &FT) fsr_prof_tick(f);

@@ -88,6 +88,10 @@
 #                                           FSR_OF=off: no optical flow and no fi_optical_flow_vector_field at all.
 #                                           Pass list only. FSR_SEQ=of FSR_OF=lite: the flow's capture (check-of.py)
 #   ... FSR_PROF=1 ...                      a GPU clock after every pass and /data/lpz/fsr_prof (step 6; check-prof.py)
+#   ... FSR_MV=copy FSR_WAIT=1 ...          frame generation held off until the copy of the game's vectors is armed, and
+#                                           again whenever it is not (tools/fsr/gateinject.h; injector only)
+#   ... FSR_MV=copy FSR_GATE=1 ...          a list that finds no fresh copy shows the current frame instead of FSR's picture
+#                                           on zero vectors (gate_copy.comp, one pass; check-gate.py)
 #   With FSR_MV=copy the injector arms the copy by itself (step 6: c6) and the list clears the copy image after use;
 #   FSR_AUTO=0 FSR_CLEAR=0 ...              leave either out: trigger files as in c5, no clear and no fresh records
 #                                           the default hook copies its inputs and forwards the call
@@ -206,6 +210,18 @@ case "${FSR_OF:-}" in
   ''|full) ;;
   *) echo "FSR_OF: full, lite, off or nothing" >&2; exit 1 ;;
 esac
+WAIT_DEF=
+case "${FSR_WAIT:-}" in
+  1) WAIT_DEF=-DFSR_FG_WAIT
+     test "${FSR_MV:-}" = copy && test "${FSR_AUTO:-1}" = 1 || { echo "FSR_WAIT=1 needs FSR_MV=copy with the automatic arming (not FSR_AUTO=0)" >&2; exit 1; } ;;
+  ''|0) ;;
+  *) echo "FSR_WAIT: 1 or nothing" >&2; exit 1 ;;
+esac
+case "${FSR_GATE:-}" in
+  1) test "${FSR_MV:-}" = copy && test "${FSR_CLEAR:-1}" = 1 || { echo "FSR_GATE=1 needs FSR_MV=copy with the copy image's clear (not FSR_CLEAR=0)" >&2; exit 1; } ;;
+  ''|0) ;;
+  *) echo "FSR_GATE: 1 or nothing" >&2; exit 1 ;;
+esac
 for v in FSR_AUTO FSR_CLEAR; do
   eval "x=\${$v:-}"
   case "$x" in
@@ -233,7 +249,7 @@ test -s "$ROOT/out/fsr/fi_interpolate.bin"
 test -s "$ROOT/out/fsr/fi_interpolate_atlas.bin"
 for k in $HUD_BINS; do test -s "$ROOT/out/fsr/$k.bin"; done
 docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$ROOT:$ROOT" -w "$ROOT/lpz/source/lsfg" \
-  -e LSFG_FSRT="$ROOT/tools/fsr/sequence.py" -e FSR_SEQ="${FSR_SEQ:-of}" -e FSR_PAD_MIB="${FSR_PAD_MIB:-0}" -e FSR_CAP="${FSR_CAP:-}" -e FSR_WIN="${FSR_WIN:-}" -e FSR_WINY="${FSR_WINY:-}" -e FSR_GAME="${FSR_GAME:-}" -e FSR_HOOK="${FSR_HOOK:-}" -e FSR_MV="${FSR_MV:-}" -e FSR_HUD="${FSR_HUD:-}" -e FSR_EDGE="${FSR_EDGE:-}" -e FSR_INSET="${FSR_INSET:-}" -e FSR_DM="${FSR_DM:-}" -e FSR_SIL="${FSR_SIL:-}" -e FSR_STILL="${FSR_STILL:-}" -e FSR_SHADOW="${FSR_SHADOW:-}" -e FSR_PREVZ="${FSR_PREVZ:-}" -e FSR_HOLD="${FSR_HOLD:-}" -e FSR_SHADE="${FSR_SHADE:-}" -e FSR_EDGEFIELD="${FSR_EDGEFIELD:-}" -e FSR_LIGHT="${FSR_LIGHT:-}" -e FSR_OF="${FSR_OF:-}" -e FSR_PROF="${FSR_PROF:-}" -e FSR_BORDER="${FSR_BORDER:-}" -e FSR_HUDPREV="${FSR_HUDPREV:-}" -e FSR_HUDFALL="${FSR_HUDFALL:-}" -e FSR_CLEAR="${FSR_CLEAR:-}" -e FSR_AUTO="${FSR_AUTO:-}" -e LSFG_NAME=FT -e LSFG_OUT="$ROOT/out/fsr" -e LSFG_FSR_DIR="$ROOT/out/fsr" "$IMAGE" python3 -I -B mklsfg.py
+  -e LSFG_FSRT="$ROOT/tools/fsr/sequence.py" -e FSR_SEQ="${FSR_SEQ:-of}" -e FSR_PAD_MIB="${FSR_PAD_MIB:-0}" -e FSR_CAP="${FSR_CAP:-}" -e FSR_WIN="${FSR_WIN:-}" -e FSR_WINY="${FSR_WINY:-}" -e FSR_GAME="${FSR_GAME:-}" -e FSR_HOOK="${FSR_HOOK:-}" -e FSR_MV="${FSR_MV:-}" -e FSR_HUD="${FSR_HUD:-}" -e FSR_EDGE="${FSR_EDGE:-}" -e FSR_INSET="${FSR_INSET:-}" -e FSR_DM="${FSR_DM:-}" -e FSR_SIL="${FSR_SIL:-}" -e FSR_STILL="${FSR_STILL:-}" -e FSR_SHADOW="${FSR_SHADOW:-}" -e FSR_PREVZ="${FSR_PREVZ:-}" -e FSR_HOLD="${FSR_HOLD:-}" -e FSR_SHADE="${FSR_SHADE:-}" -e FSR_EDGEFIELD="${FSR_EDGEFIELD:-}" -e FSR_LIGHT="${FSR_LIGHT:-}" -e FSR_OF="${FSR_OF:-}" -e FSR_PROF="${FSR_PROF:-}" -e FSR_BORDER="${FSR_BORDER:-}" -e FSR_HUDPREV="${FSR_HUDPREV:-}" -e FSR_HUDFALL="${FSR_HUDFALL:-}" -e FSR_CLEAR="${FSR_CLEAR:-}" -e FSR_AUTO="${FSR_AUTO:-}" -e FSR_GATE="${FSR_GATE:-}" -e LSFG_NAME=FT -e LSFG_OUT="$ROOT/out/fsr" -e LSFG_FSR_DIR="$ROOT/out/fsr" "$IMAGE" python3 -I -B mklsfg.py
 # the list lint (tools/fsr/listlint.py): the injector's lists and tables of this sequence, built by its own code, checked
 # packet by packet; a finding stops the build
 docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$ROOT:$ROOT" -w "$ROOT" "$IMAGE" \
@@ -261,7 +277,7 @@ assert 0 < len(b) <= int(sys.argv[3], 16), 'uphook.bin: %d bytes, more than its 
 open(sys.argv[2], 'w').write('/* written by tools/fsr/build-test.sh from tools/fsr/uphook.c */\nstatic const unsigned char UPHOOK[%d] = {%s};\n' % (len(b), ','.join(map(str, b))))
 print('upscaler hook %d bytes' % len(b))
 " "$ROOT/out/fsr/uphook.bin" "$ROOT/out/fsr/uphook_bin.h" "$HOOK_MAX"
-EXTRA_CFLAGS="-DLPZ_FSR ${HOOK_DEF:+$HOOK_DEF }${HUD_DEF:+$HUD_DEF }${PROF_DEF:+$PROF_DEF }-I$ROOT/out/fsr -I$ROOT/lpz/source/lsfg -I$ROOT/tools/fsr" "$ROOT/tools/docker-build.sh" > /dev/null
+EXTRA_CFLAGS="-DLPZ_FSR ${HOOK_DEF:+$HOOK_DEF }${HUD_DEF:+$HUD_DEF }${PROF_DEF:+$PROF_DEF }${WAIT_DEF:+$WAIT_DEF }-I$ROOT/out/fsr -I$ROOT/lpz/source/lsfg -I$ROOT/tools/fsr" "$ROOT/tools/docker-build.sh" > /dev/null
 mv "$ROOT/out/lpz_framegen.elf" "$ROOT/out/lpz_framegen_fsrtest.elf"
 "$ROOT/tools/docker-build.sh" > /dev/null             # the normal build again, so out/lpz_*.elf are what they always are
 grep -q fsrteste "$ROOT/out/lpz_framegen_fsrtest.elf"

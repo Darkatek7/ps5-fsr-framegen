@@ -223,10 +223,16 @@ static void ui_build(void) {
   ui_line(15, 4, g_msg[0] ? g_msg : "");
 }
 
+#if defined(LPZ_FSR) && defined(FSR_FG_WAIT)
+static int fsr_fg_held(pid_t pid);   /* FSR_WAIT=1: the FSR sequence runs and the copy of the game's vectors is not armed (tools/fsr/gateinject.h) */
+#endif
 /* applies in the game what takes effect at once */
 static void apply_live(pid_t pid) {
   /* menu open: frame gen paused (the previous frame is not touched -> the menu does not flicker); resumes on closing */
   int32_t fg = g_set.fg && !g_vg_hold && !g_menu_open; uint32_t c1 = COMBOS[g_set.c_menu].mask, c2 = COMBOS[g_set.c_fg].mask;
+#if defined(LPZ_FSR) && defined(FSR_FG_WAIT)
+  if (fg && fsr_fg_held(pid)) fg = 0;
+#endif
   kernel_proc_copyin(pid, &fg, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, fg_on), 4);
   kernel_proc_copyin(pid, &c1, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, mask_c1), 4);
   kernel_proc_copyin(pid, &c2, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, mask_c2), 4);
