@@ -10,6 +10,7 @@
 #define MH_OFF_STREAM 0x70000ULL            /* same as MP_OFF_STREAM of pipe.h */
 #define MH_STREAM_SLOT 0x8000ULL            /* streams: k=0, k=1, photo */
 #define MH_PAD_GOT    (0x400000ULL + 0xa3ea780)
+#define MH_RATE_GOT   (0x400000ULL + 0xa3eaab8)   /* sceVideoOutSetFlipRate in the game's GOT (NID CBiu4mCE1DA; LPZ-Framegen fb46a6e) */
 #define MH_OFF_UI     0xC0000ULL            /* same as MP_OFF_UI */
 #define MH_UI_ROWS 16
 #define MH_UI_COLS 44
@@ -67,9 +68,19 @@ struct mh_state {
   int32_t gen_idx2, dbl_on;              /* gen_idx2: index of the fourth buffer (-1 = there is none) */
   uint32_t dbl_pend_max, dbl_frames;     /* only doubles if the queue holds up to dbl_pend_max pending flips */
   uint8_t ui[MH_UI_BYTES];               /* copied to va + MH_OFF_UI every frame */
+#ifdef LPZ_FSR
+  /* FSR test builds: the game's own sceVideoOutSetFlipRate goes through lpz_rate (ratehook.c; LPZ-Framegen fb46a6e).
+   * Behind ui, so LPZ's routine (built without LPZ_FSR) sees the same layout as before. */
+  uint64_t fn_rate_game;                 /* the system function, for every call that is not held */
+  uint32_t game_rate_calls, game_rate_held;   /* the game's calls; those held while frame generation runs at 60 Hz */
+  int32_t game_rate_last, rate_hook_pad; /* the last value the game asked for (0 60 Hz, 1 30 Hz, 2 20 Hz) */
+#endif
 };
 #define MH_STG_SIZE 0x100000ULL
 #define MH_DBL_SLOT 0x10000ULL
 #define MH_OFF_DBL 0x100000ULL           /* double lists (2 x 64 KB) */
 #define MH_OFF_DBL_TABLES 0x120000ULL    /* tables of the passes that write to the fourth buffer */
 _Static_assert(sizeof(struct mh_state) <= 0xF00, "state too large");
+#ifdef LPZ_FSR   /* the upscaler hook's block (tools/fsr/uphook.h, FSR_PUB_ADDR) starts at MH_STATE_ADDR + 0xD00 */
+_Static_assert(sizeof(struct mh_state) <= 0xD00, "state too large for the FSR test build");
+#endif

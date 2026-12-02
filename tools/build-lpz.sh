@@ -19,8 +19,19 @@ llvm-objcopy-18 -O binary "$OUT/blob.elf" blob.bin
 llvm-nm-18 "$OUT/blob.elf" | awk '$3=="mh_pad"{print "#define BLOB_PAD_OFF (0x" $1 " - 0x936a600)"}' > blob_off.h
 grep -q BLOB_PAD_OFF blob_off.h
 python3 -I -c "b=open('blob.bin','rb').read();assert len(b)<=0x1600,len(b);open('blob_bin.h','w',newline='\n').write('static const unsigned char BLOB[%d] = {%s};\n'%(len(b),','.join(str(x) for x in b)))"
+# 1b. lpz_rate (ratehook.c): the game's sceVideoOutSetFlipRate through LPZ, used by FSR test builds only (rateinject.h,
+#     which places it). Linked at two addresses: its bytes must not depend on where it goes. -> out/ratehook_bin.h
+clang-18 -target x86_64-unknown-none -ffreestanding -fno-pic -fno-pie -mno-red-zone -fno-stack-protector -fno-builtin \
+  -mgeneral-regs-only -fno-jump-tables -O2 -Wall -Werror -DLPZ_FSR -c ratehook.c -o "$OUT/ratehook.o"
+for A in 0x9369380 0x9369300; do
+  ld.lld-18 -T ratehook.ld --defsym=LPZ_RATE_AT=$A -o "$OUT/ratehook_$A.elf" "$OUT/ratehook.o"
+  llvm-objcopy-18 -O binary "$OUT/ratehook_$A.elf" "$OUT/ratehook_$A.bin"
+done
+cmp "$OUT/ratehook_0x9369380.bin" "$OUT/ratehook_0x9369300.bin" || { echo "ratehook.c: its bytes depend on its address" >&2; exit 1; }
+cp "$OUT/ratehook_0x9369380.bin" "$OUT/ratehook.bin"
+python3 -I -c "import sys;b=open(sys.argv[1],'rb').read();assert 0<len(b)<=0x80,len(b);open(sys.argv[2],'w',newline='\n').write('/* written by tools/build-lpz.sh from lpz/source/mihawk/ratehook.c */\nstatic const unsigned char RATEHOOK[%d] = {%s};\n'%(len(b),','.join(str(x) for x in b)))" "$OUT/ratehook.bin" "$OUT/ratehook_bin.h"
 # 2. injector (MihawkGen + Guard, resident mode, no Lossless code)
-$CC -Wall -O2 -DMODE=2 -DAUTO -DNO_LSFG $EXTRA_CFLAGS -o "$OUT/lpz_mihawk.elf" main.c weights.c $LIBS
+$CC -Wall -O2 -DMODE=2 -DAUTO -DNO_LSFG $EXTRA_CFLAGS -I"$OUT" -o "$OUT/lpz_mihawk.elf" main.c weights.c $LIBS
 # 3. boot3 (waits for the game forever when launched by the resident)
 cd "$SRC/boot3"
 $CC -Wall -O2 -DWAIT_FOREVER $EXTRA_CFLAGS -o "$OUT/lpz_boot3.elf" main.c $LIBS

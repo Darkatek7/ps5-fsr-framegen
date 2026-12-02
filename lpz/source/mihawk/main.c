@@ -786,6 +786,7 @@ static int pipe_switch(pid_t pid, FILE *f, struct mh_state *s, uint32_t kind) {
 #undef SETF
 }
 #if defined(LPZ_FSR) && defined(AUTO)
+#include "rateinject.h"   /* the game's own sceVideoOutSetFlipRate through LPZ (LPZ-Framegen fb46a6e); the watch below stays */
 /* The display's flip rate, watched (run 72, 2026-12-02). The routine in the game asks for 60 Hz once, when frame
  * generation comes on, and remembers that in rate_mode; nothing tells it when the rate changes behind its back. Seen
  * once: four and a half minutes into a session the game's submissions went from 33.3 to 66.7 ms apart for good, each
@@ -845,7 +846,8 @@ static void fsr_rate_tick(pid_t pid, FILE *f, struct mh_state *s, int t) {
   int32_t zero = 0;
   if (kernel_proc_copyin(pid, &zero, at_rate, 4)) return;                     /* refused: the game is stopped or closing */
   g_rate_n++; g_rate_t = t; g_rate_check = t + 3; g_rate_ring = s->ring_i;
-  fprintf(f, "flip rate: t=%d: 16 submissions %.1f ms apart, two flips each, with frame generation on: a flip takes two refreshes; 60 Hz asked again (time %d)\n", t, ms, g_rate_n);
+  fprintf(f, "flip rate: t=%d: 16 submissions %.1f ms apart, two flips each, with frame generation on: a flip takes two refreshes; 60 Hz asked again (time %d)%s\n", t, ms, g_rate_n,
+          g_rate_hooked ? "; the flip-rate hook is installed, so the rate changed some other way" : "");
 }
 #endif
 int main(void) {
@@ -994,6 +996,9 @@ int main(void) {
   s.fn_mmap = sym(pid, "libkernel.sprx", "mmap");
   s.fn_wait = sym(pid, "libSceAgcDriver.sprx", "sceAgcDriverWaitUntilSafeForRendering");
   s.fn_fliprate = MODE == 2 ? sym(pid, "libSceVideoOut.sprx", "sceVideoOutSetFlipRate") : 0;
+#ifdef LPZ_FSR
+  s.fn_rate_game = s.fn_fliprate;   /* lpz_rate's target, in the state before the game's import can point at the routine */
+#endif
   s.fn_flipstatus = sym(pid, "libSceVideoOut.sprx", "sceVideoOutGetFlipStatus");
   s.fn_usleep = sym(pid, "libkernel.sprx", "sceKernelUsleep");
   s.fila_max = g_set.fila; s.fg_on = g_set.fg;
@@ -1042,6 +1047,9 @@ int main(void) {
     pad_rc = write_code(pid, MH_PAD_GOT, &pad_mine, 8);
   }
   fprintf(f, "controller: scePadReadState=%#lx hook rc=%d\n", pad_orig, pad_rc);
+#if defined(LPZ_FSR) && defined(AUTO)
+  lpz_rate_install(pid, f, s.fn_fliprate);   /* the game's 30 Hz requests held while frame generation runs at 60 Hz */
+#endif
 #define RD() kernel_proc_copyout(pid, MH_STATE_ADDR, &s, sizeof s)
 #define SETI(field, val) do { int32_t _v = (val); kernel_proc_copyin(pid, &_v, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, field), 4); } while (0)
   int i;
@@ -1213,6 +1221,7 @@ int main(void) {
       if (!g_guard_on && g_guard_t < 0) { g_guard_t = t; g_guard_frames = s.gen_frames + s.solo_frames; g_guard_on = 1; }
 #ifdef LPZ_FSR
       fsr_rate_tick(pid, f, &s, t);                  /* 60 Hz asked again when a flip takes two refreshes (above) */
+      lpz_rate_retry(pid, f, t); lpz_rate_report(f, &s, t);   /* the hook: a late install; what the game asked for */
 #endif
       if (t == 30 && g_ib && s.gen_frames + s.solo_frames > 300) { remove("/data/lpz/ib_em_teste"); fprintf(f, "list by pointer: ok\n"); }
       if (!access("/data/lpz/capturar", F_OK)) { remove("/data/lpz/capturar"); capture(pid, f, &s); RD(); }
@@ -1303,6 +1312,7 @@ int main(void) {
   }
   if (pad_rc == 0) { int r2 = write_code(pid, MH_PAD_GOT, &pad_orig, 8); fprintf(f, "controller restored rc=%d\n", r2); }
 #ifdef LPZ_FSR
+  lpz_rate_remove(pid, f);
   fsr_up_remove(pid, f);
 #endif
   SETI(req_stop, 1);
