@@ -683,12 +683,8 @@ Still open before anything useful runs:
     armed at t=38, no failed check; `out/keep/rec/owner-a/`): "very good by now". **Behind the car while driving**
     the generated frames hold a half-transparent copy of the car's rear (bumper, plate, exhaust) on the road below
     it, displaced by about half the road's motion: the road that comes out from under the car takes the previous
-    frame's sample, which is the car. And the car's shadow is unsteady. Three causes fit the first and nothing
-    tells them apart yet: `FSR_SIL` (it changes the previous frame's test, and its PC score has no vehicle in it),
-    the fixed on-foot camera constants (the vehicle cameras have another near plane), or stock FSR's depth test (the
-    road under the bumper is nearly as far away as the bumper). Next: an `in` capture while driving (SDR, in3), the
-    PC chain on it with one thing changed at a time. The shadow may be inherent: the game's vectors describe the
-    road, not the shadow on it.
+    frame's sample, which is the car. And the car's shadow is unsteady: its edge is doubled, half the road's
+    motion apart (`a4.webm` at 30 s). Near stays 0.05 in the chase camera; the field of view is 0.90 to 0.97 there.
   - **The car's rear on the road** (`FSR_STILL=1`, g1, PC only; six SDR `in` captures while driving, run 62). Not
     `FSR_SIL` and not the constants: stock FSR and v0.1.0 have the copy as well, and the field of view or the flow
     change it by under 1% (5% on a slow capture). The mask's previous-frame test compares the road with itself: the
@@ -699,6 +695,18 @@ Still open before anything useful runs:
     the synthetic scenes are unchanged or nearly. Left: the car's lower rim drawn as road (stock), and the shadow,
     inherent (the vectors are the road's; the flow does not change it). Builds g1m and g1 for the console
     (`out/fsrtest_g1_READY.txt`); stream-measure.md, "The car's rear on the road".
+  - **v0.2.0 in SDR** (run 63, h10, two sessions of about 5 minutes): no HDR line, the ladder passed twice, armed
+    at t=36, every line in play fresh, the list 5.6 to 6.1 ms, the game 33.3 to 34.0 ms a frame; three captures at a
+    fast turn "HUD left alone", the border repaired; screenshots normal. The owner's "the ground mirrors completely"
+    (seen in SDR with a capture-only build, so without frame generation): the only mirror-like ground found is the
+    varnished floor inside the house, the same with frame generation off, so the game's; no road was reached, and
+    `graficos_nativos` 0 against 1 was not comparable (other place and view). The injector writes `preset=4` into
+    the config when a setting changes; it reads that as the FSR preset.
+  - **The console went down twice at a payload's start** and the cause is not known: in run 59 while a build was
+    being sent (the game closed), and in run 63 right after `ps5_close` of the second session, where the last
+    kernel-log lines are the ones every payload start prints (`EXEC ... NPXS40112`, elfldr's `recv`): most likely
+    the old launcher sending boot3 again. No panic line, no core dump. About sixty other closes and sends went
+    well. Until it is understood: as few closes of the game a run as possible.
 - **GPU time in heavier scenes.** In the marker run's scene (night, a house with a deck, cutscene cameras) the
   game no longer held 33.3 ms with the `fg` list's 7 ms: 34 to 37 ms on average and 43 to 90% of its frames late,
   from before the first marker was armed. The c4 run at the same house by day: 33.3 ms and 0 to 3% late before
