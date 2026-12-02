@@ -57,7 +57,7 @@
 #                 storage buffer; fi_interpolate runs as fi_interpolate_atlas_hudfall_shadow (tools/fsr/ffx-shadow.patch),
 #                 which there takes the game-path sample that matches the still content, or the blend of the two frames at
 #                 the pixel (stream-measure.md, "The car's shadow", "Fewer false fires"). Four passes (shadow_luma and one
-#                 shadow_decide per variant), two kernels, 0.7 MiB.
+#                 shadow_decide per variant), two kernels, 0.2 MiB (the luma levels lie in an unused flow image).
 #                 FSR_BORDER=repair runs tools/fsr/border_repair.comp on the current and the previous game frame at the
 #                 start of every list: their darker outermost two rows and columns are overwritten with the third, in the
 #                 display buffers themselves, so every FSR pass (stock, unpatched) sees frames without the border and the
@@ -466,6 +466,16 @@ else:
             (SPW, SPH), SGW = fgcap.shadow_grid(W, H)
             assert len(rec.res['still_shadow'].data) == 4 * SPW * SPH
             RES['still_shadow'] = IMG(SPW, SPH, FMT_R32UI, lin=True)
+            # shadow_luma's two levels of the previous frame, written and read inside one list, in the memory of F2[0],
+            # which no list uses (see the optical flow above): two R8 entries over its 768 KiB (level 3, 480 x 270, in its
+            # first 256 KiB, level 4 in the next 64 KiB), no memory of their own. On their own they would take the
+            # default HUD capture's build over the 220 MiB its cut holds.
+            assert OF != 'off' and images[F2[0]]['size'] >= 0x50000 and images[F2[0]]['sw']
+            for n, l, at in (('shadow_prev_3', 3, 0), ('shadow_prev_4', 4, 0x40000)):
+                r = rec.res[n]; assert (r.w, r.h, r.fmt) == (W >> l, H >> l, 'r8ui')
+                images.append(dict(images[F2[0]], off=images[F2[0]]['off'] + at, w=r.w, h=r.h, fmt=FMT_R8UI, size=0))
+                assert cd(r.w, BLK[1][0]) * cd(r.h, BLK[1][1]) * 0x10000 <= (0x40000 if l == 3 else 0x10000)
+                RES[n] = len(images) - 1                        # tiled: not in the manifest (the injector dumps linear images)
         RFMT = dict(r32f=FMT_R32F, rg16f=FMT_RG16F, r32ui=FMT_R32UI, rg8=FMT_RG8, r8=FMT_R8, r8ui=FMT_R8UI)
         for n, r in rec.res.items():
             if n in RES or n in ('dummy', 'counters', 'inpainting_pyramid') or n.startswith(('luma_', 'flow_')): continue

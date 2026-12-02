@@ -225,7 +225,9 @@ def check(d, man, lint, prof):
                     fmt = im[4] & 0xffff
                     if x['w'] * x['h'] * BPP.get(x['fmt'], 4) > im[1] + (1 << 16) and x['sw'] == 0:
                         lint.bad(bw, 'linear %dx%d format %d is larger than image %d (%d bytes)' % (x['w'], x['h'], x['fmt'], k, im[1]))
-                    if ref >= 0 and ref != k and not (d['images'][ref][1] == 0 and d['images'][ref][0] == im[0]):
+                    # an alias (an entry of no size of its own) over image k's memory, where its descriptor says
+                    rim = d['images'][ref] if ref >= 0 else None
+                    if ref >= 0 and ref != k and not (rim[1] == 0 and im[0] <= rim[0] < im[0] + im[1] and x['base'] == va + d['off_images'] + rim[0]):
                         lint.bad(bw, 'describes image %d, the pass binds %d' % (k, ref))
                     if ref >= 0 and (x['w'], x['h']) != (d['images'][ref][2], d['images'][ref][3]):
                         lint.bad(bw, 'size %dx%d, image %d is %dx%d' % (x['w'], x['h'], ref, d['images'][ref][2], d['images'][ref][3]))
