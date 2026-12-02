@@ -3515,3 +3515,77 @@ HDR, on foot at the deck house, 2026-12-02. Each build one change against one th
   itself, more than 10 s had passed, only RemoteEye was left. The send's kernel log shows the payload's start and
   "No heart beat of Shell UI has been observed for 1007 msec" (seen before without harm); `ps5_launch` then timed out
   and nothing answered (no ping). The third time at a payload's start (runs 59, 63); the cause is not known.
+
+## Camera cuts (`FSR_CUT=1`, int4)
+
+At a camera cut of the game (a cutscene, the idle camera) frames k - 1 and k are two unrelated pictures, and FSR
+interpolates between them: one generated frame of both, a flash. The list at that flip has a fresh copy, so `FSR_GATE`'s
+rule lets FSR's picture through. Runs 79 and 80 showed what marks the cut: the upscaler's input byte +0x3d is 0x1 on the
+call of every cut (14 field-of-view jumps, each on the same call; once without a jump), on no other call. `FSR_CUT=1`
+(with `FSR_GATE=1`) hands that byte to the gate, which then shows the current frame in that list as well.
+
+### The way to the gate
+
+- **The copy routine** (`uphook.c`, `ins`, `-DFSR_CUT`): every append's record (`struct fsr_cp_rec`, record n % 32 in
+  the control area) keeps the input's qword +0x38 in `pad[0]`; byte 5 of it is +0x3d. The value is `fsr_pub.in[7]`, the
+  copy `fsr_apply` published for this call right before `copied` runs. 14 bytes of code (the load and the store, and an
+  `sfence`): the routine is 1192 bytes, from 0x936B750 to 0x936BBF8, 8 bytes before boot3's routine at 0x936BC00.
+  Without `FSR_CUT` it is the 1178 bytes it was, byte for byte.
+- **Why not the input itself:** reading `c + 0x38` in `copied` and handing it to `ins` makes the routine 1218 or 1219
+  bytes (two forms compiled), over the 1200. The published copy is shared by every thread that calls apply: another
+  worker's call could overwrite it while this call's apply runs. The calls come once a game frame (33 ms apart) and apply
+  records 97 dwords, so not seen and not expected; if it happened, one list would be cut, or not cut, wrongly.
+- **Why not a flag the block writes on the GPU** (its order to the tag would then hold by construction): the routine
+  patches only n into the block; one more dword of the input patched into it compiles to 1210 bytes (without the
+  `sfence`), and the block, the ladder's word checks and `check-copy.py` would change. The record leaves the block as it
+  is.
+- **The order:** the routine writes the record (n 0 first, then the fields, `pad[0]`, the `sfence`, n last) before it
+  returns to the game. The game hands its buffer to the GPU only after that (the words ran 1.3 to 7 ms before LPZ's next
+  list in the marker runs), and the block writes its tag after the copy's dispatch and a wait. So the record of a copy is
+  complete before the tag that makes the copy fresh. The `sfence` is `blob.c`'s for list words the GPU reads from LPZ's
+  allocation, written in the same way as the menu text the GPU reads every frame. Every list begins with GL2 written back
+  and invalidated (`barrier()` at the start of `lp_build_stream`, also with `FSR_BARRIER=lean`), so no line of an older
+  record is left in GL2 when the gate reads.
+- **The gate** (`gate_copy_cut`: `gate_copy.comp` built with `GATE_CUT`, `HC_VARIANTS` in `build.py`): n is the newest
+  valid tag, the one the fresh rule already finds; record n % 32 must hold that n (a record not yet complete reads n 0, one
+  32 appends old another n), and then byte 5 of its `pad[0]` not zero is a cut: the current frame, bit for bit, as in a
+  list without a fresh copy. A third counter at `FSR_CP_GATE + 8` counts the lists cut so. The record's place is fixed in
+  the kernel (no push dword is left: six, every one used) and asserted against `uphook.h` by `sequence.py` and
+  `check-gate.py`. `gate_copy` itself is unchanged (its `.spv` and `.bin` byte for byte); 1536 bytes of code against 1396.
+  Without `FSR_CUT` a build is what it was: int3's defines built from this tree give int3's ELF and manifest byte for
+  byte.
+- **The injector:** `fsr: gate: N lists ran the gate, M of them without a fresh copy: the current frame shown there; K at
+  a camera cut (the newest copy's reset byte): the current frame shown there too`, every 10 s. The read-only probe stays
+  (`fsr: cut: ... X with the reset byte (+0x3d) set ...`, from the published input, 100 reads a second): over a run K and
+  X should agree; X can be lower (the probe misses calls between its reads), K lower where a cut's copy was the newest at
+  no list. The first log line names `FSR_CUT=1`.
+
+### Tests (PC)
+
+- `check-gate.py --selftest`: both kernels on lavapipe, 20 cases each at 3840x2160 and 101x37, RGBA8 and 2:10:10:10, the
+  records written in every case: a cut (the byte alone, 0x80, every byte set, slot 0 or 1 newest, n across 32, n at the
+  wrap) gives the current frame and the third counter one more; the byte in the older copy's record, in the next append's,
+  in a record 32 appends old or one not complete (n 0), and every other byte of the qword set with byte 5 zero give FSR's
+  picture; a stale list with the byte set counts as stale; `gate_copy` never cuts. 160 runs, PASS. Two wrong kernels fail
+  it: the byte read 8 bits too high (36 runs fail), the record's n not checked (8).
+- `test-cphook.c`, all three variants (plain, `-DTEST_FEED`, with `-DFSR_FG_WAIT`), each with the routine built with and
+  without `FSR_CUT`: every check as before (the ladder, every register the game's again, the watches); with `FSR_CUT` the
+  record of a cut's call holds the qword with the byte, the 32 appends after it hold the byte clear and the 32nd writes that
+  record again; without it every `pad` stays 0; on the simulated GPU, whenever a block writes its tag, record n % 32 holds
+  that n and the qword (5680 tags in the plain variant). The report's third counter. The simulated GPU runs a worker's
+  words after the call returned, as the console does: it shows the routine's order, not the console's timing.
+- The list lint (int4: 2147 words a list, as int2) and its 20 injected faults. `test-uphook.c` and `test-mkhook.c`
+  pass (their routines are byte for byte as before).
+
+### Not shown
+
+- Anything on the console. That the GPU reads the record the CPU wrote in time rests on the menu text and the order above;
+  a record not seen reads as "no cut", the behaviour without `FSR_CUT`.
+- That the newest copy at a list is the call of the frame the list shows as current: so in the marker runs' steady state
+  (599 of 604 markers first in the next flip's list). Where a copy comes a list late, the gate cuts the list after the cut,
+  or none.
+- That the byte is on the first frame of the new view: runs 79 and 80 saw it on the call whose field of view had jumped.
+  The one byte without a jump (int1) cuts that list too: a frame without interpolation.
+- FSR's passes run in the cut's list as well (only its output is replaced), so what the next list reads as the previous
+  frame's (the luma pyramid, the kept HUD coverage) is the cut frame's, of the new view. FSR's own reset (its constant,
+  its counters) is not set; whether a pass carries anything older across the cut is not looked at.

@@ -148,9 +148,14 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   list, tagged by the list stamp; nothing reads it yet; 17 MiB, so the default HUD capture no longer fits and an
   `FSR_CAP` must be named; `FSR_CAP=prevz` and `check-prevz.py`; `prevz-model.py` estimates what a velocity test on it
   would buy below the car; p1, run 70: it holds the previous frame), `FSR_OF=lite` or `off` (the optical flow without level 0's search and
-  filter, or none at all; pass list only) and `FSR_BARRIER=lean` or `plan` (with `FSR_SEQ=fg`: a pass ends with a
+  filter, or none at all; pass list only), `FSR_BARRIER=lean` or `plan` (with `FSR_SEQ=fg`: a pass ends with a
   barrier only where a later pass depends on it, and a lighter one; `plan` the same places with the barrier as before;
-  `tools/fsr/barrier.py`, `access.py`; "Fewer barriers" under "GPU time"). v0.1.0 (f1) is
+  `tools/fsr/barrier.py`, `access.py`; "Fewer barriers" under "GPU time"), `FSR_WAIT=1` and `FSR_GATE=1` (with
+  `FSR_MV=copy`: frame generation held off until the copy is armed, and a list without a fresh copy shows the current
+  frame; "Never a frame interpolated without the game's vectors" under "Still open") and `FSR_CUT=1` on top of
+  `FSR_GATE=1` (the gate also shows the current frame at a camera cut of the game: the copy routine keeps the upscaler's
+  reset byte, input +0x3d, in its append record and `gate_copy_cut` reads it there; `check-gate.py --selftest`,
+  `test-cphook.c` with `-DFSR_CUT`; int4, not run on the console). v0.1.0 (f1) is
   `FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy FSR_HUD=layer FSR_DM=1 FSR_BORDER=repair FSR_OF=lite`; v0.2.0 (h10) adds
   `FSR_HUDPREV=1 FSR_HUDFALL=1 FSR_SIL=1`. Every test build ends with `listlint.py`, which rebuilds
   the per-frame lists with the injector's own builder on the PC and checks packet framing, every address and every
@@ -1020,16 +1025,27 @@ Still open before anything useful runs:
   HUD coverage no list of this session has written: a frame or two of cold history at the "ON" toast. `FSR_GATE=1` (`tools/fsr/gate_copy.comp`, one pass right after the inpainting, before the
   capture section and the clear): the injector's fresh rule on the GPU, and without a fresh copy the generated frame is
   the current one, bit for bit; it counts its lists at `ctl + FSR_CP_GATE` (`fsr: gate:` every 10 s, next to `fsr:
-  copy: ... without`). `check-gate.py --selftest` (lavapipe, 36 cases, RGBA8 and 2:10:10:10). 46 words more in a list,
+  copy: ... without`). `check-gate.py --selftest` (lavapipe: 20 cases at two sizes in RGBA8 and 2:10:10:10 on `gate_copy` and
+  `gate_copy_cut`, 160 runs; 11 of the cases are `FSR_CUT`'s). 46 words more in a list,
   no image; its GPU time is not measured (estimated a few microseconds with a fresh copy, a 4K copy without).
-  **Camera cuts are not caught**: their lists have a fresh copy. `FSR_GATE=1` also logs, read-only, the calls whose
-  input block has byte +0x3d set (the game's reset, by ps5-mvfg's reading) and the field of view's (+0x48) jumps over
-  0.05 rad (`fsr: cut:`, from the routine's published input block, 100 reads a second). If those mark the cuts, the copy
-  routine can store the input's qword +0x38 in its append record (`fsr_cp_rec.pad[0]`, in the control area: 12 bytes
-  of code, the routine then 1190 of its 1200 bytes, compiled), and the gate shows the current frame when the newest
-  copy's record (n % 32, its `n` checked) has byte +0x3d set.
+  **Camera cuts** have a fresh copy, so `FSR_GATE=1` alone lets FSR interpolate across them (a one-frame flash). It
+  also logs, read-only, the calls whose input block has byte +0x3d set (the game's reset, by ps5-mvfg's reading) and
+  the field of view's (+0x48) jumps over 0.05 rad (`fsr: cut:`, from the routine's published input block, 100 reads a
+  second); in runs 79 and 80 the byte was set on the call of every cut (14 jumps) and on no other call but one.
+  **`FSR_CUT=1`** (int4, 2026-12-02, PC only; stream-measure.md, "Camera cuts (`FSR_CUT=1`, int4)"): the copy routine
+  stores the published input qword +0x38 (`fsr_pub.in[7]`, the copy `fsr_apply` made for this call) in its append record
+  (`fsr_cp_rec.pad[0]`, an `sfence`, then n), 14 bytes: the routine is 1192 of its 1200 bytes, to 0x936BBF8 (reading the
+  input itself again does not fit: 1218). The gate's kernel `gate_copy_cut` (`gate_copy.comp` with `GATE_CUT`) finds
+  the newest copy's n as the fresh rule does and shows the current frame, bit for bit, where record n % 32 holds that n
+  and byte 5 of its `pad[0]` is set; it counts those lists at `FSR_CP_GATE + 8` (`fsr: gate: ... K at a camera cut`,
+  next to the probe's count). The record is complete before the routine returns to the game, so before the game can hand
+  its buffer to the GPU and before the copy's tag; a record not seen reads as no cut. Not without `FSR_GATE=1`; without
+  `FSR_CUT` a build is byte for byte what it was (int3 rebuilt). Not shown: anything on the console; the routine reads
+  the shared published input (another worker's call during apply would hand over its byte; not seen); FSR's own reset is
+  not set at the cut (its passes still run there, so the next list's history is the new view's).
 - **Scene change detection.** Its histogram pass needs `TG_SIZE`, and it needs `32_UINT` images, atomics and a
-  clear. Without it the interpolation gets no reset on a cut.
+  clear. Without it the interpolation gets no reset on a cut (`FSR_CUT=1` shows the current frame at the game's own
+  camera cuts instead, above).
 - **Image formats.** `mklsfg.py` knows four (RGBA8, R8, RGBA16F, R32F); `sequence.py` adds `8_UINT`,
   `16_16_SINT`, `32_UINT` and (unproven) `8_8_UNORM`, tiled and linear. FSR also needs RG16F. The numbers are the hardware's, from
   Mesa's `gfx10-rsrc.json`: 8_UINT 5, 8_8 14, 32_UINT 20, 32_FLOAT 22, 16_16_SINT 28, 16_16_FLOAT 29,
