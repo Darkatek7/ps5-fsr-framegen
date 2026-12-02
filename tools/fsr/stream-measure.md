@@ -3641,8 +3641,16 @@ fence, where one frame's sample is rejected beside an occluder and the light her
 - **The bounds widened to (-0.25, +0.5)** (z4g, the build): on the synthetic chase the ratio at the rule's pixels grows
   with the speed (q95 0.04 at 60 px a frame, 0.065 at 100, 0.098 at 150, 0.13 at 200; -0.05 reversing at 100), and the
   drives reach 0.17 against the old 0.25. Against z4f it costs sky-r2 1721 changed pixels more (17607 against 15886) and
-  h61 3.66 against 3.57, and gains d1 (96.6% of z3's change kept against 96.0%); the other drives and the chase are
-  equal.
+  h61 3.66 against 3.57, and gains d1 (96.6% of z3's change kept against 96.0%); the other drives and the chase up to
+  200 px are equal. **Run after that choice, the chase at 400 and 700 px a frame decides it**: at 400 z4f loses the
+  whole cure (shadow 47.85, g1 47.87, z3 30.34; below 34.41, z3 18.26) and z4g equals z3; at 700 z4g keeps most of it
+  (shadow 16.0, z3 8.9, g1 56.4; its pixels off the mid frame by more than 24 codes 22.5% of the shadow, z3 10.1%, g1
+  93.2%: the shadow's upper part is road there, no seam inside it) and z4f none (56.1). The chase's ratio fits
+  -ln(1 - k * speed) with k about 6.2e-4 per pixel of speed, as if the entry's road point lay a share of its distance
+  nearer that grows with the speed (inferred: half a frame's travel); by that fit -0.15 / +0.25 holds to about 355 px a
+  frame on that scene and -0.25 / +0.5 to about 630 (a share of 22% and 39%). The game's drives reached 0.17 (a share of
+  16%). At 700 px the car's lower body is wrong in every variant, g1 and edgefield alone included (mean error 68.7 in
+  its box): stock FSR at that speed.
 
 ### Numbers (PC, the whole chain from the console's inputs; g1, z3 = g1 + `FSR_EDGEFIELD=1 FSR_LIGHT=1`, z4 = z3 + `FSR_LIGHTZ=1`)
 
@@ -3695,14 +3703,16 @@ where the mask keeps one frame, "fenceedge" the fence's edges, "shadow" and "bel
 | fence 25 px | all / onlyone | 0.92 / 1.81 | 0.93 / 2.21 | 0.93 / 2.14 |
 | fence 40 px | all / onlyone | 1.65 / 3.93 | 1.68 / 4.61 | 1.66 / 4.46 |
 | fence 90 px | all / onlyone | 3.70 / 7.06 | 3.86 / 8.03 | 3.84 / 7.73 |
+| *run after the choice:* chase 400 px | all / shadow | 6.95 / 47.87 | 3.35 / 30.34 | 3.35 / 30.34 |
+| chase 700 px | all / shadow | 13.68 / 56.44 | 6.96 / 8.93 | 7.08 / 16.00 |
 
-So: the drives and the chase keep z3's cure (the shadow, the band, the seam), the fence's edges are back near g1
-(20.44 against 19.13; z3 55.64) and h61 / sh61 as a whole near it (3.66 / 3.79 against 3.18 / 3.29; sh61's shadow better
-than g1). **Not back to g1:** the strip where the mask keeps one frame beside the still character (onlyone 15.71
-against g1's 5.56; z3 17.98): there both sides' places are the fence, the light over the whole vector is the same, and
-the rule should go, but where side A or B lands on the character its field holds another motion and the place is not
-evidence. The palm is better, not cured. drive-3's lane dash and drive-4's thin dark lines are as in z3 (both inside the
-rows where z4 equals z3).
+So: the drives and the chase keep z3's cure (the shadow, the band, the seam), the fence's edges are back near g1 (20.44
+against 19.13; z3 55.64) and h61 / sh61 as a whole near it (3.66 / 3.79 against 3.18 / 3.29; sh61's shadow better than
+g1). **Not back to g1:** the strip where the mask keeps one frame beside the still character (onlyone 15.71 against g1's
+5.56; z3 17.98). Inferred, no branch map: there both sides' places are the fence and the light over the whole vector is
+the same, but where side A or B lands on the character its field holds another motion, the place is not evidence, and
+the rule stays. The palm is better, not cured. drive-3's lane dash and drive-4's thin dark lines are as in z3 (both
+inside the rows where z4 equals z3).
 
 ### Builds (2026-12-02, not run on the console)
 
@@ -3723,13 +3733,16 @@ kernel equals int3's byte for byte, and without `FSR_LIGHTZ` the tree builds int
 `FSR_HOLD`'s gate or `FSR_STILL` (0.03 to 0.04 ms on the mask, run 64): +0.02 to 0.05 ms; fi_interpolate's two field
 words, two bilinear reads and the gate word only where the rule would act (inside the 17 to 31% of the frame where z3
 reads the light here on the drives): +0.01 to 0.04 ms; the barrier between the mask and light.comp, which int3 let
-overlap (run 81's profile build ran them one after the other, 0.33 and 0.17 ms): a few hundredths. About +0.05 to
-0.1 ms on run 81's 6.2 ms. A build with `FSR_PROF=1` measures it; light.comp could also move in front of an existing
-barrier before the mask (it reads only the two frames).
+overlap (run 81's profile build ran them one after the other, 0.33 and 0.17 ms): a few hundredths. About +0.05 to 0.1 ms
+on run 81's 6.2 ms: the top of the estimate is the 0.1 ms the task allowed. A build with `FSR_PROF=1` measures it;
+light.comp could also move in front of an existing barrier before the mask (it reads only the two frames).
 
 ### Not shown
 
 No console run: neither kernel ran on the console, and no capture of z4m exists. The HUD: the PC has no HUD variant of
 fi_interpolate_lightz (as for z3); the patch's hunk only clears `fLightSel` after ffx-light.patch has computed it, and
 the HUD's branches are untouched. The onlyone strip beside a still character and the palm's remaining pieces (above).
+A capture while driving barely exercises the new branch: in run 76's 480-row windows z3's changed pixels with the whole
+vector inside are 44171 in capture 1 and 13 to 860 in the others, and z4 differs from z3 in 0 to 33 of them (z4m's window
+is 288 rows); a capture on foot at a fast turn past thin occluders (palms against the sky, a railing) exercises it.
 Any vehicle but the pickup; reversing and a road streaming away only in the synthetic chase; night, rain, water.

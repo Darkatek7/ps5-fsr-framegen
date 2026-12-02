@@ -957,7 +957,8 @@ Still open before anything useful runs:
     windows within 33 pixels of z3; sky-r2's changed pixels 59632 -> 17607 (frond pieces fewer, not gone), h61 / sh61
     8.40 / 7.88 -> 3.66 / 3.79 (g1 3.18 / 3.29; sh61's shadow 6.91, g1 7.51), but the strip beside the still character
     stays (15.7 against g1's 5.6); drive-3's lane dash as z3. Chosen after seeing these scenes (the fence at 25 / 40 / 90 px
-    held out). Cost estimated +0.05 to 0.1 ms (one lean barrier more a list), not measured. Builds z4 (int3 +
+    held out); the wider depth bounds keep the chase's shadow cure to 400 px a frame and most of it at 700, where -0.15 /
+    +0.25 lost it at 400. Cost estimated +0.05 to 0.1 ms (one lean barrier more a list), not measured. Builds z4 (int3 +
     `FSR_LIGHTZ=1`) and z4m (`out/fsrtest_z4_READY.txt`), not run on the console.
   - **The capture of `previous` in HDR is fixed** (run 66): a capture without a frame item no longer makes the
     previous display frame capture image 0, which the injector keeps RGBA8. With it `interp` was judged strictly in
