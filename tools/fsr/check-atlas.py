@@ -316,6 +316,10 @@ def readers(tag, W, H, RW, RH, cbfi, field, gchain, gatlas, cchain, catlas, rng,
         if name == 'fi_interpolate_hudfall' and shadow_out is not None:
             nd = sum(ndiff(shadow_out[o].levels[0], a[o].levels[0]) for o in outs)
             check(nd > 0, 'readers: fi_interpolate_hudfall_shadow differs from fi_interpolate_hudfall where the decision is above 0 in %d texels (its branch ran)' % nd)
+            hm = hud.max(-1) > 0.02 * 255                     # the HUD layer's texels: the current frame's pixel, untouched by the branch
+            nh = sum(int((shadow_out[o].levels[0][hm] != a[o].levels[0][hm]).any(-1).sum() if shadow_out[o].levels[0].ndim == 3
+                         else (shadow_out[o].levels[0][hm] != a[o].levels[0][hm]).sum()) for o in outs)
+            check(nh == 0, 'readers: fi_interpolate_hudfall_shadow equals fi_interpolate_hudfall on the %d HUD texels (%d differ)' % (int(hm.sum()), nh))
         eq = all(same(a[o].levels[0], b[o].levels[0]) for o in outs)
         if name == 'fi_disocclusion_mask_dm_sil' and inputs is sil_in: sil_out = a[outs[0]].levels[0]
         if name.endswith('_still'): still_out[name[:-len('_still')]] = a[outs[0]].levels[0]

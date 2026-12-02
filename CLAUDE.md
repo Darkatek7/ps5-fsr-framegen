@@ -708,8 +708,10 @@ Still open before anything useful runs:
     pyramids (levels 4 and 3, log luma, a 3 x 3 vote) and, where it fires, the game sample whose luma matches the still
     content or the blend of the frames. The shadow zone's mean error falls from 16 to 110 codes (`FSR_STILL`) to 1.6
     to 8.6 (the floor 0.25). Costs: false fires on a bridge's railing posts (drive-6), beside a still character when a
-    smooth background passes (synthetic h61 and nf36: a few thousand pixels more off), sh61's fence. Found on the way:
-    a capture must copy the inpainting mask before `fi_inpainting`, which sets it to 1 where it inpaints. Builds g2m
+    smooth background passes (synthetic h61 and nf36: a few thousand pixels more off), sh61's fence; nothing
+    at the HUD layer (drive-2 with a layer over the minimap). Found on the way:
+    a capture copies the inpainting mask after its second run of `fi_interpolate`, since `fi_inpainting` sets it to 1
+    where it inpaints. Builds g2m
     and g2 (`out/fsrtest_g2_READY.txt`); stream-measure.md, "The car's shadow".
   - **v0.2.0 in SDR** (run 63, h10, two sessions of about 5 minutes): no HDR line, the ladder passed twice, armed
     at t=36, every line in play fresh, the list 5.6 to 6.1 ms, the game 33.3 to 34.0 ms a frame; three captures at a

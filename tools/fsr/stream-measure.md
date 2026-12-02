@@ -2251,8 +2251,8 @@ that the change moves by more than 4 and 24 codes (largest channel).
 
 ### The change
 
-- **`tools/fsr/shadow_decide.comp`** (one wave of 8 x 4 blocks a group, 5168 bytes, 6 bindings, 32 lanes, accepted;
-  build.py group `hc`). It decides per block of 16 x 16 display pixels, on the optical flow's luma pyramids. Level 4
+- **`tools/fsr/shadow_decide.comp`** (one wave of 8 x 4 blocks a group, 5028 bytes, 6 bindings, 32 lanes, accepted;
+  build.py group `hc`; image sizes from its push constants, not from the descriptors). It decides per block of 16 x 16 display pixels, on the optical flow's luma pyramids. Level 4
   (240 x 135) is the decision grid and level 3 a finer check. Luma is compared as 16 log2(luma + 8): illumination is a
   factor, and in HDR the pyramid holds the PQ signal, which is close to logarithmic already. The terms for a block q,
   with v the dilated vector at its centre in display pixels and h = v / 2:
@@ -2292,8 +2292,8 @@ that the change moves by more than 4 and 24 codes (largest channel).
 - **A fix to the capture, found by the `shadowr` fault.** Stock `fi_inpainting` stores alpha 1 into the inpainting mask
   wherever it inpaints (`StoreFrameinterpolationOutput`), so the frame's mask at its end is not the one the colour
   pyramid and `fi_inpainting` read where it lay between 0 and 1. The capture now copies the mask after its second run of
-  `fi_interpolate`. Before this, such masks were 0 or 1 in every check, so no capture could have shown it. It changes
-  only builds that capture the mask, none of those named below.
+  `fi_interpolate`. Inferred, not checked: the masks in earlier captures were 0 or 1 where it mattered, since no check
+  failed by it. It changes only builds that capture the mask, none of those named below.
 
 ### How the rule was found (numpy on the PC chain's images, then the kernel)
 
@@ -2319,16 +2319,16 @@ that the change moves by more than 4 and 24 codes (largest channel).
 Shadow zone, display pixels off by more than 8 and 16 (mean error), v0.2.0 + `FSR_STILL` against the same plus
 `FSR_SHADOW`; v0.2.0's mean; far changes against `FSR_STILL`, more than 4 and 24 codes:
 
-| capture | zone (scored) | v0.2.0 mean | `FSR_STILL` | with `FSR_SHADOW` | far >4 / >24 |
-|---|---|---|---|---|---|
-| drive-1 (driveway, slow) | 139636 (66260) | 17.93 | 52659 / 41117 (16.17) | 2894 / 1146 (1.59) | 10334 / 2725 |
-| drive-2 (straight road) | 259730 (141650) | 37.09 | 127765 / 90185 (59.97) | 30870 / 12947 (8.55) | 19452 / 19427 |
-| drive-3 (straight road) | 192828 (87937) | 55.99 | 84449 / 83709 (97.44) | 13268 / 7610 (6.38) | 346 / 284 |
-| drive-4 (bridge) | 128186 (50381) | 79.21 | 49689 / 46061 (90.01) | 8743 / 3579 (4.89) | 1942 / 1366 |
-| drive-5 (curve) | 144061 (80960) | 50.63 | 77815 / 73400 (78.76) | 4028 / 1965 (2.28) | 2781 / 732 |
-| drive-6 (curve) | 118049 (37041) | 66.75 | 36458 / 35259 (110.03) | 8251 / 4503 (5.86) | 4769 / 1831 |
+| capture | zone (scored) | v0.2.0 mean | `FSR_STILL` | with `FSR_SHADOW` | far >4 / >24 | blocks fired (w = 1) |
+|---|---|---|---|---|---|---|
+| drive-1 (driveway, slow) | 139636 (66260) | 17.93 | 52659 / 41117 (16.17) | 2894 / 1146 (1.59) | 10334 / 2725 | 1004 (497) |
+| drive-2 (straight road) | 259730 (141650) | 37.09 | 127765 / 90185 (59.97) | 30870 / 12947 (8.55) | 19452 / 19427 | 1566 (1018) |
+| drive-3 (straight road) | 192828 (87937) | 55.99 | 84449 / 83709 (97.44) | 13268 / 7610 (6.38) | 346 / 284 | 1316 (767) |
+| drive-4 (bridge) | 128186 (50381) | 79.21 | 49689 / 46061 (90.01) | 8743 / 3579 (4.89) | 1942 / 1366 | 1097 (520) |
+| drive-5 (curve) | 144061 (80960) | 50.63 | 77815 / 73400 (78.76) | 4028 / 1965 (2.28) | 2781 / 732 | 1210 (790) |
+| drive-6 (curve) | 118049 (37041) | 66.75 | 36458 / 35259 (110.03) | 8251 / 4503 (5.86) | 4769 / 1831 | 869 (438) |
 
-The floor is 0.25. On drive-2 the kernel fires in 907 blocks (2.8% of the grid). `FSR_STILL` alone is worse than v0.2.0
+The floor is 0.25. The kernel fires in 2.7 to 4.8% of the 32400 blocks (w above 0; in brackets, w = 1). `FSR_STILL` alone is worse than v0.2.0
 here: v0.2.0's 50/50 blend of two displaced shadows is closer to the still shadow's low-pass than one displaced
 shadow.
 
@@ -2359,8 +2359,8 @@ Regression:
   | walk | 1218 / 0 | 21 |
   | run38-in6 | 30700 / 10776 | 339 (1.05%) |
 
-  run38-in6 fires around the arm, the umbrella's edge, the glass door and the HUD's money display (left alone on the
-  console by the HUD layer). Its own shadow-measure zone improves from 51.39 to 20.29. The arm's crop shows no obvious
+  run38-in6 fires around the arm, the umbrella's edge, the glass door and the HUD's money display. The money display
+  is left alone on the console by the HUD layer (see "The HUD" below). Its own shadow-measure zone improves from 51.39 to 20.29. The arm's crop shows no obvious
   harm. There is no truth to score these changes against.
 - **The synthetic shadow scenes** (a still shadow of a rounded box, 420 x 200 plus 60 px rounding, on a textured
   background moving at 20, 61 and 120 px and diagonally at 60). Against the true mid frame, pixels off by more than 8
@@ -2385,14 +2385,30 @@ Regression:
   So the rule can fire where a smooth background passes behind a still object. The 3 x 3 vote limits that, and the
   still-in-block test catches only blocks the object itself covers.
 
-### The secondary items (not changed)
+### The HUD
+
+All numbers above are from the kernels without the HUD (an `in` capture has no HUD layer); the console runs the
+HUD-fallback variant. On drive-2, with a HUD layer over the minimap's place (640 x 376, 64 pixels from the left and
+bottom edges, opaque) and the previous coverage and the fallback as in v0.2.0, `FSR_STILL` against the same plus
+`FSR_SHADOW`:
+
+- the rule fires in 6 blocks over the layer's place, where the frames have the minimap drawn in;
+- 0 pixels change by more than 4 codes inside the layer, in a 32-pixel ring around it, and in the strips between it
+  and the screen's edges;
+- 354271 pixels change in the whole picture.
+
+`check-atlas.py` also requires the HUD texels to be equal with and without the branch. Over the layer that follows
+from `ffx-hud.patch`, which writes the current frame's pixel there after the branch. Why the ring stays unchanged
+on this frame was not looked into (the weight there is 0, or the branch picks what FSR drew). The layer's shape is a rectangle, not the
+real minimap's, and the frames' HUD is the game's own.
+
+### The secondary items (not changed; the reasons inferred, not measured)
 
 - **The car's lower rim** (the exhaust pipes and the plate's lower edge drawn as road) is decided by the game vector
-  field, before `fi_interpolate`: the rule does not reach it, by design (its still-in-block test leaves the car's blocks
-  to FSR).
+  field, before `fi_interpolate`. The rule should not reach it: its still-in-block test leaves the car's blocks to FSR.
 - **drive-4's light blurred blocks** where the exhaust pipes are come from inpainting where both frames are rejected
-  (the earlier section). The rule fires only where the block's luma is the same in both frames, which the pipes' blocks
-  are not. Not looked at further.
+  (the earlier section). The rule fires only where a block's luma is the same in both frames, which the pipes' blocks
+  should not be.
 
 ### The proofs (PC)
 
@@ -2400,12 +2416,16 @@ Regression:
   - with `FG_DM=1 FG_SIL=1 FG_STILL=1 FG_SHADOW=1 FG_OF=lite`, the synthetic scene: every fault fails its stage and only
     that, `shadow` and `shadowr` the shadow stage. The scene has no still shadow, so it fired in 0 blocks;
   - with the default options;
-  - through g2m's manifest on run62-drive-2, in SDR and `--hdr`: the stage equal in 99.996% of 25807 compared blocks
-    (one block differs between two lavapipe runs with different fills), G and B in 100%, 907 blocks fired; the faults
-    fail it.
+  - through g2m's manifest on run62-drive-2, in SDR and `--hdr`: the stage equal in 99.996% of the 25807 blocks the
+    window determines (one block differs between two lavapipe runs with different fills), G and B in 100%; it fired in
+    907 of them; the faults fail it;
+  - and, after the change to the capture's mask: `--hdr`, `FG_DM=1`, `FG_DM=1 FG_SIL=1 FG_OF=lite`,
+    `FG_DM=1 FG_STILL=1`, `FG_DM=1 FG_SIL=1 FG_STILL=1` with flow lite and off, the same with `--hdr`, and both with
+    `FG_SHADOW=1` (SDR and `--hdr`).
 - `check-atlas.py`, all checks hold:
   - `fi_interpolate_atlas_hudfall_shadow` equals `fi_interpolate_hudfall_shadow` bit for bit on a decision buffer of
     random weights and lumas, and reads pyramid levels 0 to 9;
+  - its HUD texels equal `fi_interpolate_hudfall`'s;
   - it differs from `fi_interpolate_hudfall` where a weight is above 0 (8806677 texels at 4K): the branch runs in the
     console's form.
 - `listlint.py` passes in every build. Its `--selftest` on g2's lists is in `out/fsrtest_g2_READY.txt`; on g2m's (a
@@ -2439,6 +2459,8 @@ What each run must show: `out/fsrtest_g2_READY.txt`.
 
 - **The console:** whether it runs `shadow_decide` and the patched `fi_interpolate`, at what cost, and the picture while
   driving.
+- **New on the console:** a pass with 16 bindings whose descriptor table is exactly 768 bytes, and a structured buffer
+  read through LPZ's raw binding of an image. If g2m fails, look at these first.
 - **The interp stage on a console capture:** check-fg cannot judge it in a build with the HUD layer (as before); what
   shows the patched interpolation ran on the console is the picture. The shadow stage shows the decision ran.
 - **HDR:** every number is on SDR captures. The thresholds in the log domain were set on SDR, and HDR luma is PQ codes,
