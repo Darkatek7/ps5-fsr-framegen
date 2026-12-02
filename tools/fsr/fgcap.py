@@ -42,7 +42,16 @@ STAGES = [
     ('cpyr', 'fi_compute_inpainting_pyramid', ['interpolated', 'inpainting_mask'], ['pyramid_color']),
     ('inpaint', 'fi_inpainting', ['pyramid_color', 'current', 'interpolated', 'inpainting_mask'], ['output']),
 ]
-STAGE = {s[0]: dict(label=s[1], inputs=s[2], outputs=s[3]) for s in STAGES}
+
+
+def stage_table(still=False):
+    """STAGES by name. still: FSR_STILL=1, whose mask kernel (ffx-still.patch) also reads the dilated motion vectors."""
+    t = {s[0]: dict(label=s[1], inputs=list(s[2]), outputs=s[3]) for s in STAGES}
+    if still: t['disocc']['inputs'].append('dilated_motion_vectors')
+    return t
+
+
+STAGE = stage_table()                                 # check-fg.py replaces it by stage_table(True) for an FSR_STILL capture
 
 
 def stages_of(of='full'):
@@ -79,7 +88,8 @@ ATLAS_KERNELS = ('fi_compute_game_vector_field_inpainting_pyramid', 'fi_compute_
                  'fi_interpolate', 'fi_inpainting')       # the console runs <name>_atlas (tools/fsr/ffx-atlas.patch)
 HUD_KERNELS = ('fi_interpolate', 'fi_compute_inpainting_pyramid')   # <name>_hud on the PC, <name>_atlas_hud on the console (ffx-hud.patch)
 DM_KERNELS = ('fi_disocclusion_mask',)               # <name>_dm on the PC, <name>_atlas_dm on the console (ffx-dm.patch)
-                                                     # and <name>_dm_sil, <name>_atlas_dm_sil with ffx-sil.patch on top
+                                                     # and <name>_dm_sil, <name>_atlas_dm_sil with ffx-sil.patch on top,
+                                                     # and either with _still behind it with ffx-still.patch on top
 HUDPREV_KERNELS = ('fi_interpolate',)                 # <name>_hudprev on the PC, <name>_atlas_hudprev on the console (ffx-hudprev.patch)
                                                      # and <name>_hudfall, <name>_atlas_hudfall with ffx-hudfall.patch on top
 EDGE_KERNELS = ('fi_interpolate',)                    # <name>[_hud]_edge on the PC, <name>_atlas[_hud]_edge on the console (ffx-edge.patch)
@@ -89,6 +99,8 @@ def console_kernel(name):
     """The kernel the console runs for fichain's: the *_atlas variant where the pyramid is bound, *_atlas_hud for a
     HUD variant (fichain's <name>_hud), and *_edge behind either for the edge variant (fichain's <name>[_hud]_edge,
     tools/fsr/ffx-edge.patch), and *_dm behind the atlas for the half-vector mask (fichain's <name>_dm, ffx-dm.patch)."""
+    if name.endswith('_still') and (name[:-len('_still')].endswith('_dm') or name[:-len('_still')].endswith('_dm_sil')):
+        return console_kernel(name[:-len('_still')]) + '_still'
     if name.endswith('_dm_sil') and name[:-len('_dm_sil')] in DM_KERNELS: return console_kernel(name[:-len('_sil')]) + '_sil'
     if name.endswith('_hudprev') and name[:-len('_hudprev')] in HUDPREV_KERNELS: return console_kernel(name[:-len('_hudprev')]) + '_hudprev'
     if name.endswith('_hudfall') and name[:-len('_hudfall')] in HUDPREV_KERNELS: return console_kernel(name[:-len('_hudfall')]) + '_hudfall'
@@ -117,18 +129,22 @@ def atlas_layout(W, H):
 
 def windows(W, H, RW, RH, window):
     """The render window (x, y, w, h) and the display window over the same part of the picture. window: (w, h) of the
-    render window, centred, or None for the whole picture. The display window's edges are on multiples of 16."""
+    render window, centred, or None for the whole picture; (w, h, y): its top at render row y instead (FSR_WINY), still
+    centred across. The display window's edges are on multiples of 16."""
     if window is None: return (0, 0, RW, RH), (0, 0, W, H)
     rw, rh = min(window[0], RW), min(window[1], RH)
     rx, ry = (RW - rw) // 2, (RH - rh) // 2
+    if len(window) > 2: ry = max(0, min(window[2], RH - rh))
     dx, dy = rx * W // RW // 16 * 16, ry * H // RH // 16 * 16
     dw, dh = min(W - dx, cd(cd((rx + rw) * W, RW) - dx, 16) * 16), min(H - dy, cd(cd((ry + rh) * H, RH) - dy, 16) * 16)
     return (rx, ry, rw, rh), (dx, dy, dw, dh)
 
 
-def plan(W, H, RW, RH, stages, window, of='full'):
+def plan(W, H, RW, RH, stages, window, of='full', still=False):
     """The items a capture of these stages holds: every item a stage reads or writes, once. Per item a list of parts
-    (part name, x, y, w, h) in its space (display, render, flow: cd(W, 8) x cd(H, 8), or the atlas). of: FSR_OF (stages_of)."""
+    (part name, x, y, w, h) in its space (display, render, flow: cd(W, 8) x cd(H, 8), or the atlas). of: FSR_OF (stages_of).
+    still: FSR_STILL=1 (stage_table)."""
+    STAGE = stage_table(still)
     assert set(stages) <= set(stages_of(of)), 'FSR_OF=%s runs no stage %s' % (of, ', '.join(sorted(set(stages) - set(stages_of(of)))))
     names = []
     for s in stages:
@@ -160,14 +176,15 @@ def plan(W, H, RW, RH, stages, window, of='full'):
     return out
 
 
-def record(game, log=None, hdr=False, hud=False, edge=False, dm=False, of='full', hudprev=False, sil=False, hudfall=False):
+def record(game, log=None, hdr=False, hud=False, edge=False, dm=False, of='full', hudprev=False, sil=False, hudfall=False, still=False):
     """fichain's interpolation for this game (fichain.GAME with these values), recorded and not run: a Chain whose
     .passes are dict(name, label, groups, binds, src) for a dispatch and dict(name='clear', resource, value) for a
     clear, in the host's order (also in .recorded), and whose .res, .cb_fi, .cb_pyr_rows are fichain's. hdr: the frames and the
     output are the display's 10-bit words (fichain.Chain). hud: with the HUD layer (fichain's hud=; the passes are then
     fi_interpolate_hud and fi_compute_inpainting_pyramid_hud, with 'r_hud_layer' bound to 'hud_layer'). edge: fi_interpolate as its
     edge variant (fichain's edge=, tools/fsr/ffx-edge.patch). dm: fi_disocclusion_mask as its half-vector variant (fichain's
-    dm=, tools/fsr/ffx-dm.patch); sil: and its depth estimate from the field entry (fichain's sil=, ffx-sil.patch). of: fichain's of= (FSR_OF): with 'off' there is no fi_optical_flow_vector_field and no
+    dm=, tools/fsr/ffx-dm.patch); sil: and its depth estimate from the field entry (fichain's sil=, ffx-sil.patch); still: and
+    its test against still occluders (fichain's still=, ffx-still.patch). of: fichain's of= (FSR_OF): with 'off' there is no fi_optical_flow_vector_field and no
     optical flow image. hudprev: fi_interpolate as fi_interpolate_hudprev with 'r_hud_previous' bound to 'hud_prev' (fichain's
     hud_prev=, tools/fsr/ffx-hudprev.patch; needs hud); hudfall: as fi_interpolate_hudfall (fichain's hud_fall=,
     tools/fsr/ffx-hudfall.patch; needs hudprev). The optical flow is not recorded (the console's is tools/fsr/sequence.py's, proven by tools/fsr/check-of.py). fichain.Chain.dispatch(c, ...) runs one
@@ -188,7 +205,7 @@ def record(game, log=None, hdr=False, hud=False, edge=False, dm=False, of='full'
     c = Recorder(frame(), frame(), np.zeros((rh, rw, 2), np.float16),
                  np.zeros((rh, rw), np.float32), game=game, given={'optical_flow': np.zeros((cd(dh, 8), cd(dw, 8), 2), np.int16)},
                  log=log or (lambda *a: None), snapshots=False, hud=np.zeros((dh, dw, 4), np.uint8) if hud else None, edge=edge, dm=dm, of=of, sil=sil,
-                 **({'hud_prev': np.zeros((dh // 2, dw // 2), np.uint8)} if hudprev else {}), **({'hud_fall': True} if hudfall else {}))
+                 **({'still': True} if still else {}), **({'hud_prev': np.zeros((dh // 2, dw // 2), np.uint8)} if hudprev else {}), **({'hud_fall': True} if hudfall else {}))
     c.run()                                               # the optical flow is given: only its image is made
     c.recorded = list(c.passes)                           # .passes grows when a pass is run afterwards
     return c
