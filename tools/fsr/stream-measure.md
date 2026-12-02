@@ -2524,8 +2524,14 @@ to 2.75 times their length, while the captured previous display frame fits them 
 the same captures reads 2.0 to 2.7 times the game vectors in 5, 6, 8, 9 and 11 (1 times in 1, 3, 7): **FSR's optical
 flow pairs the same stale frames.** The binding is the one the `of` build used, whose run 57 showed "previous is
 previous" in 4 of 4 captures, so this is something at run time (which list runs for which game frame), not the
-sequence's text. The cause is open. A rule fed two frames the vectors do not connect sees "the vector does not explain
-the frames" everywhere there is texture, and fires on crates and hems.
+sequence's text. The cause is open. Ruled out: lists skipped for want of space or a wait (`mh_live` in
+`lpz/source/mihawk/blob.c` advances `hist` only when it emits a list, so a game frame without a list would leave the next
+list's pyramid two frames old): every skip counter in run 65's log is 0, and the copy's log lines show `hist` one up
+per CPU flip. Not looked at: whether a flip without a new game frame can come between two that have one (then
+`GAME_PREV` and the variant's pyramid would disagree the other way round), and the order in which the GPU runs the
+lists. A rule fed two frames the vectors do not connect sees
+"the vector does not explain the frames" everywhere there is texture, and fired on the crates and the bollard
+(captures 5, 6, 9). Capture 3 was paired right: its fires are at the edge of the character's patterned shirt.
 
 The change: `tools/fsr/shadow_luma.comp` makes levels 3 and 4 of the previous frame's luma from the previous display
 buffer in every list, with FSR's arithmetic (prepare luma's tf0 and the pyramid's floor of the mean). On lavapipe it
@@ -2554,16 +2560,19 @@ previous frame's levels, which is what g3's `shadow_luma` supplies:
 |---|---|---|---|---|
 | 1 | railing | 8 | 8 | 3 |
 | 2 | railing | 150 | 105 | 28 |
-| 3 | shirt hem | 6 | 6 | 6 (w 0.04 to 0.05) |
+| 3 | edge of the character's shirt | 6 | 6 | 6 (w 0.04 to 0.05) |
 | 5 | crates | 7 | 0 | 0 |
 | 6 | crates, bollard | 19 | 0 | 0 |
 | 9 | crates | 73 | 3 | 0 |
 
-Output pixels more than 16 codes from the same chain with the decision zeroed, the whole window (the console's own
-output against the PC's zeroed chain; the PC chain with g3's rule): capture 1 97175 / 0, 2 110536 / 1616, 3 63282 / 0,
-5 153200 / 0, 6 73018 / 0, 9 87097 / 0. In run65-2-crop's strip (x 176 to 656) 23783 / 28: the smudge is gone. The
-remaining railing fires of capture 2 lie at four places (block columns 7 to 8, 24 to 26, 38 to 40, 160 to 163), w up to
-0.71. Capture 1's three blocks (column 6, at the left edge) have w 0.04.
+What the fires do to the picture: the capture's `fi_interpolate` run on the PC (lavapipe, the console's other inputs)
+with a decision, against the same with the decision zeroed, display pixels more than 16 codes apart over the whole
+window, the decision in the determined blocks only; the console's captured decision (g2) / g3's rule on the right
+previous frame: capture 1 2263 / 0, 2 16238 / 1616, 3 0 / 0, 5 507 / 0, 6 1113 / 0, 9 3687 / 0. In run65-2-crop's strip
+(x 176 to 656) 6675 / 28; the crop with g3's rule shows the posts without the smudge. Capture 3's six weak blocks change
+no pixel by more than 16 codes with either rule. The remaining railing fires of capture 2 lie at four places (block
+columns 7 to 8, 24 to 26, 38 to 40, 160 to 163), w up to 0.71. Capture 1's three blocks (column 6, at the left edge)
+have w 0.04.
 
 The target was 80% fewer railing fires in captures 1 and 2: capture 2 has 81% fewer (150 to 28), capture 1 63% fewer
 (8 to 3), three weak blocks that change no pixel by more than 16 codes.
@@ -2597,6 +2606,11 @@ On foot, far changes over 4 / 24 codes against g1: walk 1154 / 0 (g2 1218 / 0), 
 six run-52 captures 0 / 0 as before; run38-in6 11380 / 3421 (g2 30700 / 10776), its shadow-measure zone 21.48 (g2
 20.29, g1 51.39).
 
+**g3 is the best trade-off found, a candidate: two targets are missed.** Capture 1's railing fires fall by 63%, not
+80% (three weak blocks that move no pixel by 16 codes), and h61, near61 and nf36 stay worse than g1 (less than with
+g2). The rest holds: capture 2's railing -81% and its smudge gone, the crates and the bollard gone, the drives within
+25% of g2, the on-foot captures nearer to g1 than g2 was.
+
 ### check-fg's shadow stage
 
 - A block counts as determined only when every dilated vector it and its 3 x 3 neighbours read lies in the capture
@@ -2605,6 +2619,11 @@ six run-52 captures 0 / 0 as before; run38-in6 11380 / 3421 (g2 30700 / 10776), 
   previous and current frames: equal, or within 1 for an 8-bit capture of a 10-bit frame. Below 99.9% the stage fails
   ("shadow_decide read another frame"). On run 65 (g2i) it passes in captures 1, 3 and 7 and fails in the other eight.
   A new fault `shadowp` (stale previous levels) fails the stage.
+- `--selftest` with g3's kernels passes with the default options and with `FG_DM=1 FG_SIL=1 FG_STILL=1 FG_SHADOW=1
+  FG_OF=lite` in SDR and `--hdr` (every fault fails its stage, `shadowp` the shadow stage). Through g3i's manifest on
+  run62-drive-2 (`--hdr`) the clean capture passes (4560 blocks determined, rule 100%, 257 fired, the luma pairs equal)
+  and the three shadow faults fail; the other faults cannot fail there, since g3i captures only `shadow` and `interp`
+  and the interp fault's rectangle (display rows 720 to 990) lies outside its window.
 - Run 65 judged again: the shadow stage ok in all eleven (rule 99.89% in capture 2, 100% elsewhere).
 - **The five blocks of capture 2** (block row 104 to 108, columns 26 to 27) that differ by 3 to 4 codes between console
   and model: consistent with score shifts of +0.004 to +0.035 in their neighbours, all on D's ramp, i.e. D 0.02 to 0.14
