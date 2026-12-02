@@ -2674,8 +2674,7 @@ Two sessions in HDR, on foot: g3i for about 27 minutes (46705 generated frames),
   decision zeroed; run 65's capture 2 with g2's decision: 16238).
 - **New, and not expected: the rule fires in large patches beside the standing character at a fast turn.** Two of
   the four deck captures have 725 and 595 blocks with a weight of 0.1 and more (to 1.0) in the sky and the far shore
-  right beside the character's head, shoulders and arm, 2 to 4 blocks wide and up to 20 high
-  (`out/keep/png/run66-1-full.png`). That is the same case as the car: the character stands still on screen while
+  right beside the character's head, shoulders and arm, in five patches (`out/keep/png/run66-1-full.png`). That is the same case as the car: the character stands still on screen while
   the background's vectors move, and behind its edge the background is plain, so the block is "the same in both
   frames" although nothing there is a still thing. Nearly all of it lies above the capture window, so what it does
   to the picture is not judged; in the window's part of it no harm is visible (15 and 521 pixels over 16 codes).
@@ -2699,8 +2698,16 @@ Manager; g3 is a file for the owner to try while driving.
 before held a frame two or three game frames old, and the flow field of those captures is two to three times the
 game's vectors (see "Fewer false fires (g3)"). One list is emitted per game frame (`hist` one up per CPU flip, no
 skip counted), every variant's own pyramid is the current frame, and the `of` build had the pairing right in four
-captures of four. So either two of three variants' lists read another pyramid than the one the list before wrote,
-or the lists do not run on the GPU in the order they are emitted. A capture that holds level 4 of all three
-pyramids beside both frames would tell which. Until then the flow of the released builds may pair wrong frames in
-two frames of three; it changes at most 6.6% of a fast turn's pixels on this game, and `FSR_OF=off` (1.2 ms cheaper)
-is the comparison to make.
+captures of four. Run 66's seven captures, the same measure (the interpolation's flow field against the game's half
+vectors, `out/keep/shadow-scripts-g3/s/ofs.py`): the ratio's median is 0.98 to 1.05 in five, 1.68 with a wide spread
+in one (a turn at 378 px a frame at the 90th percentile, where the search gives up), and **3.00 (quartiles 2.89 and
+3.03) in one**, running at 24 px a frame. So it is there again, in one or two captures of seven, not in two frames of
+three. An age of exactly three frames is what a history counter that went up by two for one executed list gives
+(variant h reads the pyramid variant h + 2 wrote three frames ago), an age of two what a list run without the
+counter going up gives. Looked at and found clean: `mh_live` raises `hist` once per emitted list, "game only" lists
+come only with frame generation off, the two-frame ("late") path needs a fourth buffer the FSR build does not have,
+and the injector zeroes `hist` only when a mode starts. Not looked at: whether the game enters its flip submission
+twice for one frame when it is late (a list emitted and then dropped), and the GPU's order. The log's ten-second
+lines count as many lists as flips. A capture that holds level 4 of all three pyramids beside both frames, and the
+list's `hist` in a constant slot, would tell. The flow changes at most 6.6% of a fast turn's pixels on this game;
+`FSR_OF=off` (1.2 ms cheaper) is the comparison to make once this is understood.

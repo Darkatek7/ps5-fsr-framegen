@@ -738,10 +738,12 @@ Still open before anything useful runs:
   - **Open: FSR's optical flow may pair frames two or three apart.** In 8 of run 65's 11 captures the luma pyramid
     of the history variant before (what the flow and g2's shadow rule read as "previous") held a frame two or three
     game frames old, and the flow field in those captures is 2.0 to 2.7 times the game's vectors; the variant's own
-    pyramid was always the current frame. One list is emitted per game frame and no skip is counted; the `of`
-    build had the pairing right in four captures of four. Cause not known (which list reads which pyramid at run
-    time, or the order the GPU runs the lists in). A capture of level 4 of all three pyramids beside both frames
-    would tell. stream-measure.md, "Fewer false fires (g3)" and "On the console (run 66)".
+    pyramid was always the current frame. In run 66 the same ratio is 1 in five captures of seven and 3.00 in one
+    (the seventh is a turn too fast for the search). One list is emitted per game frame and no skip is counted; the
+    `of` build had the pairing right in four captures of four. Cause not known: an age of three frames fits a
+    history counter that went up by two for one executed list, and nothing in `mh_live` or the injector does that.
+    A capture of level 4 of all three pyramids beside both frames, with the list's `hist`, would tell.
+    stream-measure.md, "Fewer false fires (g3)" and "On the console (run 66)".
   - **v0.2.0 in SDR** (run 63, h10, two sessions of about 5 minutes): no HDR line, the ladder passed twice, armed
     at t=36, every line in play fresh, the list 5.6 to 6.1 ms, the game 33.3 to 34.0 ms a frame; three captures at a
     fast turn "HUD left alone", the border repaired; screenshots normal. The owner's "the ground mirrors completely"
