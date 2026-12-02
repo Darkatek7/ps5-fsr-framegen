@@ -839,6 +839,19 @@ Still open before anything useful runs:
     error at a still near fence with the background moving** (nf36: 5.57 against 2.85). Built z1 and z1m
     (`out/fsrtest_z1_READY.txt`), not run on the console. stream-measure.md, "Below the vehicle on the console's
     captures (run 75)".
+  - **z1 on the console** (run 76, z1m, HDR, the owner driving in sun; six captures, recordings `out/keep/rec/owner-e/`):
+    it runs and equals the PC (interp ok in five of six), and **it does not cure it**: below and beside the car every
+    generated frame has a tear across the lower screen, the shadow drawn again lower down and flat rectangles (`e2` at
+    9 s). Two causes, neither tied to the vehicle. **The edge the picture leaves through:** the game vector field holds
+    the current frame's entries only down to where the bottom row scatters to; below, its secondary entries carry about
+    the co-located half vector, 25 render pixels shorter than the primary one just above (capture 4), so both frames are
+    sampled too short and a displaced, doubled strip with a seam follows. The mask rejects nothing there; every earlier
+    check missed it (the window ended at render row 1232, run 75's score counted only pixels with both samples inside).
+    **The car's outline:** `FSR_STILL`'s rejected region has the car's lower outline moved down by the half vector, and
+    under a shadow standing still on screen the one-sided region and the blended one around it differ in light, so
+    their border draws the outline (no pixel of the car copied); z1's weight is above 0.5 in 3% of that band. Next
+    builds are judged on whole frames down to the screen bottom (`FSR_WINY=1008`). stream-measure.md, "z1 on the
+    console, and the edge the picture leaves through (run 76)".
   - **The capture of `previous` in HDR is fixed** (run 66): a capture without a frame item no longer makes the
     previous display frame capture image 0, which the injector keeps RGBA8. With it `interp` was judged strictly in
     HDR for the first time: equal in 99.40 to 99.65% of the window's pixels, within one code in 99.95 to 100%

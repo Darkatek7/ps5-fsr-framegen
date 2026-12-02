@@ -3243,3 +3243,51 @@ Any other road, light, vehicle or camera distance (all six captures are one pick
 `ffx-prevz.patch` (the previous frame's kept depth and vectors read by the mask, `FSR_PREVZ=2`) builds and runs in
 `fichain.py` but is not plumbed into the sequence; on the chase scene it does not cure the ghost (test a alone) or helps
 little.
+
+## z1 on the console, and the edge the picture leaves through (run 76)
+
+z1m (`afef2fbb...`, z1 plus `FSR_CAP=pair,disocc,interp FSR_WIN=1152x288 FSR_WINY=944`), HDR, 2026-12-02, the owner
+driving the same pickup in sun; six captures while he drove (taken with `fsr_cap_norebuild`, `out/keep/cap/run76-z1m-*`)
+and two recordings (`out/keep/rec/owner-e/e1`, `e2`, both 60 new frames a second and armed).
+
+- **It runs.** Armed at t=36, lists 3495 words, 5.7 to 7.1 ms; the game held 33.3 to 37 ms a frame. `check-fg.py --hdr`:
+  the mask equals the still-occluder kernel in 100% of the texels where it differs from the one before (28430 to 43213 a
+  capture), interp ok in five of six (99.90 to 100% within one code), FAIL in capture 4 (99.79%, worst 123; as in run
+  75's captures 2 to 4, not looked into). So the console computes what the PC computes.
+- **It does not cure what the owner sees.** Every generated frame of `e2` at 9 s holds, below and beside the car, a
+  horizontal tear across the lower screen, a dark speckled strip (the shadow drawn again lower down) and flat lighter
+  rectangles; the real frames are clean. The captures show the same: a band right below the bumper whose upper edge
+  has the car's lower outline (captures 1 and 2), and lower down a displaced strip with a smear in the plate's colours
+  (capture 4).
+
+What the captures say, two mechanisms; neither needs a property of the vehicle:
+
+- **The edge the picture leaves through.** While driving, the road leaves through the bottom of the screen. The game
+  vector field holds primary entries (scattered from the current frame) only down to the row the bottom row's pixels
+  scatter to, 1296 - |half vector of the bottom row|; below that, every entry is a secondary one (written by
+  `fi_game_motion_vector_field`'s loop along the vector, high priority 1023 minus the primary's), whose half vector is
+  about the co-located one. In capture 4 the primary half vector grows from -86 to -113 render pixels down to render
+  row 1174 (perspective), and from row 1182 on the secondaries hold -88 to -100: the vector jumps by about 25 render
+  pixels (42 display pixels) there. Below that row both frames are sampled with a vector that is too short, in
+  opposite directions, until the current frame's sample leaves the screen: a displaced, doubled strip with a seam.
+  The mask rejects nothing there, so `FSR_STILL`, the hold and `FSR_SHADE` never act on it. The first secondary row
+  is 1182, 1186, 1196 and 1227 in captures 4, 6, 2 and 1 (none inside the window in 3 and 5), display rows 1965 to
+  1995 in the fast ones, where the tear starts in capture 4 and in `e2`. **Every earlier judgement was blind to this
+  band:** the capture window ended at render row 1232, and the PC's score of run 75 counted only pixels with both
+  samples inside the window. The same mechanism is a candidate for "blocky patches at the edge the picture leaves
+  through" at a turn (the release build). ps5-mvfg puts the co-located vector into the field's holes there (arctco's
+  PR #128); here the secondaries already carry about that, so what is missing is a half vector that continues the
+  primary one across that row.
+- **The car's outline below the bumper.** With `FSR_STILL` the mask rejects the previous frame in a region shaped like
+  the car's lower outline (bumper, exhaust tabs) moved down by the half vector; inside it the current sample alone is
+  used, outside it both are blended. Under a shadow that stands still on screen the two samples carry different light,
+  so the border between the one-sided and the two-sided region is a hard edge in the car's outline: what the owner
+  calls the mirror image, though no pixel of the car is copied there. `FSR_SHADE` does not act in that band: in
+  capture 1 (display rows 1868 to 1938) its weight is above 0.5 in 3% of the pixels; its "moved" term is 0.13 on average
+  there (the shadow reaches far down, so the current frame a whole vector further is still shade), "still" 0.62,
+  "flat" 1.0. Its 3 x 3 box two pixels apart is also far smaller than the grain of sunlit asphalt.
+
+z1 is not a candidate. Next: a half vector continuous across the leaving edge, then the light of the place for every
+sample (or a smooth hold), judged on whole frames down to the bottom of the screen, with a capture window that reaches
+it (`FSR_WINY=1008`). Scripts and crops of this run: `out/keep/run76-*.py`, `out/keep/png/run76-*` (not in the
+repository).
