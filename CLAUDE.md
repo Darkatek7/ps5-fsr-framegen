@@ -162,7 +162,9 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   repo, and delete them on the console.
 - Probes: `tools/recon/build.sh file.c out.elf`, inside the SDK container. Their output goes to
   `tools/recon/out/`, which is ignored.
-- `tools/media/compare.py <recording> <out.mp4>` makes the README's comparison from one 60 Hz recording with frame
+- `tools/media/clipstat.py` reads a recording second by second (new frames a second, and whether the generated frames
+  are interpolated or a mix of their neighbours; numpy, so in the `ps5fg-shaders` image; run 72's two faults were
+  found with it). `tools/media/compare.py <recording> <out.mp4>` makes the README's comparison from one 60 Hz recording with frame
   generation on: left the game's own frames held twice, right every frame; it finds which frames are the game's from
   the HUD, frame by frame, and leaves a recording's repeated frames out. Tried on a synthetic clip and on one clip
   of the console's recorder. `--webp` writes the animated WebP the README shows (`assets/comparison.webp`: the owner's
@@ -783,6 +785,31 @@ Still open before anything useful runs:
     fires in the sky where g3 fires (run 69), but worse than g1 on synthetic scenes (h61 3.18 -> 3.80, beside the still
     character; g4, without the motion-compensated test, 11.44 at a moving fence). Not a default; g4b is for the owner
     to judge the shadow while driving. `FSR_STILL=2` changes nothing on the drive captures; unproven.
+  - **The owner's sessions with g4** (runs 71 and 72, 2026-12-02, HDR, six recordings in `out/keep/rec/owner-c/`, read
+    with `tools/media/clipstat.py`). Where the copy was armed and the game at 30, the car's shadow stands still in every
+    frame (`c2` from 20 s, `c3`; his "no longer mirrored"). Two things spoilt the rest, neither of them the hold.
+    **The first minute:** `c1` and `c2` up to 20 s were recorded before the copy was armed (t=41), so FSR had zero
+    vectors and every generated frame is nearly the mean of its neighbours: smeared, several copies of trees and wires
+    at a turn. Known since c7c, never seen by the owner before. **The flip rate:** from t=265 on the game's submissions
+    were 66.7 ms apart for good, two flips each, the flips 33.3 ms apart (`c5`, `c6`: 30 new frames a second in the
+    recording). The display took two refreshes a flip, the game ran at 15, and each generated frame bridged twice the
+    time: his "hands and hair look odd" on foot and "the mirror is back" while driving. Opening and closing LPZ's menu
+    on the still running console brought 33.4 ms back: the rate had gone to 30 Hz behind the routine, which sets it
+    only when frame generation comes on. Who set it is not known; it followed a three-second gap of upscaler calls,
+    and between `c4` and `c5` the game's time of day jumps to evening. Also seen in `c4` (armed, 60 new frames): jagged
+    edges on the swinging arm in generated frames, there with g1 as well (`b3`), milder; whether g4 adds to it the
+    clips do not tell.
+  - **The flip rate watched** (g1r and g4br, run 73, HDR, on foot, 8 minutes). The injector reads the ring of
+    submissions once a second: 16 in a row with frame generation on, two flips each and 60 to 73 ms apart, and it
+    clears `rate_mode`, so the routine's next flip calls `sceVideoOutSetFlipRate(handle, 0)` again (injector only; the
+    routine in the game is unchanged, and has 7 bytes to spare before the copy's hook). `/data/lpz/fsr_rate_stuck`
+    makes the faulty state on purpose. Three rounds, each the same: the state made, noticed after 2 s ("16 submissions 66.7
+    ms apart"), "cured" 3 s later (33.3 to 33.6 ms), and no `flip rate:` line in five minutes of play, a pause menu
+    and LPZ's menu without the trigger. The real trigger has not been met again, so the cure is shown on the made
+    state only. g4br (`FSR_HOLD=1`, g4b's kernels) ran there for the first time: armed at t=36, no failed check, 41 of
+    44 lines all fresh, the list 6.6 to 8.5 ms (g1 5.1 to 6.9 in run 68, other places), late frames 41 to 74% in dense
+    trees at the end; two captures, the HUD not judged (the game showed none). The injector wrote `preset=4` into the
+    config again when the menu closed.
   - **The capture of `previous` in HDR is fixed** (run 66): a capture without a frame item no longer makes the
     previous display frame capture image 0, which the injector keeps RGBA8. With it `interp` was judged strictly in
     HDR for the first time: equal in 99.40 to 99.65% of the window's pixels, within one code in 99.95 to 100%

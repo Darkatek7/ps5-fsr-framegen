@@ -3036,6 +3036,7 @@ undecided capture (3, 4) reads FAIL there; that file is not changed here.
 Not shown: the camera translating (walking forward, driving): the model has rotation only, and a translation of more
 than a few percent of a point's distance shows as misses; the car's chase camera, where a kept image would be used, has
 not been captured with p1. The kept image's use by any pass is still to come.
+
 ## A per-pixel hold (`FSR_HOLD=1`, g4 and g4b; `FSR_STILL=2`)
 
 ### The idea and its source
@@ -3113,3 +3114,66 @@ g4 (`1308d019...`, g1 + `FSR_HOLD=1`, the first rule) and g4b (`4eead5f9...`, th
 
 The 17 synthetic scenes for g4b in full; any capture of water; HDR on a shadow; the plate copy at low speed; cost on the
 console (estimate: `fi_interpolate` 45 more texel loads on gated moving pixels, 0.1 to 0.4 ms at a fast turn).
+
+## The owner's sessions with g4, and the flip rate (runs 71 to 73)
+
+### What the recordings hold (runs 71 and 72, g4, HDR)
+
+Six recordings of one session (`out/keep/rec/owner-c/c1` to `c6`; the log `out/keep/mihawk-run72-g4-owner.txt`), read
+with `tools/media/clipstat.py`: per second the number of new frames, the motion, and for the softer half of the frames
+(the generated ones) their sharpness against the neighbours and their distance from the neighbours' mean.
+
+| clip | what | new frames a second | generated frames | state by the log |
+|---|---|---|---|---|
+| c1 | car on grass, turning | 60 | sharpness 0.71 to 0.91, 0.2 of the motion from the mean: a mix | before the copy was armed (t < 41) |
+| c2 to 19 s | the same | 60 | the same | the same |
+| c2 from 20 s, c3 | road | 60 | 0.93 to 0.99, as far from the mean as a real frame | armed, all fresh |
+| c4 | on foot | 60 | 0.97 to 0.99 | armed |
+| c5 | on foot | 30 | every flip shown for two refreshes | from t=265: submissions 66.7 ms apart |
+| c6 | car | 30 | the same | the same |
+
+- c2 at 12 s and c3 at 8 s: the shadow below the bumper is the same in eight frames in a row (`out/keep/png/run71-*`).
+  With g1 it was sunlit road in every generated frame (run 68).
+- The mix of the first minute is zero vectors: the copy image is cleared and no copy is appended before the ladder has
+  passed. FSR then reprojects nothing and the flow adds little. g1 and v0.2.0 do the same; the owner had not recorded
+  that early before. Not changed here. What could be: no generated frame until the copy is armed.
+- The 30 new frames a second are not the game's load. The log from t=265: `pace` 66.0 to 67.3 ms, `flips/submission` 2
+  throughout, `ms between shown flips` 66.7 where it reads 33.3 in every other log, and the same on the game's
+  "controller disconnected" screen with a list of 3.8 ms. In the recording a new frame comes every second refresh, evenly. So a flip takes two
+  refreshes: the display's flip rate is 30 Hz while `rate_mode` says 60. The routine (`blob.c`) calls
+  `sceVideoOutSetFlipRate` only when `rate_mode` differs from what `fg_on` asks for.
+- The proof on the running console (the owner away, the game on its "controller disconnected" screen, then in play):
+  LPZ's menu opened and closed (`l1+r1+right` for 800 ms; 300 ms is under the combination's 400 ms), and the next
+  lines read 34.0 and 33.4 ms.
+- The cause of the change is open. Before it: `229 with a fresh copy, 86 without` (about 3 s without a call of the
+  upscaler), then 53.5 ms, then 66.6. Between c4 and c5 the game's time of day goes from afternoon to evening.
+
+### The watch (`fsr_rate_tick`, injector, behind `LPZ_FSR`)
+
+Once a second, with stage 5, frame generation on, `rate_mode` 1 and the menu closed: the last 16 intervals of the
+ring of submissions. All of them 60 to 73 ms and two flips each: `rate_mode` is cleared (one four-byte write), the
+routine's next flip sets 60 Hz again. Three seconds later a line says what the pace is now. At most once in 5 s; after
+three tries without effect once a minute (a game that really runs at 15 is asked for 60 Hz it already has).
+`/data/lpz/fsr_rate_stuck`: `fg_on` 0 until the routine has set 30 Hz (`rate_mode` 2), then `fg_on` and `rate_mode` 1
+in one eight-byte write. Nothing in the game's code changes; the routine has no room to grow (4425 bytes at
+0x936A600, the copy's hook at 0x936B750).
+
+Builds (`out/`): g1r `b9e33c9a...` (g1's options and manifest `34c37c5a...`), g4br `2bb74b83...` (g4b's options,
+manifest `40ad1576...`, both hold kernels byte for byte g4b's). Lists 2459 words, list lint ok. The three payloads
+without the define: `097ef177...`, `a47e9215...`, `2f2c94fc...`.
+
+### On the console (run 73, g4br, HDR, on foot, to t=475)
+
+- Armed at t=36, the ladder's seven stages passed, 41 of 44 ten-second lines all fresh (the arming, LPZ's menu, and
+  one line with 26 of 315 lists without a copy and no menu open: not looked into).
+- Three minutes of walking, running, turning, the pause menu and LPZ's menu: no `flip rate:` line.
+- The made state, three times: `test at t=246: 30 Hz left in place ... (the routine set it after 20 ms)`, `t=248: 16
+  submissions 66.7 ms apart, two flips each ...: 60 Hz asked again (time 1)`, `t=251: 33.3 ms between submissions now
+  (rc 0): cured`; the same at t=269 / 271 / 274 and t=310 / 312 / 315 (33.6 ms). The ten-second line over each round
+  reads 37.0 to 37.7 ms, the next 33.3 to 35.2.
+- g4br: the list 6.6 to 8.5 ms after arming, the game 33.3 to 36.4 ms a frame, late 3 to 74% (the last two minutes in
+  dense trees: 35.5 to 37.3 ms between frames, 41 to 74% late, no `flip rate:` line, as it should be).
+- Two captures at 280 and 133 display pixels a frame: border repaired, the HUD not judged (no HUD on screen in the
+  whole session; why is not known).
+
+Not shown: the watch against the real cause (not met again), SDR, and the picture of g4br by eye.

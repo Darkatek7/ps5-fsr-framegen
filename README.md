@@ -132,7 +132,7 @@ table says which and why). Without `-DLPZ_FSR` the payloads are byte for byte th
 |---|---|
 | `lpz/` | LPZ-Framegen, imported with `git subtree` (GPL-3.0-or-later), its comments and log texts translated from Portuguese to English. Changes for FSR are behind `LPZ_FSR`. |
 | `tools/fsr/` | Building FSR's passes for the PS5's GPU, the pass sequence, the hook behind the game's upscaler, the PC reference and the check scripts. |
-| `tools/media/` | The comparison above, from one recording of the console's output. |
+| `tools/media/` | The comparison above, from one recording of the console's output; `clipstat.py` reads a recording second by second (output rate, interpolated or mixed frames). |
 | `tools/recon/` | Read-only probes. |
 | `tools/sdk/`, `tools/radv22/` | Container images for the builds. |
 
