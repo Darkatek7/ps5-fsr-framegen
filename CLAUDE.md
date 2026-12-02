@@ -740,6 +740,26 @@ Still open before anything useful runs:
     upscaler's calls came steadily a few seconds later), 38 of 42 ten-second lines all fresh and the others the
     arming and a pause, two captures at 240 px a frame "HUD left alone" (right and left), the list 5.3 to 6.4 ms,
     the game 33.4 to 35.2 ms a frame, a clean close.
+  - **The owner's drive with g1** (run 68, 2026-12-02, HDR, in sun, about five minutes, three recordings in
+    `out/keep/rec/owner-b/`, crops `out/keep/png/run68-*`): armed, every ten-second line after that fresh, the list 5.1
+    to 6.9 ms, the game 33.4 to 35.1 ms a frame. His verdict: shadow and "mirroring" still broken. **In every generated
+    frame the shadow right below the bumper is sunlit road**, a band about half the road's motion high whose lower edge
+    has the car's outline (his mirror image), and the shadow's body lies displaced below it: with the previous sample
+    rejected, the current sample alone paints it (`b2` at 10 s). **And `FSR_STILL` does not always reject:** at an
+    intersection a faint copy of the plate sits below the bumper in some generated frames (`b1` at 24 s). Cause open;
+    suspects are the rule's length ratio of 0.15 when the car slides a little on screen, its depth condition with a
+    long vehicle, and texels whose field entry is inpainted.
+  - **ps5-mvfg v0.7 has an "FSR3" generator** (arctco's PR #128, opened 2026-12-01 04:45 UTC, 72 minutes after this
+    repository was created; merged the same day). Nothing points to it being taken from here and the method differs:
+    seventeen hand-written GLSL passes on ps5vk (a three-level flow at 480x270, a 1280x720 vector and dual-depth
+    field, one 4K resolve pass, HUD boxes with fixed coordinates), against AMD's own passes through RADV and the
+    game's HUD layer here. It met the same two faults while driving and had cures a day earlier: a velocity test
+    against the car's rear and a per-pixel "screen-stationary shadow hold" gated by depth continuity
+    (`native/m3b3/fsr3/fi_resolve.comp`, `docs/fsr3.md` section 7). The owner: adopt what it does better. Under way:
+    the hold as `FSR_HOLD` (it needs no extra pass and no luma pyramid). Also there and not here: the co-located
+    vector in the field's holes where the picture leaves the screen, a scene-change histogram built on LDS (no
+    `TG_SIZE`), a debug view that tints each pixel by the branch that made it. Its gates read the previous frame's
+    real depth and vectors, which this chain does not keep.
   - **The capture of `previous` in HDR is fixed** (run 66): a capture without a frame item no longer makes the
     previous display frame capture image 0, which the injector keeps RGBA8. With it `interp` was judged strictly in
     HDR for the first time: equal in 99.40 to 99.65% of the window's pixels, within one code in 99.95 to 100%
