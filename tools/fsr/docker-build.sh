@@ -1,6 +1,6 @@
 #!/bin/sh
 # Runs tools/fsr/build.py in the shader container (tools/fsr/Dockerfile), building the image the first time.
-# usage (from anywhere):  tools/fsr/docker-build.sh [fi] [of] [up] [fia] [fih] [fihm] [fie] [fiae] [fihme] [fihe] [fidm] [fiadm] [fisil] [fiasil] [fihp] [fihmp] [fihf] [fihmf] [hc]
+# usage (from anywhere):  tools/fsr/docker-build.sh [fi] [of] [up] [fia] [fih] [fihm] [fie] [fiae] [fihme] [fihe] [fidm] [fiadm] [fisil] [fiasil] [fihp] [fihmp] [fistill] [fiastill] [fisilstill] [fiasilstill] [fihf] [fihmf] [hc] [fis] [fihfs] [fihmfs]
 #                                                                                             -> out/fsr/
 # fia: the interpolation's pyramid passes and their readers with the pyramid as one mip-less image (ffx-atlas.patch).
 # fisil, fiasil: fi_disocclusion_mask of fidm, fiadm with ffx-sil.patch (FSR_SIL=1).

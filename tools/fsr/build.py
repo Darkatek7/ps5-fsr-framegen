@@ -4,7 +4,7 @@
 them LPZ's sequence builder would accept.
 
   tools/fsr/docker-build.sh            every pass
-  tools/fsr/docker-build.sh fi of      only these groups (fi, of, up; fia, fih, fihm, fie, fiae, fihme, fihe, fidm, fiadm, fisil, fiasil, fistill, fiastill, fisilstill, fiasilstill, fihp, fihmp, fihf, fihmf, hc only when named)
+  tools/fsr/docker-build.sh fi of      only these groups (fi, of, up; fia, fih, fihm, fie, fiae, fihme, fihe, fidm, fiadm, fisil, fiasil, fistill, fiastill, fisilstill, fiasilstill, fihp, fihmp, fihf, fihmf, fis, fihfs, fihmfs, hc only when named)
   FSR_SDK_DIR, FSR_OUT_DIR    other directories than out/ffx-sdk, out/fsr (relative: to the repo); docker-build.sh
                               does not pass them on, so give them to its docker run with -e
 
@@ -34,7 +34,9 @@ frame rejected where its sample lands on something that stands still on screen):
 are fi_interpolate with the previous frame's HUD coverage as well (ffx-hudprev.patch on top of the HUD patch):
 <pass>_atlas_hudprev for the console (FSR_HUDPREV=1), <pass>_hudprev for the PC; "fihf" and "fihmf" add ffx-hudfall.patch
 (the current frame's pixel in the pockets between the HUD and the screen's edge): <pass>_atlas_hudfall (FSR_HUDFALL=1) and
-<pass>_hudfall. "hc" is this directory's own GLSL kernels (*.comp), each <name>.* in
+<pass>_hudfall. "fis", "fihmfs" and "fihfs" add ffx-shadow.patch (the zero-motion hypothesis where
+shadow_decide.comp found the picture standing still under moving vectors: a car's shadow): <pass>_shadow (PC, no HUD),
+<pass>_hudfall_shadow (PC) and <pass>_atlas_hudfall_shadow (console, FSR_SHADOW=1). "hc" is this directory's own GLSL kernels (*.comp), each <name>.* in
 the output, with its push constants.
 
 Output: out/fsr/<pass>.{spv,json,txt,bin,cache} and a table. The exit status is 0 only if every pass is accepted.
@@ -127,6 +129,13 @@ GROUPS['fisilstill'] = dict(GROUPS['fisil'], suffix='_dm_sil_still', patch=('ffx
                             defs=GROUPS['fisil']['defs'] + STILL)
 GROUPS['fiasilstill'] = dict(GROUPS['fiasil'], suffix='_atlas_dm_sil_still',
                              patch=('ffx-atlas.patch', 'ffx-dm.patch', 'ffx-sil.patch', 'ffx-still.patch'), defs=GROUPS['fiasil']['defs'] + STILL)
+# fi_interpolate with the zero-motion hypothesis where tools/fsr/shadow_decide.comp found the picture standing still on
+# screen under moving vectors (ffx-shadow.patch, on top of the others): fis, <pass>_shadow (PC, mip chain, no HUD);
+# fihmfs, <pass>_hudfall_shadow (PC, on the HUD fallback kernel); fihfs, <pass>_atlas_hudfall_shadow (console); FSR_SHADOW=1
+SHADOW = ['-DFFX_FRAMEINTERPOLATION_STILL_SHADOW=1']
+GROUPS['fis'] = dict(GROUPS['fi'], name='fi', suffix='_shadow', patch='ffx-shadow.patch', optional=True, defs=GROUPS['fi']['defs'] + SHADOW, only=['pass'])
+GROUPS['fihfs'] = dict(GROUPS['fihf'], suffix='_atlas_hudfall_shadow', patch=GROUPS['fihf']['patch'] + ('ffx-shadow.patch',), defs=GROUPS['fihf']['defs'] + SHADOW)
+GROUPS['fihmfs'] = dict(GROUPS['fihmf'], suffix='_hudfall_shadow', patch=GROUPS['fihmf']['patch'] + ('ffx-shadow.patch',), defs=GROUPS['fihmf']['defs'] + SHADOW)
 GROUPS['hc'] = dict(glsl=True, optional=True)             # tools/fsr/*.comp
 RADV_ENV = dict(RADV_PERFTEST='cswave32', RADV_FORCE_FAMILY='navi21')
 

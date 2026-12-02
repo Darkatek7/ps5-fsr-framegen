@@ -1,0 +1,98 @@
+#version 450
+// SPDX-License-Identifier: GPL-3.0-or-later
+// FSR_SHADOW=1 of tools/fsr/sequence.py (tools/fsr/ffx-shadow.patch reads what this writes): where does the picture stand
+// still on screen although the game's vectors there move? A car's shadow in a chase camera lies on the road and moves
+// with the car, while the road's vectors say it comes towards the camera; fi_interpolate then samples the previous frame
+// half the vector one way and the current one half the vector the other, and the shadow is drawn twice, displaced or not
+// at all. Nothing in FSR's inputs says that the shadow does not move with the road, so this decides it from the two
+// frames, per block of 16 x 16 display pixels, on the optical flow's luma pyramids (level 4, a mean over 16 x 16 pixels,
+// and level 3 for a finer check), where the road's grain is averaged away. Luma is compared as 16 log2(luma + 8):
+// illumination is a factor, and in HDR the pyramid holds the PQ signal, which is near logarithmic already.
+// A block q (its centre in display pixels), v the current frame's dilated vector there (display pixels, to the previous
+// frame), h = v / 2, Lp and Lc the two frames' level-4 luma (bilinear where between texels):
+//   e0 = |Lp(q) - Lc(q)|                       the block is the same in both frames
+//   D  = max |Lp(q + h) - z|, |Lc(q - h) - z|   z = (Lp(q) + Lc(q)) / 2: a game-path sample lands on other content
+//   rg = mean |Lc(q) - Lp(q + v)|, |Lp(q) - Lc(q - v)|   the game's vector does not explain the frames at q
+// (samples off the picture left out). Score = (D above max(4, 2 e0)) * (rg above max(4, 2 e0)) * (|v| above 16), each a
+// ramp of 4 (8 for |v|) units, and 0 where e0 > 6, where a level-3 texel of the block differs by more than 8, or where a
+// dilated vector inside the block is shorter than half of v (a thing standing still on screen in the block itself: a
+// character's edge, the car; FSR's own path handles those). The 3 x 3 mean of the score m gives w = sat(2.5 m - 0.75).
+// Output, one 32-bit word a block in a buffer (row pitch: the grid's width rounded up to 64 words), bytes R = 255 w, G and
+// B = the previous and the current frame's level-4 luma, which fi_interpolate filters bilinearly itself (one more texture
+// would not fit its descriptor table; a buffer does). The pyramids: the history variant's own and the one before it
+// (sequence.py's PYR[h], PYR[(h + 2) % 3]). Thresholds set on the PC (tools/fsr/stream-measure.md, "The car's shadow").
+// Built by tools/fsr/build.py (group "hc") into out/fsr/shadow_decide.*.
+#extension GL_EXT_samplerless_texture_functions : require
+layout(local_size_x = 8, local_size_y = 4) in;     // one wave of 32: a group of more needs TG_SIZE for its barrier
+layout(binding = 0) uniform utexture2D prev4;
+layout(binding = 1) uniform utexture2D cur4;
+layout(binding = 2) uniform utexture2D prev3;
+layout(binding = 3) uniform utexture2D cur3;
+layout(binding = 4) uniform texture2D dilated_mv;
+layout(binding = 5, std430) writeonly buffer Decision { uint decision[]; } rw_decision;
+// six push dwords, every one used (hud_keep.comp says why): render size, display size, the decision grid's size
+layout(push_constant) uniform Params { int rw, rh, dw, dh, gw, gh; } pc;
+
+shared float s_score[60];                   // the group's 8 x 4 blocks and a border of one: 10 x 6
+
+float lg(uint x) { return 16.0 * log2(float(x) + 8.0); }
+// texels clamped to the image (the grid is a row or column larger where the display is no multiple of 16)
+float l4(bool p, ivec2 t) {
+	t = clamp(t, ivec2(0), textureSize(prev4, 0) - 1);
+	return lg(p ? texelFetch(prev4, t, 0).r : texelFetch(cur4, t, 0).r);
+}
+// bilinear on the log values at display position x (texel centres at 16 i + 8); on: inside the picture
+float bil4(bool p, vec2 x, out bool on) {
+	vec2 f = x / 16.0;
+	on = f.x >= 0.0 && f.y >= 0.0 && f.x < float(pc.gw) && f.y < float(pc.gh);
+	f -= 0.5;
+	ivec2 i = ivec2(floor(f)); vec2 a = f - vec2(i);
+	return mix(mix(l4(p, i), l4(p, i + ivec2(1, 0)), a.x), mix(l4(p, i + ivec2(0, 1)), l4(p, i + ivec2(1, 1)), a.x), a.y);
+}
+vec2 vec_at(vec2 x) {                       // the dilated vector at display position x, in display pixels
+	ivec2 t = clamp(ivec2(x * vec2(pc.rw, pc.rh) / vec2(pc.dw, pc.dh)), ivec2(0), ivec2(pc.rw - 1, pc.rh - 1));
+	return texelFetch(dilated_mv, t, 0).xy * vec2(pc.dw, pc.dh);
+}
+
+float score(ivec2 b) {
+	b = clamp(b, ivec2(0), ivec2(pc.gw - 1, pc.gh - 1));
+	vec2 q = vec2(b) * 16.0 + 8.0;
+	vec2 v = vec_at(q), h = 0.5 * v;
+	float vm = length(v);
+	bool still_in = false;
+	for (int k = 0; k < 5; k++) {
+		vec2 o = k == 4 ? vec2(0.0) : vec2((k & 1) != 0 ? 7.2 : -7.2, (k & 2) != 0 ? 7.2 : -7.2);
+		still_in = still_in || length(vec_at(q + o)) < 0.5 * vm;
+	}
+	float lp = l4(true, b), lc = l4(false, b), z = 0.5 * (lp + lc), e0 = abs(lp - lc);
+	float e1 = 0.0;
+	for (int k = 0; k < 4; k++) {
+		ivec2 t = clamp(2 * b + ivec2(k & 1, k >> 1), ivec2(0), textureSize(prev3, 0) - 1);
+		e1 = max(e1, abs(lg(texelFetch(prev3, t, 0).r) - lg(texelFetch(cur3, t, 0).r)));
+	}
+	bool op, oc, owp, owc;
+	float gp = bil4(true, q + h, op), gc = bil4(false, q - h, oc);
+	float D = max(op ? abs(gp - z) : 0.0, oc ? abs(gc - z) : 0.0);
+	float wp = bil4(true, q + v, owp), wc = bil4(false, q - v, owc);
+	float n = float(owp) + float(owc);
+	float rg = ((owp ? abs(lc - wp) : 0.0) + (owc ? abs(lp - wc) : 0.0)) / max(n, 1.0);
+	float lim = max(4.0, 2.0 * e0);
+	float s = clamp((rg - lim) / 4.0, 0.0, 1.0) * clamp((D - lim) / 4.0, 0.0, 1.0) * clamp((vm - 16.0) / 8.0, 0.0, 1.0);
+	return (still_in || e0 > 6.0 || e1 > 8.0) ? 0.0 : s;
+}
+
+void main() {
+	ivec2 g0 = ivec2(gl_WorkGroupID.xy) * ivec2(8, 4) - 1;
+	uint t = gl_LocalInvocationID.y * 8u + gl_LocalInvocationID.x;
+	s_score[t] = score(g0 + ivec2(t % 10u, t / 10u));
+	if (t < 28u) s_score[t + 32u] = score(g0 + ivec2((t + 32u) % 10u, (t + 32u) / 10u));
+	barrier();
+	ivec2 l = ivec2(gl_LocalInvocationID.xy), b = ivec2(gl_GlobalInvocationID.xy);
+	if (b.x >= pc.gw || b.y >= pc.gh) return;
+	float m = 0.0;
+	for (int dy = 0; dy < 3; dy++)
+		for (int dx = 0; dx < 3; dx++) m += s_score[(l.y + dy) * 10 + l.x + dx];
+	float w = clamp(2.5 * (m / 9.0) - 0.75, 0.0, 1.0);
+	ivec2 bt = min(b, textureSize(prev4, 0) - 1);
+	rw_decision.decision[b.y * ((pc.gw + 63) & ~63) + b.x] = uint(w * 255.0 + 0.5) | (texelFetch(prev4, bt, 0).r << 8) | (texelFetch(cur4, bt, 0).r << 16);
+}

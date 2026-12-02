@@ -1,0 +1,106 @@
+Changes to AMD FidelityFX SDK v2.4.0's FSR shader sources (MIT, see the SDK's docs/license.md), on top of
+ffx-glslang.patch, with or without ffx-atlas.patch, ffx-hud.patch, ffx-hudprev.patch and ffx-hudfall.patch (and the
+others; its hunks are elsewhere). tools/fsr/build.py applies this to the SDK only when one of the groups "fis",
+"fihfs" or "fihmfs" is asked for (FSR_SHADOW=1).
+
+fi_interpolate where the picture stands still on screen although the game's vectors move. Driving in the chase camera,
+the car's shadow lies on the road and moves with the car, while the game's vectors there are the road's (50 to 140
+display pixels a frame): fi_interpolate samples the previous frame at p + v/2 and the current one at p - v/2, so in a
+band of |v|/2 on both sides of the shadow's edge one sample is in the shadow and the other in the light (the edge drawn
+twice), and a shadow shorter than the motion is lost or displaced. Nothing in the vectors or the depth says that the
+shadow does not move with the road. tools/fsr/shadow_decide.comp decides it per block of 16 x 16 display pixels from the
+optical flow's luma pyramids and writes one word a block (the weight w and the two frames' level-4 luma) into a
+buffer. Here, where w > 0: of the game path's two samples, the one whose low-pass luma matches what stands still at this
+pixel (within 3 units of 16 log2(luma + 8)) is taken alone; where neither does, the blend of the two frames at this
+pixel (the zero-motion hypothesis). Mixed in by w; the inpainting weight is reduced by as much. One more binding,
+r_still_shadow, a storage buffer (binding 11 of the pass). Measured: stream-measure.md, "The car's shadow (FSR_SHADOW=1)".
+Everything is behind FFX_FRAMEINTERPOLATION_STILL_SHADOW; without it the shaders preprocess to the same text. Only
+fi_interpolate changes.
+
+diff --git a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h
+--- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h
++++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h
+@@ -166,2 +166,40 @@ void computeInterpolatedColor(FfxUInt32x2 iPxPos, out FfxFloat32x3 fInterpolated
+         fInterpolatedColor = ffxLerp(ofColor, fInterpolatedColor, ffxSaturate(fGameMvBias));
++
++#if defined(FFX_FRAMEINTERPOLATION_BIND_SRV_STILL_SHADOW)
++        // Where shadow_decide.comp found the picture standing still on screen under moving vectors (w > 0), the game path's
++        // two samples are not where this content is. Of them, the one whose low-pass luma matches the content that stands
++        // here (z, the mean of both frames' level-4 luma at this pixel, compared as 16 log2(luma + 8)) within 3 is taken
++        // alone: one frame's sample, sharp, in the right light (at a shadow's edge one sample is in the shadow and the other
++        // in the light). Where neither matches (inside a shadow shorter than the motion both lie outside it), the blend of
++        // the two frames at this pixel, the zero-motion hypothesis. Mixed in by w, and that much less inpainting.
++        {
++            const FfxFloat32x3 fStill = SampleStillShadow(fUvInScreenSpace);
++            if (fStill.x > 0.0f)
++            {
++                const FfxFloat32x2 fHalf = gameMv.fMotionVector * fUvLetterBoxScale;
++                const FfxFloat32   fZ    = 8.0f * (log2(fStill.y + 8.0f) + log2(fStill.z + 8.0f));
++                FfxFloat32 fErrPrev = 1.0e9f;
++                FfxFloat32 fErrCurr = 1.0e9f;
++                if (fDisocclusionFactor.x > 0.0f && fPrevColorGame.fBilinearWeightSum > 0.0f)
++                {
++                    fErrPrev = abs(16.0f * log2(SampleStillShadow(fUvInScreenSpace + fHalf).y + 8.0f) - fZ);
++                }
++                if (fDisocclusionFactor.y > 0.0f && fCurrColorGame.fBilinearWeightSum > 0.0f)
++                {
++                    fErrCurr = abs(16.0f * log2(SampleStillShadow(fUvInScreenSpace - fHalf).z + 8.0f) - fZ);
++                }
++                FfxFloat32x3 fStillColor;
++                if (ffxMin(fErrPrev, fErrCurr) < 3.0f)
++                {
++                    fStillColor = (fErrPrev <= fErrCurr) ? fPrevColorGame.fRaw : fCurrColorGame.fRaw;
++                }
++                else
++                {
++                    fStillColor = 0.5f * (LoadPreviousBackbuffer(FfxInt32x2(iPxPos)) + LoadCurrentBackbuffer(FfxInt32x2(iPxPos)));
++                }
++                fInterpolatedColor = ffxLerp(fInterpolatedColor, fStillColor, fStill.x);
++                fInPaintingWeight *= 1.0f - fStill.x;
++            }
++        }
++#endif
+     }
+diff --git a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h
+--- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h
++++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h
+@@ -301,2 +301,30 @@ SamplerState s_LinearClamp FFX_DECLARE_SAMPLER(0);
+ 
++#if defined(FFX_FRAMEINTERPOLATION_BIND_SRV_STILL_SHADOW)
++    // tools/fsr/shadow_decide.comp's decision, one 32-bit word per block of 16 x 16 display pixels, rows of the grid's
++    // width rounded up to 64 words: byte 0 the weight of the zero-motion hypothesis (the picture stands still on screen
++    // here although the game's vectors move: a car's shadow) times 255, bytes 1 and 2 the previous and the current
++    // frame's luma (the optical flow's pyramid, level 4). A buffer, not a texture: one more texture would not fit the
++    // pass's descriptor table. Filtered here as the texture unit would (texel centres at 16 i + 8, clamped to the edge).
++    StructuredBuffer<FfxUInt32> r_still_shadow FFX_DECLARE_SRV(FFX_FRAMEINTERPOLATION_BIND_SRV_STILL_SHADOW);
++
++    FfxFloat32x3 LoadStillShadow(FFX_PARAMETER_IN FfxInt32x2 iPos)
++    {
++        const FfxInt32x2 iGrid = (FfxInt32x2(DisplaySize()) + 15) / 16;
++        const FfxInt32x2 iAt   = clamp(iPos, FfxInt32x2(0, 0), iGrid - FfxInt32x2(1, 1));
++        const FfxUInt32  uWord = r_still_shadow[iAt.y * ((iGrid.x + 63) & ~63) + iAt.x];
++        return FfxFloat32x3(FfxFloat32(uWord & 0xffu), FfxFloat32((uWord >> 8) & 0xffu), FfxFloat32((uWord >> 16) & 0xffu));
++    }
++
++    // x: the weight (0..1), y and z: the two frames' luma (0..255), bilinear at fUv (0..1 over the display)
++    FfxFloat32x3 SampleStillShadow(FFX_PARAMETER_IN FfxFloat32x2 fUv)
++    {
++        const FfxFloat32x2 fPos = fUv * FfxFloat32x2(DisplaySize()) / 16.0f - 0.5f;
++        const FfxInt32x2   iPos = FfxInt32x2(floor(fPos));
++        const FfxFloat32x2 fA   = fPos - FfxFloat32x2(iPos);
++        const FfxFloat32x3 fRes = ffxLerp(ffxLerp(LoadStillShadow(iPos), LoadStillShadow(iPos + FfxInt32x2(1, 0)), fA.x),
++                                          ffxLerp(LoadStillShadow(iPos + FfxInt32x2(0, 1)), LoadStillShadow(iPos + FfxInt32x2(1, 1)), fA.x), fA.y);
++        return FfxFloat32x3(fRes.x / 255.0f, fRes.y, fRes.z);
++    }
++#endif
++
+ #ifdef FFX_FRAMEINTERPOLATION_BIND_SRV_DILATED_MOTION_VECTORS
+diff --git a/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_pass.hlsl b/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_pass.hlsl
+--- a/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_pass.hlsl
++++ b/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_pass.hlsl
+@@ -34,2 +34,5 @@
+ #define FFX_FRAMEINTERPOLATION_BIND_UAV_INPAINTING_MASK                         1
++#if defined(FFX_FRAMEINTERPOLATION_STILL_SHADOW)
++#define FFX_FRAMEINTERPOLATION_BIND_SRV_STILL_SHADOW                            11
++#endif
+ 
