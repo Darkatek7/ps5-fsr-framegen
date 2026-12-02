@@ -123,11 +123,12 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   mask's off-screen test on the half vector), `FSR_SIL=1` on top of that (`ffx-sil.patch`: where no current-frame
   pixel reached a texel, the mask's depth estimate comes from the field entry, against the contour line beside the
   character), `FSR_STILL=1` (`ffx-still.patch`, with `FSR_DM=1`: the mask rejects the previous frame where its sample
-  lands on something that stands still on screen, against the copy of the car's rear on the road; PC only so far),
+  lands on something that stands still on screen, against the copy of the car's rear on the road; the kernel ran on
+  the console, the picture while driving is not judged there),
   `FSR_SHADOW=1` (with `FSR_HUDFALL=1` and the optical flow: `shadow_decide.comp` decides per 16 x 16 block on the
   flow's luma pyramids where the picture stands still under moving game vectors, the car's shadow, and
   `ffx-shadow.patch` makes `fi_interpolate` take the matching game sample or the blend there; capture stage `shadow`;
-  PC only so far),
+  ran on the console and fires on foot where it should not, see "The car's shadow" under "Still open"),
   `FSR_BORDER=repair` (`border_repair.comp`: the game frames' dark
   outer two rows and columns replaced by the third at the start of every list; not with `FSR_EDGE` or
   `FSR_INSET`; `check-border.py`) and `FSR_OF=lite` or `off` (the optical flow without level 0's search and
@@ -712,7 +713,15 @@ Still open before anything useful runs:
     at the HUD layer (drive-2 with a layer over the minimap). Found on the way:
     a capture copies the inpainting mask after its second run of `fi_interpolate`, since `fi_inpainting` sets it to 1
     where it inpaints. Builds g2m
-    and g2 (`out/fsrtest_g2_READY.txt`); stream-measure.md, "The car's shadow".
+    and g2 (`out/fsrtest_g2_READY.txt`); stream-measure.md, "The car's shadow". **On the console** (run 65,
+    g2i with `FSR_CAP=shadow,interp`, HDR, 26 minutes on foot): it runs (a 16-binding pass with a 768-byte table and
+    a structured buffer over a raw image binding), `shadow_decide` 0.06 ms, `fi_interpolate` +0.02 to 0.03 ms, the
+    decision equal to the PC's where the window lets the PC compute it, and the console's picture follows the
+    decision (100% of the pixels where it matters, never the picture without). **But it fires on foot and does harm
+    there**: in the gaps of a railing at a fast turn (a smudged copy of a post), on the running character's shorts
+    and shirt hem (light blobs), never on a shadow (overcast; running ground motion sits at the 16-pixel gate). g2
+    is not a candidate as it is. The check's `shadow` stage compared blocks whose vector taps lie outside the
+    captured window (one false FAIL of eleven), and `interp` could not be judged strictly (the 8-bit `previous`).
   - **v0.2.0 in SDR** (run 63, h10, two sessions of about 5 minutes): no HDR line, the ladder passed twice, armed
     at t=36, every line in play fresh, the list 5.6 to 6.1 ms, the game 33.3 to 34.0 ms a frame; three captures at a
     fast turn "HUD left alone", the border repaired; screenshots normal. The owner's "the ground mirrors completely"

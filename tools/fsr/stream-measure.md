@@ -2470,3 +2470,41 @@ What each run must show: `out/fsrtest_g2_READY.txt`.
 - **Other content that stands still on screen while the vectors move:** the shadows of other vehicles driving alongside,
   the shadow of a character the camera follows, clouds' shadows, screen-space effects.
 - **The thresholds** (4, 6, 8 units, the vote 2.5 / 0.75, the pick tolerance 3) were set on these captures.
+
+### On the console (run 65, g2i, 2026-12-02; `out/keep/check-fg-run65-*.txt`, `analyse-run65-*.txt`, `zeroctl-run65-*.txt`)
+
+g2i is g2 with `FSR_CAP=shadow,interp FSR_WIN=2304x208 FSR_WINY=944 FSR_PROF=1` (a 320-row window with both stages
+needs 231 MiB of images; 208 rows 218.4; list 3533 words). One session of 26.6 minutes in HDR, on foot, 51115
+generated frames, one close.
+
+- **It runs.** The first log line names `FSR_SHADOW=1`, the ladder passed, armed at t=51 (g1m in run 64: t=54; the
+  profile build's loop is slower), every 10-second line in play all fresh, no failed check, no mode-guard fallback.
+  LPZ's menu three times, a pause of 25 s, Balanced for 30 s and back to FSR 3 (armed again by itself): all recovered.
+  So a pass with 16 bindings and a 768-byte descriptor table, and a structured buffer over LPZ's raw image binding,
+  work as the sequence builder emits them.
+- **Cost** (`check-prof-run65-*.txt`, standing / turning; g1m in run 64 behind the slash): the list 6.13 / 6.42 ms
+  (6.07 / 6.45), `shadow_decide` 0.057 / 0.063 ms, `fi_interpolate` 2.340 / 2.436 ms (2.306 / 2.420).
+- **The decision equals the PC's where the PC can compute it.** The build captures the dilated vectors for the window
+  only, and check-fg compared blocks whose vector taps lie outside it: every mismatch outside block rows 100 to 117
+  is one-sided (the console fired, the PC 0), and one capture of eleven failed the stage by that alone (rule 99.03%).
+  Inside those rows console and PC agree in ten captures; in the eleventh five blocks of one cluster differ by 3 to 4
+  codes of the weight, both sides fired. "luma" 100% in every capture. The check's stage has to learn the window.
+- **`fi_interpolate` reads the decision.** With the decision's weight zeroed on the PC and the stage run again, the
+  two PC pictures differ by more than 4 codes in 37 to 26192 pixels a capture (six captures); there the console is
+  within 2 codes of the picture with the decision in 100% (99.98% once) and never within 2 of the other.
+- **`interp` could not be judged strictly:** `previous` is a capture image in this build, which the injector keeps
+  RGBA8 in HDR (the fallback named under "Open: the interpolation's flow vector field in HDR" in CLAUDE.md), and
+  check-fg stops on it. With the frame widened to ten bits again: within one code in 95.8 to 99.8% of the pixels,
+  within two in 99.97% and more; rounding the current frame as well takes within-one from 97.7 to 84.7% on one
+  capture, so the rounding is of that size. In fired blocks the worst difference is 2 to 3 codes.
+- **Where the rule fired: never on a shadow, and it does harm where it did.** Overcast for most of the session; while
+  running the ground moves 15 to 18 display pixels a frame, at the rule's 16-pixel gate. It fired at a fast turn on
+  the deck (190 to 200 px a frame; 157 and 468 blocks, 12 and 158 of them in the window) in the gaps of a railing and
+  beside its posts, on the character's shirt hem and shorts while running (87 blocks at 40 px a frame), on a bollard
+  and on crates. Seen in crops of the console's picture against the PC's with the decision zeroed
+  (`out/keep/run65-scripts/crops.py`): a faint smudged copy of a post in a gap of the railing, and light blobs on the
+  shorts and at the shirt's edge. On the PC the six on-foot captures were "unchanged": they had no fast turn at a
+  railing and no close view of the running character's hip in them.
+- **So g2 is not a candidate as it is**: it adds faults on foot, where v0.2.0 and g1 have none of that kind, for a
+  cure nobody has seen on the console. g1 stays the build in the Payload Manager.
+- The close: the game shut down normally, the launcher sent boot3 again as always (both killed), the console answered.
