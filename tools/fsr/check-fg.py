@@ -249,7 +249,7 @@ class Capture:
             if 'item' not in e: continue                  # not of the chain: the copy's images, the flip read (check-copy.py)
             n = e['item']
             if n not in self.items:
-                r = rec.res[e['resource']]
+                r = rec.res[e['resource'] if e['resource'] in rec.res else fgcap.ITEMS[n][0]]   # g2's luma_prev_*: now shadow_luma's
                 proto = np.zeros((ah, aw, 4), np.float16) if n.startswith('pyramid_') else \
                     np.zeros((e['h'], e['w'], 1), np.uint32) if isinstance(r, ref.Buf) else r.levels[0]   # FSR_SHADOW's decision
                 self.items[n] = Item(n, proto)
@@ -346,6 +346,10 @@ def judge(rec, cap, stage, counters, log):
             same = np.ones(p.shape[:2], bool)
             for r, _ in runs[1:]: same &= (p.view(np.uint8) == flat(r[n]).view(np.uint8)).all(-1)
             m = it.known & ~grow(~same, MARGIN) if len(runs) > 1 else it.known.copy()
+            if rule == 'shadow':                           # only blocks whose every vector tap the capture has (see shadow_determined)
+                det = shadow_determined(cap)
+                m &= det
+                log('   %-40s %d blocks determined: every dilated vector they and their 3 x 3 neighbours read is in the capture' % ('', det.sum()))
             con, pc = it.a[m], p[m]
             masks[n] = m
             extra = ''
@@ -376,6 +380,8 @@ def judge(rec, cap, stage, counters, log):
         k = p.known & c.known
         (pa, top), ca = rgb(p.a[k]), rgb(c.a[k])[0]
         if (np.abs(pa - ca).max(-1) > 2 * top / 255).mean() < 0.05: notes.append('the two frames are nearly equal')
+    if stage == 'shadow':
+        verdict = shadow_pairs(cap, log, verdict, notes)
     if stage == 'disocc':
         verdict = mask_variant(rec, cap, counters, masks['disocclusion_mask'], r0['disocclusion_mask'], log, verdict)
     if stage == 'ofield':                                  # either its rule against lavapipe or check-fi.py's test
@@ -419,6 +425,83 @@ def flow_mode(cap, of, log):
     v = 'FAIL' if odd.any() else 'ok' if moving.sum() >= LIMITS['min_moving'] else 'inconclusive'
     log('   -> %s%s' % (v, '' if v != 'inconclusive' else ' (too few moving blocks to tell a lite flow from a full one)'))
     return v
+
+
+def shadow_determined(cap):
+    """FSR_SHADOW=1: the decision's blocks (rows of the item; the grid's width, the padding columns left out) that the
+    capture determines. shadow_decide reads the dilated vectors at five taps of every block (its centre and +-7.2 display
+    pixels diagonally, each the render texel under it) and votes over the 3 x 3 neighbours (clamped to the grid): a block
+    is determined only if all 45 taps lie in the captured part of the dilated vectors. The pass on the PC fills the rest
+    three ways, and three fills that agree on a weight of 0 prove nothing (run 65: every disagreement outside the window's
+    block rows was one-sided, the console fired and the PC did not)."""
+    W, H = cap.M['width'], cap.M['height']
+    RW, RH = cap.M['render']
+    gw, gh = -(-W // 16), -(-H // 16)
+    dk = cap.items['dilated_motion_vectors'].known
+    f = np.float32
+    by, bx = np.mgrid[0:gh, 0:gw]
+    qx, qy = (bx * 16 + 8).astype(f), (by * 16 + 8).astype(f)
+    tap = np.ones((gh, gw), bool)
+    for k in range(5):
+        ox = 0 if k == 4 else (7.2 if k & 1 else -7.2); oy = 0 if k == 4 else (7.2 if k & 2 else -7.2)
+        tx = np.clip(((qx + f(ox)) * f(RW) / f(W)).astype(np.int64), 0, RW - 1)       # ivec2(x * vec2(rw, rh) / vec2(dw, dh))
+        ty = np.clip(((qy + f(oy)) * f(RH) / f(H)).astype(np.int64), 0, RH - 1)
+        tap &= dk[ty, tx]
+    tp = np.pad(tap, 1, mode='edge')
+    det = np.all([tp[1 + dy:1 + dy + gh, 1 + dx:1 + dx + gw] for dy in (-1, 0, 1) for dx in (-1, 0, 1)], 0)
+    it = cap.items['still_shadow']
+    out = np.zeros(it.known.shape, bool)
+    out[:gh, :gw] = det
+    return out
+
+
+def frame_luma_levels(a, known):
+    """Levels 3 and 4 of a captured frame's luma as FSR's optical flow makes them (of_prepare_luma with transfer function 0:
+    floor(255 (0.2126 r + 0.7152 g + 0.0722 b)) a pixel, float32 in that order; level l the floor of the mean over 2^l x
+    2^l pixels), and which texels the capture has whole."""
+    c, top = rgb(a)
+    f = np.float32
+    c = c.astype(f) / f(top)
+    l0 = np.floor((f(0.2126) * c[..., 0] + f(0.7152) * c[..., 1] + f(0.0722) * c[..., 2]) * f(255)).astype(np.int64)
+    out = {}
+    for l in (3, 4):
+        b = 1 << l
+        h, w = l0.shape[0] >> l, l0.shape[1] >> l
+        s = l0[:h * b, :w * b].reshape(h, b, w, b)
+        out[l] = ((s.sum(axis=(1, 3)) >> (2 * l)), known[:h * b, :w * b].reshape(h, b, w, b).all(axis=(1, 3)))
+    return out
+
+
+def shadow_pairs(cap, log, verdict, notes):
+    """FSR_SHADOW=1: are the luma levels shadow_decide read those of the frames fi_interpolate blends? The decision's
+    rule above compares the console with the PC on the same inputs and cannot tell; on the console (run 65) the "previous"
+    levels, the optical flow's pyramid of the history variant before, were a frame or more older than the previous frame
+    in 8 of 11 captures. Where a capture has the frames ('previous' and 'current', the interp stage's), their levels 3 and
+    4 are made here from them and compared with the captured luma_prev_* and luma_cur_*: equal, or within 1 where the
+    previous frame was captured 8-bit in HDR (builds before the fix of sequence.py's capture image)."""
+    if not all(n in cap.items for n in ('previous', 'current')):
+        log('   luma pairs: the capture has no frames (the interp stage\'s): not checked'); return verdict
+    for which, frame in (('prev', 'previous'), ('cur', 'current')):
+        it = cap.items[frame]
+        if not it.known.any(): continue
+        c10 = rgb(it.a[it.known])[0] if HDR and it.a.dtype == np.uint32 else None
+        # an 8-bit capture of a 10-bit frame, read as such or widened again (every code rint(v 1023 / 255) of an 8-bit v)
+        rough = HDR and (c10 is None or bool((np.rint(np.rint(c10 * 255.0 / 1023) * 1023 / 255) == c10).all()))
+        lv = frame_luma_levels(it.a, it.known)
+        for l in (3, 4):
+            want, k = lv[l]
+            got = cap.items['luma_%s_%d' % (which, l)]
+            g = got.a.reshape(got.a.shape[:2]).astype(np.int64)[:want.shape[0], :want.shape[1]]
+            k = k & got.known[:want.shape[0], :want.shape[1]]
+            if k.sum() < 100: notes.append('luma pairs: %s level %d: %d texels' % (which, l, k.sum())); continue
+            d = np.abs(g[k] - want[k])
+            share = (d <= (1 if rough else 0)).mean()
+            ok = share >= 0.999
+            log('   luma pairs: luma_%s_%d against the captured %s frame: %d texels, equal %.4f%%, within 1 %.4f%%, mean |d| %.2f%s  %s' % (
+                which, l, frame, k.sum(), 100 * (d == 0).mean(), 100 * (d <= 1).mean(), d.mean(),
+                ' (8-bit capture of a 10-bit frame: within 1 is the rule)' if rough else '', 'ok' if ok else 'FAIL: shadow_decide read another frame'))
+            if not ok: verdict = 'FAIL'
+    return verdict
 
 
 def mask_variant(rec, cap, counters, m, mine, log, verdict):
@@ -710,12 +793,13 @@ FAULTS = {                                                  # name: (stage that 
     'disocc': ('disocc', 'fi_disocclusion_mask', 'codes'),
     'shadow': ('shadow', 'shadow_decide', 'unwritten'),             # FSR_SHADOW=1 only: the decision buffer as nothing wrote it
     'shadowr': ('shadow', 'shadow_decide', 'weight'),               # FSR_SHADOW=1 only: 5% of the weights three codes off
+    'shadowp': ('shadow', 'shadow_luma', 'stalep'),                 # FSR_SHADOW=1 only: the previous luma of another frame
     'interp': ('interp', 'fi_interpolate', 'codes'),
     'cpyr': ('cpyr', 'fi_compute_inpainting_pyramid', 'level1'),
     'inpaint': ('inpaint', 'fi_inpainting', 'skip'),
 }
 FAULT_OF = dict(ofield=('full', 'lite'), ofodd=('lite',), ofnonzero=('off',))   # the faults a mode can have (others: all)
-SHADOW_FAULTS = ('shadow', 'shadowr')                       # only with FSR_SHADOW=1
+SHADOW_FAULTS = ('shadow', 'shadowr', 'shadowp')                       # only with FSR_SHADOW=1
 
 
 def simulate(inputs, game, fault, rng, log, dm=False, of='full', sil=False, still=False, shadow=False):
@@ -761,6 +845,8 @@ def simulate(inputs, game, fault, rng, log, dm=False, of='full', sil=False, stil
                     else: a[p, :min(3, a.shape[2])] = np.clip(a[p, :min(3, a.shape[2])].astype(np.int32) + 3, 0, 255).astype(np.uint8)
                 elif how == 'unwritten':
                     r = c.res['still_shadow']; r.data = bytes(len(r.data))
+                elif how == 'stalep':                       # what run 65 had: shadow_decide on levels the frames do not match
+                    for l, d in ((4, 3), (3, 6)): c._set('shadow_prev_%d' % l, np.roll(c.get('shadow_prev_%d' % l), d, 1))
                 elif how == 'weight':
                     a = c.get('still_shadow'); p = pick(a.shape, 0.05)
                     a[p] = (a[p] & ~np.uint32(255)) | ((a[p] & 255) + 3) % 256; c._set('still_shadow', a)
@@ -914,7 +1000,7 @@ def selftest(args, hdr=False):
                                                                         ','.join(others) or '-', time.time() - t,
                                                                         '' if good else '  see ' + os.path.join(out, 'check-%s.txt' % (fault or 'clean'))))
         if fault is None:
-            print('\n'.join('    ' + l for l in lines if l.lstrip().startswith(('ok', 'FAIL', 'NOTE', '->', 'dilate', 'recon', 'gfield', 'gpyr', 'ofield', 'disocc', 'shadow', 'interp', 'cpyr', 'inpaint', 'check-fi', 'gfield_model', 'second', 'constants', 'counters', 'flow', 'FSR_OF')) or 'compared' in l))
+            print('\n'.join('    ' + l for l in lines if l.lstrip().startswith(('ok', 'FAIL', 'NOTE', '->', 'dilate', 'recon', 'gfield', 'gpyr', 'ofield', 'disocc', 'shadow', 'interp', 'cpyr', 'inpaint', 'check-fi', 'gfield_model', 'second', 'constants', 'counters', 'flow', 'FSR_OF', 'luma pairs')) or 'compared' in l or 'determined' in l))
         if not good: bad.append(fault or 'clean')
     print('selftest%s%s%s%s%s%s %s' % (' (HDR)' if hdr else '', ' (FSR_DM=1)' if dm else '', ' (FSR_SIL=1)' if sil else '', ' (FSR_STILL=1)' if still else '', ' (FSR_SHADOW=1)' if shadow else '', '' if of == 'full' else ' (FSR_OF=%s)' % of, 'ok: the clean capture passes every stage, each fault fails its stage and only that' if not bad else 'FAILED: ' + ', '.join(bad)))
     return 1 if bad else 0
