@@ -41,6 +41,22 @@ static void notify(const char *msg) {
   snprintf(buf, sizeof buf, "{\"rawData\":{\"viewTemplateType\":\"InteractiveToastTemplateB\",\"channelType\":\"Downloads\",\"useCaseId\":\"IDC\",\"toastOverwriteType\":\"No\",\"isImmediate\":true,\"priority\":100,\"viewData\":{\"message\":{\"body\":\"%s\"}},\"platformViews\":{}},\"createdDateTime\":\"2026-01-01T00:00:00.000Z\",\"expirationDuration\":0,\"queueType\":\"NotificationQueue\",\"viewTemplateType\":\"InteractiveToastTemplateB\",\"localNotificationId\":\"lpzfg\"}", msg);
   sceNotificationSend(0xFE, true, buf);
 }
+/* Every copy from or into the game, the menu's and the FSR test's included, first asks whether the game is closing or
+ * stopped, and leaves it alone then: LPZ-Framegen c65686d (closing the game could end in a kernel panic) and 6ce95b6
+ * (rest mode suspends the game). From here on kernel_proc_copyin, kernel_proc_copyout and kernel_proc_getlong are the
+ * guarded ones (gameguard.h). Upstream lets its own SIGSTOP of the game through; this injector never stops the game. */
+#define LPZ_GUARD_COPIES
+#define LPZ_GUARD_PAUSE 1
+#include "../gameguard.h"
+#include "../logkeep.h"
+/* The last line of every session that ends the injector's own way; the next start looks for it (logkeep.h) */
+#define LOG_END LPZ_INJECTOR_END
+static int log_end(FILE *f, int rc) {
+  fprintf(f, LOG_END " (rc=%d)\n", rc);
+  fflush(f); fsync(fileno(f));   /* on the disk: a kernel panic right after a close must not take this line along */
+  fclose(f);
+  return rc;
+}
 #include "menu_logic.h"
 static pid_t find_game(void) {
   int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PROC, 0}; size_t sz = 0; pid_t found = -1;
@@ -62,7 +78,7 @@ static const uint8_t ORIG[5] = {0xe8, 0xd0, 0x70, 0xa4, 0x00};
  * left. LPZ's routine (4425 bytes at 0x936A600) is so followed by 2231 bytes of whatever lies behind it in this
  * payload, up to 0x936C000: over the bytes LPZ takes for free and over boot3's third-buffer routine at 0x936BC00
  * (seen in the game's memory). One call per page writes exactly `len`. (The FSR test also needs the bytes behind
- * LPZ's routine to stay zero: tools/fsr/upinject.h.) */
+ * LPZ's routine to stay zero: tools/fsr/upinject.h.) Each page's copy is the guarded one (gameguard.h). */
 static int copyin_by_page(pid_t pid, const void *buf, intptr_t addr, size_t len) {
   const uint8_t *b = buf;
   while (len) {
@@ -75,7 +91,7 @@ static int copyin_by_page(pid_t pid, const void *buf, intptr_t addr, size_t len)
 static int write_code(pid_t pid, intptr_t addr, const void *buf, size_t len) {
   if (!copyin_by_page(pid, buf, addr, len)) return 0;
   uint8_t probe;   /* process gone (crashed, closing) or address not mapped: never walk its memory map in the kernel */
-  if (kernel_proc_copyout(pid, addr, &probe, 1)) return -1;
+  if (kernel_proc_copyout(pid, addr, &probe, 1)) return -1;   /* (guarded: a game closing or stopped never gets the mprotect) */
   intptr_t pg = addr & ~0x3fffL; size_t n = ((addr + len + 0x3fff) & ~0x3fffL) - pg;
   int old = kernel_get_vmem_protection(pid, pg, n);
   if (kernel_mprotect(pid, pg, n, PROT_READ | PROT_WRITE | PROT_EXEC)) return -1;
@@ -227,7 +243,7 @@ static int upload(pid_t pid, uint64_t va, const void *src, uint64_t len, FILE *f
     kernel_proc_copyin(pid, req, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, copy_off), 16);
     kernel_proc_copyin(pid, &seq, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, copy_seq), 4);
     int w = 0; uint32_t d = 0;
-    for (; w < 200; w++) { usleep(10000); kernel_proc_copyout(pid, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, copy_done), &d, 4); if (d == seq) break; }
+    for (; w < 200 && !lpz_game_held(pid); w++) { usleep(10000); kernel_proc_copyout(pid, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, copy_done), &d, 4); if (d == seq) break; }
     if (d != seq) rc = -2;
     done += n;
   }
@@ -400,7 +416,7 @@ static int lsfg_upload(pid_t pid, FILE *f, struct mh_state *s) {
            upload(pid, g_va + g_lp->off_ui + 4096, FONT, FONT_LEN, f, "font") == 0 &&
            upload(pid, lp_img_addr(g_lp->null_img), zero, 0x10000, f, "black") == 0 &&
            (!g_lp->init || upload(pid, lp_img_addr(g_lp->init_img), g_lp->init, g_lp->init_len, f, "weights") == 0);
-  if (ok) { uint32_t a[4]; kernel_proc_copyout(pid, g_va, a, 16); ok = !memcmp(a, code, 16); fprintf(f, "check ok=%d\n", ok); }
+  if (ok) { uint32_t a[4]; ok = !kernel_proc_copyout(pid, g_va, a, 16) && !memcmp(a, code, 16); fprintf(f, "check ok=%d\n", ok); }
 #if defined(LPZ_FSR) && defined(FSR_CP_FEED)
   if (ok && g_lp == &FT) {   /* FSR_MV=copy: FSR reads the copy image; zero vectors (no game motion) until the first copy */
     uint8_t *z = calloc(1, g_lp->images[FSR_CP_IMG0].size);
@@ -487,6 +503,8 @@ struct ext_c { uint64_t base; uint32_t fmt, sw, w, h, n, d[8]; };
 static void fsr_scan_idle(pid_t pid);                  /* the menu while the scan holds the main loop (6 to 7 s; upinject.h) */
 #endif
 static int ext_scan(pid_t pid, FILE *f) {
+  if (lpz_game_blocked(pid)) return 0;   /* closing or stopped: not even its memory map is asked for */
+  unsigned refused0 = g_guard_refused;
   int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_VMMAP, pid}; size_t sz = 0;
   if (sysctl(mib, 4, NULL, &sz, NULL, 0)) return 0;
   sz = sz * 4 / 3; char *map = malloc(sz);
@@ -540,6 +558,8 @@ static int ext_scan(pid_t pid, FILE *f) {
     if (time(NULL) - t0 > 60) break;
   }
   free(buf); free(map);
+  if (g_guard_refused != refused0) {   /* the game stopped or began closing meanwhile: not all was read, nothing changes */
+    fprintf(f, "scan: the game stopped or began closing during the scan (%.0f MiB read): nothing changed\n", total / 1048576.0); return 0; }
   int best[2] = {-1, -1};
   for (int j = 0; j < nc; j++) {   /* sticky choice: the texture in use stays if it still exists (>= 20 references) */
     int e = c[j].fmt == 29 ? 0 : 1;
@@ -634,6 +654,7 @@ static int g_cap_n;
 #ifdef AUTO
 #define FSR_MENU_IDLE           /* the watches tick the menu (upinject.h); only the resident build has one */
 #endif
+#define FSR_GAME_HELD(pid) lpz_game_held(pid)   /* a watch inside which the game stops or closes is incomplete, not failed */
 #include "upinject.h"   /* tools/fsr: the hook on the game's upscaler call, which shows the textures it is given */
 #include "gateinject.h" /* tools/fsr: FSR_WAIT=1 and FSR_GATE=1, no frame interpolated without the game's vectors */
 #ifdef AUTO
@@ -676,7 +697,7 @@ static int cap_once(pid_t pid, FILE *f, struct mh_state *s, const char *pre, int
 #endif
   uint32_t before = s->cap_done, one = 1, now = before;
   kernel_proc_copyin(pid, &one, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, cap_req), 4);
-  for (int i = 0; i < 60 && now == before; i++) { usleep(50000); kernel_proc_copyout(pid, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, cap_done), &now, 4); }
+  for (int i = 0; i < 60 && now == before && !lpz_game_held(pid); i++) { usleep(50000); kernel_proc_copyout(pid, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, cap_done), &now, 4); }
   if (now == before) { fprintf(f, "capture: the frame did not run\n"); return 0; }
 #if defined(LPZ_FSR) && defined(FSR_PAIR_SLOT)
   fsr_pair_at(pid, &pa2); ps_ok = !kernel_proc_copyout(pid, MH_STATE_ADDR, &ps, sizeof ps);
@@ -718,7 +739,7 @@ static void record(pid_t pid, FILE *f, struct mh_state *s) {
   fprintf(f, "recording: start\n");
   struct timespec t0, tn; clock_gettime(CLOCK_MONOTONIC, &t0);
   int ok = 0;
-  for (int i = 0; i < 60; i++) {
+  for (int i = 0; i < 60 && !lpz_game_held(pid); i++) {
     char pre[64]; snprintf(pre, sizeof pre, "/data/lpz/rec/%02d_", i);
     ok += cap_once(pid, f, s, pre, 1);
     for (;;) { clock_gettime(CLOCK_MONOTONIC, &tn); if ((tn.tv_sec - t0.tv_sec) * 1000 + (tn.tv_nsec - t0.tv_nsec) / 1000000 >= (i + 1) * 1000) break; usleep(20000); }
@@ -750,12 +771,12 @@ static int pipe_switch(pid_t pid, FILE *f, struct mh_state *s, uint32_t kind) {
   fprintf(f, "mode switch -> %s %d%%\n", kind ? "LSFG" : "MihawkGen", kind ? LP_PIPES[kind - 1]->flow_pct : 0);
   SETF(req_stop, 1);
   int i;
-  for (i = 0; i < 60; i++) { usleep(100000); kernel_proc_copyout(pid, MH_STATE_ADDR, s, sizeof *s); if (s->stage == 9 || s->stage < 0) break; }
+  for (i = 0; i < 60 && !lpz_game_held(pid); i++) { usleep(100000); kernel_proc_copyout(pid, MH_STATE_ADDR, s, sizeof *s); if (s->stage == 9 || s->stage < 0) break; }
   if (s->stage != 9) { fprintf(f, "  teardown: stage=%d\n", s->stage); return 0; }
   SETF(pipe_kind, kind); SETF(size, kind_size(kind));
   SETF(after_stop, 0); SETF(rate_mode, 0); SETF(hist, 0u);
   SETF(stage, 0); SETF(req_stop, 0);
-  for (i = 0; i < 60; i++) { usleep(100000); kernel_proc_copyout(pid, MH_STATE_ADDR, s, sizeof *s); if (s->stage == 3 || s->stage < 0) break; }
+  for (i = 0; i < 60 && !lpz_game_held(pid); i++) { usleep(100000); kernel_proc_copyout(pid, MH_STATE_ADDR, s, sizeof *s); if (s->stage == 3 || s->stage < 0) break; }
   fprintf(f, "  allocation: stage=%d rc_alloc=%#x va=%#lx stg=%#lx\n", s->stage, s->rc_alloc, s->va, s->stg);
   if (s->stage != 3 || !s->stg) return 0;
   g_stg = s->stg;
@@ -777,6 +798,7 @@ static int pipe_switch(pid_t pid, FILE *f, struct mh_state *s, uint32_t kind) {
  * /data/lpz/fsr_rate_stuck makes the state on purpose, as a test: frame generation off until the routine has set
  * 30 Hz, then on again with rate_mode saying 60 (both fields in one write, so no flip sees one without the other). */
 static int g_rate_n, g_rate_t = -1000, g_rate_row, g_rate_check = -1;
+static int g_rate_owed;   /* the test's last write was refused (the game stopped or began closing in it): due when it runs */
 static uint32_t g_rate_ring;
 static double fsr_rate_pace(const struct mh_state *s, int *two) {   /* mean of the last 16 intervals in ms; *two: all 60 to 73 ms and two flips */
   double sum = 0; *two = 1;
@@ -792,14 +814,21 @@ static void fsr_rate_tick(pid_t pid, FILE *f, struct mh_state *s, int t) {
   const uint64_t at_fg = MH_STATE_ADDR + __builtin_offsetof(struct mh_state, fg_on), at_rate = MH_STATE_ADDR + __builtin_offsetof(struct mh_state, rate_mode);
   _Static_assert(__builtin_offsetof(struct mh_state, rate_mode) == __builtin_offsetof(struct mh_state, fg_on) + 4, "fg_on and rate_mode: one write");
   if (s->stage != 5 || !s->fn_fliprate) return;
+  if (g_rate_owed) {
+    int32_t v[2] = {1, 1};
+    if (!kernel_proc_copyin(pid, v, at_fg, 8)) { g_rate_owed = 0; fprintf(f, "flip rate: test: frame generation on again at t=%d, rate_mode 1\n", t); }
+    return;
+  }
   if (!g_tsc_mhz) { uint64_t a = rd_tsc(); usleep(200000); g_tsc_mhz = (rd_tsc() - a) / 200000.0; }
   if (!access("/data/lpz/fsr_rate_stuck", F_OK)) {
     remove("/data/lpz/fsr_rate_stuck");
     if (s->fg_on && s->rate_mode == 1 && !g_menu_open) {
       int32_t v[2] = {0, 0}, ms = 0;
       kernel_proc_copyin(pid, v, at_fg, 4);                                    /* frame generation off: the routine sets 30 Hz */
-      for (; ms < 1000; ms += 10) { usleep(10000); kernel_proc_copyout(pid, at_rate, &v[1], 4); if (v[1] == 2) break; }
-      v[0] = 1; v[1] = 1; kernel_proc_copyin(pid, v, at_fg, 8);                /* on again, and "60 Hz is set" with it */
+      for (; ms < 1000 && !lpz_game_held(pid); ms += 10) { usleep(10000); kernel_proc_copyout(pid, at_rate, &v[1], 4); if (v[1] == 2) break; }
+      v[0] = 1; v[1] = 1;
+      if (kernel_proc_copyin(pid, v, at_fg, 8)) {                               /* on again, and "60 Hz is set" with it */
+        g_rate_owed = 1; fprintf(f, "flip rate: test at t=%d: the game stopped or began closing in it; frame generation goes on again when it runs\n", t); return; }
       fprintf(f, "flip rate: test at t=%d: 30 Hz left in place with frame generation on (the routine set it after %d ms)\n", t, ms);
       g_rate_ring = s->ring_i;
     } else fprintf(f, "flip rate: test at t=%d: not now (frame generation %d, rate_mode %d, menu %d)\n", t, s->fg_on, s->rate_mode, g_menu_open);
@@ -813,13 +842,17 @@ static void fsr_rate_tick(pid_t pid, FILE *f, struct mh_state *s, int t) {
     g_rate_row = two ? g_rate_row + 1 : 0;
   }
   if (!two || t - g_rate_t < (g_rate_row >= 3 ? 60 : 5)) return;
-  int32_t zero = 0; kernel_proc_copyin(pid, &zero, at_rate, 4);
+  int32_t zero = 0;
+  if (kernel_proc_copyin(pid, &zero, at_rate, 4)) return;                     /* refused: the game is stopped or closing */
   g_rate_n++; g_rate_t = t; g_rate_check = t + 3; g_rate_ring = s->ring_i;
   fprintf(f, "flip rate: t=%d: 16 submissions %.1f ms apart, two flips each, with frame generation on: a flip takes two refreshes; 60 Hz asked again (time %d)\n", t, ms, g_rate_n);
 }
 #endif
 int main(void) {
   mkdir("/data/lpz", 0777); mkdir("/data/lpz/mh", 0777);
+  /* The previous session's log becomes mihawk_prev.txt before this one is opened: after a kernel panic the console
+   * starts again, LPZ is loaded again, and the log of the crash was the one overwritten (LPZ-Framegen 3336d4c) */
+  int prev_end = lpz_log_keep("/data/lpz/mihawk.txt", "/data/lpz/mihawk_prev.txt", LOG_END);
   FILE *f = fopen("/data/lpz/mihawk.txt", "w"); if (!f) return 1;
 #ifdef LPZ_FSR   /* both handles append: the buffered one (upinject.h) takes the lines of a stage of the copy's ladder */
   fclose(f); f = fopen("/data/lpz/mihawk.txt", "a"); if (!f) return 1;
@@ -829,6 +862,8 @@ int main(void) {
 #endif
 #endif
   setvbuf(f, NULL, _IONBF, 0);
+  fprintf(f, "previous session: %s\n", prev_end < 0 ? "no log" : prev_end ? "ended normally (its log: mihawk_prev.txt)" :
+          "ended midway: a crash, a kernel panic, the payload killed or the console switched off (its log: mihawk_prev.txt)");
 #if defined(LPZ_FSR) && defined(FSR_HOOK_MEASURE)
   fprintf(f, "fsr: hook variant FSR_HOOK=measure (m2)\n");
 #elif defined(LPZ_FSR) && defined(FSR_HOOK_MARKER)
@@ -936,9 +971,12 @@ int main(void) {
                            : FG_NAME ": MihawkGen + Guard crashed the game - switched to MihawkGen (no Guard)");
   }
   pid_t pid = find_game(); fprintf(f, "lpz framegen mihawk mode=%d pid=%d passes=%d kernels=%d total=%#llx\n", MODE, pid, MP_NPASSES, MP_NKERNELS, MP_OFF_TOTAL);
-  if (pid < 0) { fclose(f); notify(FG_NAME ": open GTA VI first"); return 1; }
-  uint8_t cur[5]; kernel_proc_copyout(pid, HOOK, cur, 5);
-  if (memcmp(cur, ORIG, 5)) { fprintf(f, "hook in use\n"); fclose(f); notify(FG_NAME ": hook already in use"); return 1; }
+  if (pid < 0) { notify(FG_NAME ": open GTA VI first"); return log_end(f, 1); }
+  uint8_t cur[5];
+  if (kernel_proc_copyout(pid, HOOK, cur, 5)) {          /* refused (closing or stopped) or unreadable: nothing to compare with */
+    fprintf(f, "the game cannot be read (stat=%d flag=%#lx): not started\n", g_game_stat, g_game_flag);
+    notify(FG_NAME ": the game could not be read - frame generation not started"); return log_end(f, 1); }
+  if (memcmp(cur, ORIG, 5)) { fprintf(f, "hook in use\n"); notify(FG_NAME ": hook already in use"); return log_end(f, 1); }
   struct mh_state s; memset(&s, 0, sizeof s);
   s.fn_dmsize  = sym(pid, "libkernel.sprx", "sceKernelGetDirectMemorySize");
   s.fn_alloc   = sym(pid, "libkernel.sprx", "sceKernelAllocateDirectMemory");
@@ -961,11 +999,11 @@ int main(void) {
   s.fila_max = g_set.fila; s.fg_on = g_set.fg;
   s.mask_c1 = COMBOS[g_set.c_menu].mask; s.mask_c2 = COMBOS[g_set.c_fg].mask;
   for (int i = 0; i < 2; i++) g_game[i] = kernel_proc_getlong(pid, BASE + 0xE3BEE20 + i * 32);
-  uint32_t gst[10]; kernel_proc_copyout(pid, BASE + 0xE7C6F80, gst, sizeof gst);
+  uint32_t gst[10] = {0}; kernel_proc_copyout(pid, BASE + 0xE7C6F80, gst, sizeof gst);   /* a refused read is state 0 */
   g_gen = *(uint64_t *)&gst[2]; s.gen_idx = (int32_t)gst[1];
   fprintf(f, "third buffer: state=%u index=%u va=%#lx; our buffers=%u (4th: index %u, va %#lx)\n", gst[0], gst[1], g_gen,
           gst[9], gst[9] == 2 ? gst[1] + 1 : 0, gst[9] == 2 ? g_gen + 0x2000000 : 0);
-  if (gst[0] != 2 || !g_gen) { fclose(f); notify(FG_NAME ": start the game with lpz_boot3 loaded"); return 1; }
+  if (gst[0] != 2 || !g_gen) { notify(FG_NAME ": start the game with lpz_boot3 loaded"); return log_end(f, 1); }
   /* extra frame: only with the fourth buffer (boot3 of the Private build). Running account of the display in units of 1 refresh (16.67 ms) */
   s.gen_idx2 = -1;
   if (gst[9] == 2) {
@@ -977,21 +1015,21 @@ int main(void) {
     fprintf(f, "extra frame: on (clock %.1f MHz, running account of the display)\n", g_tsc_mhz);
   }
   if (!s.fn_dmsize || !s.fn_alloc || !s.fn_map || !s.fn_munmap || !s.fn_release || !s.fn_submit || !s.fn_setflip || !s.fn_mmap || !s.fn_wait || !g_game[0] || !g_game[1]) {
-    fclose(f); notify(FG_NAME ": unresolved symbol"); return 1;
+    notify(FG_NAME ": unresolved symbol"); return log_end(f, 1);
   }
   /* the memory we borrow must be free: zero, or our own routine left by an earlier start in this game session.
    * Another game patch living there would be overwritten and the game would crash */
   { static uint8_t was[MH_BLOB_MAX], st[0xF00]; int used = 0;
-    if (kernel_proc_copyout(pid, MH_BLOB_ADDR, was, sizeof was) || kernel_proc_copyout(pid, MH_STATE_ADDR, st, sizeof st)) { fprintf(f, "failed: read\n"); fclose(f); return 1; }
+    if (kernel_proc_copyout(pid, MH_BLOB_ADDR, was, sizeof was) || kernel_proc_copyout(pid, MH_STATE_ADDR, st, sizeof st)) { fprintf(f, "failed: read\n"); return log_end(f, 1); }
     _Static_assert(sizeof BLOB <= MH_BLOB_MAX, "blob too large for the free code area");
     if (memcmp(was, BLOB, 20)) for (size_t j = 0; j < sizeof was; j++) used |= was[j];            /* not our routine's first bytes */
     if (*(uint64_t *)st != MH_MAGIC) for (size_t j = 0; j < sizeof st; j++) used |= st[j];       /* not our state */
-    if (used) { fprintf(f, "code or state area in use by something else\n"); fclose(f); notify(FG_NAME ": another game patch uses the same memory - remove it and restart the game"); return 1; } }
+    if (used) { fprintf(f, "code or state area in use by something else\n"); notify(FG_NAME ": another game patch uses the same memory - remove it and restart the game"); return log_end(f, 1); } }
   /* builds everything before touching the game */
-  if (kernel_proc_copyin(pid, &s, MH_STATE_ADDR, sizeof s)) { fprintf(f, "failed: state\n"); fclose(f); return 1; }
+  if (kernel_proc_copyin(pid, &s, MH_STATE_ADDR, sizeof s)) { fprintf(f, "failed: state\n"); return log_end(f, 1); }
   int rc = write_code(pid, MH_BLOB_ADDR, BLOB, sizeof BLOB);
-  uint8_t chk[16]; kernel_proc_copyout(pid, MH_BLOB_ADDR, chk, 16);
-  if (rc || memcmp(chk, BLOB, 16)) { fprintf(f, "failed: blob\n"); fclose(f); notify(FG_NAME ": injection failed"); return 1; }
+  uint8_t chk[16];
+  if (rc || kernel_proc_copyout(pid, MH_BLOB_ADDR, chk, 16) || memcmp(chk, BLOB, 16)) { fprintf(f, "failed: blob\n"); notify(FG_NAME ": injection failed"); return log_end(f, 1); }
   uint64_t magic = MH_MAGIC; kernel_proc_copyin(pid, &magic, MH_STATE_ADDR, 8);
   int32_t rel = (int32_t)(MH_BLOB_ADDR - (HOOK + 5));
   uint8_t mine[5] = {0xe8}; memcpy(mine + 1, &rel, 4);
@@ -1008,11 +1046,15 @@ int main(void) {
 #define SETI(field, val) do { int32_t _v = (val); kernel_proc_copyin(pid, &_v, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, field), 4); } while (0)
   int i;
   int alive = 1;
-  for (i = 0; i < 50; i++) { usleep(100000); alive = !RD(); if (!alive || s.stage == 3 || s.stage < 0) break; }
+  for (i = 0; i < 50; i++) {
+    usleep(100000); alive = !RD();
+    if (!alive && g_game_paused && g_gone_pid != pid) { alive = 1; i--; continue; }   /* stopped (rest mode): its routine waits too */
+    if (!alive || s.stage == 3 || s.stage < 0) break;
+  }
   fprintf(f, "allocation: stage=%d fmt=%d rc_alloc=%#x rc_map=%#x va=%#lx stg=%#lx\n", s.stage, s.fmt, s.rc_alloc, s.rc_map, s.va, s.stg);
   if (!alive) {   /* the game's memory can no longer be read: it crashed. Leave it alone (nothing to uninstall in a dead process) */
     fprintf(f, "game gone after %d ms (flip calls seen: %lu)\n", (i + 1) * 100, (unsigned long)s.calls);
-    fclose(f); notify(FG_NAME ": the game closed while frame generation was starting"); return 1;
+    notify(FG_NAME ": the game closed while frame generation was starting"); return log_end(f, 1);
   }
   g_disp_fmt = s.fmt == 24 ? 50u : 56u;
   g_hdr = s.fmt == 24;   /* HDR: the display buffers (the game's and ours) are 2:10:10:10 words, PQ encoded */
@@ -1089,6 +1131,13 @@ int main(void) {
 #endif
       for (int q = 0; q < 100; q++) {                /* controller: 100 reads per second */
         usleep(10000);
+        if (g_gone_pid == pid) break;                 /* the game is closing: not touched again (LPZ-Framegen c65686d) */
+        if (g_game_paused) {                          /* stopped or suspended (rest mode): only its state is asked (6ce95b6) */
+          int st = lpz_game_state(pid);
+          if (st == LPZ_GAME_LEAVING) { g_gone_pid = pid; break; }
+          if (st == LPZ_GAME_STOPPED) continue;
+          g_game_paused = 0;
+        }
         uint32_t b = 0; kernel_proc_copyout(pid, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, pad_buttons), &b, 4);
         struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
         menu_tick(pid, b, (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000, f);
@@ -1104,6 +1153,23 @@ int main(void) {
         if (s.stage == 5 && s.pipe_kind == FSR_MK_PIPE && g_lp == &FT) fsr_prof_sample(pid, &s);
 #endif
 #endif
+      }
+      if (t % 5 == 4) { fflush(f); fsync(fileno(f)); }   /* on the disk every 5 s: the last lines survive a kernel panic (LPZ-Framegen 3336d4c, 46b5c67) */
+      if (g_gone_pid == pid) { fprintf(f, "t=%d game closing (stat=%d flag=%#lx): its memory is no longer touched, generated=%lu\n", t, g_game_stat, g_game_flag, s.gen_frames); return log_end(f, 0); }
+      { /* the game stopped or suspended (rest mode): everything waits until it runs again (LPZ-Framegen 6ce95b6) */
+        static int was_paused, t_calls = -1, still_logged; static uint64_t calls0;
+        if (g_game_paused != was_paused) {
+          was_paused = g_game_paused;
+          fprintf(f, "t=%d game %s (stat=%d flag=%#lx)\n", t, g_game_paused ? "stopped or suspended: paused, its memory is not touched" : "running again: resumed",
+                  g_game_stat, g_game_flag);
+          t_calls = -1;
+        }
+        if (g_game_paused) continue;
+        if (s.calls != calls0 || t_calls < 0) { calls0 = s.calls; t_calls = t; still_logged = 0; }
+        else if (t - t_calls >= 3 && !still_logged) {   /* (t counts iterations of this loop, a second or more each) */
+          still_logged = 1; lpz_game_state(pid);
+          fprintf(f, "t=%d game: no flip since t=%d (stat=%d flag=%#lx)\n", t, t_calls, g_game_stat, g_game_flag);
+        }
       }
       if (t % 10 == 9) gpu_time_report(f);
 #if defined(LPZ_FSR) && defined(FSR_HOOK_COPY) && defined(FSR_CP_FEED)
@@ -1209,7 +1275,7 @@ int main(void) {
           fprintf(f, "t=%d depth empty (%u of %u): switched to %#lx, rebuilt ok=%d\n", t, mx[4], smp, g_ext_addr[1], r);
         }
       }
-      if (find_game() != pid) { fprintf(f, "game closed after %d s, generated=%lu\n", t, s.gen_frames); fclose(f); return 0; }
+      if (find_game() != pid) { fprintf(f, "game closed after %d s, generated=%lu\n", t, s.gen_frames); return log_end(f, 0); }
       RD();
       if (t == 10 || t == 30 || t == 90 || (t > 90 && t % 120 == 0)) pace_report(f, &s);
       if (s.stage == 5) trip_sample(&s);
@@ -1235,13 +1301,13 @@ int main(void) {
   fsr_up_remove(pid, f);
 #endif
   SETI(req_stop, 1);
-  for (i = 0; i < 50; i++) { usleep(100000); RD(); if (s.stage == 9 || s.stage == -1 || s.stage == -2 || s.stage == -4) break; }
+  for (i = 0; i < 50 && !lpz_game_held(pid); i++) { usleep(100000); RD(); if (s.stage == 9 || s.stage == -1 || s.stage == -2 || s.stage == -4) break; }
   fprintf(f, "flip rate: 60Hz rc=%#x  back to 30Hz rc=%#x\n", s.rc_rate, s.rc_rate_back);
   fprintf(f, "stop: stage=%d munmap=%#x release=%#x generated=%lu\n", s.stage, s.rc_munmap, s.rc_release, s.gen_frames);
   int urc = write_code(pid, HOOK, ORIG, 5);
-  kernel_proc_copyout(pid, HOOK, cur, 5);
-  fprintf(f, "uninstalled rc=%d original=%d\n", urc, !memcmp(cur, ORIG, 5));
-  fclose(f);
+  int back = !kernel_proc_copyout(pid, HOOK, cur, 5) && !memcmp(cur, ORIG, 5);   /* a refused read is not "original" */
+  fprintf(f, "uninstalled rc=%d original=%d\n", urc, back);
+  log_end(f, 0);
   notify(MODE == 1 ? FG_NAME ": MihawkGen snapshot ready" : FG_NAME ": MihawkGen OFF");
   return 0;
 }

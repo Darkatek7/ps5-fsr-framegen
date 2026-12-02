@@ -70,6 +70,11 @@ static int read_hdr_fg(void) {   /* "hdr=0" in the LPZ config: no frame generati
   if (c) { char l[128]; while (fgets(l, sizeof l, c)) if (!strncmp(l, "hdr=", 4)) v = atoi(l + 4); fclose(c); }
   return v != 0;
 }
+/* every copy from or into the game first asks whether it is closing, and leaves it alone then (LPZ-Framegen 6ce95b6).
+ * Not whether it is stopped: boot3 stops it itself to patch it. */
+#define LPZ_GUARD_COPIES
+#include "../gameguard.h"
+#include "../logkeep.h"     /* the previous log stays (boot3_prev.txt) */
 static int write_code(pid_t pid, intptr_t addr, const void *buf, size_t len) {
   if (!kernel_proc_copyin(pid, buf, addr, len)) return 0;
   uint8_t probe;   /* process gone (crashed, closing) or address not mapped: never walk its memory map in the kernel */
@@ -111,7 +116,8 @@ static int try_patch(pid_t pid) {
           POOL_STOCK >> 20, POOL_NEW >> 20, rc, HEAP_PAGES_STOCK / 16);
   if (rc != 0) return -3;
   /* third-buffer routine + replacement of the registration call */
-  uint8_t h[5]; kernel_proc_copyout(pid, CAVE_HOOK, h, 5);
+  uint8_t h[5];
+  if (kernel_proc_copyout(pid, CAVE_HOOK, h, 5)) { fprintf(g_log, "registration call: cannot be read\n"); return -5; }   /* (the game is closing) */
   if (memcmp(h, CAVE_ORIG, 5)) { fprintf(g_log, "registration call differs: %02x%02x%02x%02x%02x\n", h[0], h[1], h[2], h[3], h[4]); return -5; }
   static const uint8_t zero[0x80];
   kernel_proc_copyin(pid, zero, CAVE_STATE, sizeof zero);
@@ -120,8 +126,9 @@ static int try_patch(pid_t pid) {
   fprintf(g_log, "HDR: frame generation %s (config hdr=)\n", opts ? "off" : "on");
   int r1 = write_code(pid, CAVE_ADDR, CAVE_CODE, sizeof CAVE_CODE);
   int r2 = write_code(pid, CAVE_HOOK, CAVE_CALL, 5);
-  uint8_t c1[16], c2[5]; kernel_proc_copyout(pid, CAVE_ADDR, c1, 16); kernel_proc_copyout(pid, CAVE_HOOK, c2, 5);
-  int ok = !memcmp(c1, CAVE_CODE, 16) && !memcmp(c2, CAVE_CALL, 5);
+  uint8_t c1[16], c2[5];
+  int ok = !kernel_proc_copyout(pid, CAVE_ADDR, c1, 16) && !kernel_proc_copyout(pid, CAVE_HOOK, c2, 5) &&
+           !memcmp(c1, CAVE_CODE, 16) && !memcmp(c2, CAVE_CALL, 5);
   fprintf(g_log, "third buffer: routine rc=%d hook rc=%d verified=%d\n", r1, r2, ok);
   return ok ? 1 : -6;
 }
@@ -194,9 +201,11 @@ static void apply_fix_group(pid_t pid, const struct fix_site *s, int n, const ch
 }
 int main(void) {
   mkdir("/data/lpz", 0777);
+  lpz_log_keep("/data/lpz/boot3.txt", "/data/lpz/boot3_prev.txt", NULL);
   g_log = fopen("/data/lpz/boot3.txt", "w"); if (!g_log) return 1;
   setvbuf(g_log, NULL, _IONBF, 0);
   fprintf(g_log, "lpz framegen boot3: waiting for GTA VI to start\n");
+  fsync(fileno(g_log));   /* on the disk: whether boot3 got this far survives a kernel panic right after its start */
   if (find_game() > 0) { fprintf(g_log, "the game is already open: close it and run again\n"); fclose(g_log); notify(FG_NAME ": close GTA VI and run again"); sleep(1); _exit(1); }
 #ifndef WAIT_FOREVER
   notify(FG_NAME ": ready. Start GTA VI");
@@ -211,6 +220,7 @@ int main(void) {
   fprintf(g_log, "pid=%d found after %ld ms\n", pid, ms_now() - start);
   int r = 0, tries = 0;
   for (; tries < 5000; tries++) {                       /* up to ~5 s of attempts */
+    if (lpz_game_blocked(pid)) { r = 0; break; }       /* the game is closing again (LPZ-Framegen 6ce95b6) */
     int frozen = !kill(pid, SIGSTOP);
     r = try_patch(pid);
     if (frozen) kill(pid, SIGCONT);
@@ -218,7 +228,7 @@ int main(void) {
     usleep(1000);
   }
   fprintf(g_log, "result=%d attempts=%d\n", r, tries);
-  if (r != 0) { int frozen = !kill(pid, SIGSTOP);         /* game fixes (from the unlocker) */
+  if (r != 0 && !lpz_game_blocked(pid)) { int frozen = !kill(pid, SIGSTOP);   /* game fixes (from the unlocker) */
     apply_fix_group(pid, CLOSE_FIX, 1, "close_fix (closing the game)");
     apply_fix_group(pid, WEATHER_FIX, 7, "weather_fix (weather)");
 #ifdef LPZ_FSR   /* FSR test: with /data/lpz/fsr_blur the game's motion blur stays on (a late reader of the motion vectors) */
@@ -231,8 +241,10 @@ int main(void) {
     fprintf(g_log, "internal resolution: %d%%\n", pct);
     apply_fix_group(pid, &g_res_fix, 1, "internal resolution (TAA2U)");
     if (frozen) kill(pid, SIGCONT); }
+  int gone = lpz_game_blocked(pid);
+  if (gone) fprintf(g_log, "the game is closing: left alone, no notification\n");
   fclose(g_log);
-  notify(r == 1 ? FG_NAME ": third buffer + 128 MB pool ready" : FG_NAME ": not applied, see heap.txt");
+  if (!gone) notify(r == 1 ? FG_NAME ": third buffer + 128 MB pool ready" : FG_NAME ": not applied, see heap.txt");
   /* Leave with _exit, not by returning: on a return the SDK's crt unloads the libraries it loaded for this
    * payload (sceKernelStopUnloadModule) before the process exits, while a thread started by the notify above
    * may still be running in one of them -> SIGSEGV in "SceLibcI_Thr" at an unmapped address. The second gives
