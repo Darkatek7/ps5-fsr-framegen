@@ -73,6 +73,12 @@
 #                 fi_interpolate_atlas_hudfall_light (tools/fsr/ffx-light.patch): where the light stands still on screen
 #                 while the game's vectors move (a vehicle's shadow), a sample takes the place's light (stream-measure.md,
 #                 "The light of the place"). The buffer lies in an unused flow image (138 KiB of its own with FSR_OF=off).
+#                 FSR_LIGHTZ=1 (with FSR_LIGHT=1, FSR_DM=1, FSR_SIL=1 and FSR_STILL=1) runs fi_disocclusion_mask as
+#                 fi_disocclusion_mask_atlas_dm_sil_still_lightz, which also writes one bit per render texel (the current
+#                 frame's depth here is the surface the field entry describes) behind light.comp's words in the same
+#                 buffer, and fi_interpolate as fi_interpolate_atlas_hudfall_lightz (tools/fsr/ffx-lightz.patch): the light
+#                 rule acts only where the bit is set and the light here does not move with the vectors (stream-measure.md,
+#                 "The light rule gated by depth"). The buffer grows to 500 KiB at 4K; no image, no binding more.
 #                 FSR_SHADOW=1 (with FSR_HUDFALL=1 and the optical flow) runs tools/fsr/shadow_luma.comp (the previous
 #                 frame's luma levels 3 and 4, from the previous display buffer, every list) and tools/fsr/shadow_decide.comp
 #                 before the interpolation, once per history variant (the current luma is the variant's own pyramid):
@@ -179,6 +185,10 @@ LIGHT = os.environ.get('FSR_LIGHT', '') not in ('', '0')  # FSR_LIGHT=1: samples
 assert os.environ.get('FSR_LIGHT', '') in ('', '0', '1'), 'FSR_LIGHT: 1, 0 or nothing'
 assert not LIGHT or (SEQ == 'fg' and HUDFALL and not HOLD and not SHADOW and not SHADE), \
     'FSR_LIGHT=1 needs FSR_SEQ=fg and FSR_HUDFALL=1 (its console kernel is built on fi_interpolate_atlas_hudfall), not FSR_HOLD=1, FSR_SHADOW=1 or FSR_SHADE=1'
+LIGHTZ = os.environ.get('FSR_LIGHTZ', '') not in ('', '0')  # FSR_LIGHTZ=1: FSR_LIGHT's rule gated by depth (ffx-lightz.patch)
+assert os.environ.get('FSR_LIGHTZ', '') in ('', '0', '1'), 'FSR_LIGHTZ: 1, 0 or nothing'
+assert not LIGHTZ or (LIGHT and DM and SIL and STILL and not STILL2 and not PREVZ), \
+    'FSR_LIGHTZ=1 needs FSR_LIGHT=1, FSR_DM=1, FSR_SIL=1 and FSR_STILL=1 (its mask kernel is built on fi_disocclusion_mask_atlas_dm_sil_still), not FSR_PREVZ=1'
 GATE = os.environ.get('FSR_GATE', '') not in ('', '0')    # FSR_GATE=1: no fresh copy, the current frame (gate_copy.comp)
 assert os.environ.get('FSR_GATE', '') in ('', '0', '1'), 'FSR_GATE: 1, 0 or nothing'
 assert not GATE or CLEAR, 'FSR_GATE=1 needs FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy with the copy image\'s clear (not FSR_CLEAR=0)'
@@ -456,7 +466,7 @@ else:
                    rg16i=FMT_RG16I, raw_mv=FMT_RGBA8, raw_depth=FMT_RGBA8)
         rec = fgcap.record(G, hud=bool(HUD), edge=EDGE, dm=DM, of=OF, sil=SIL, **({'still': STILLARG} if STILL else {}), **({'hold': True} if HOLD else {}), **({'hudprev': True} if HUDPREV else {}), **({'hudfall': True} if HUDFALL else {}),
                            **({'shadow': True} if SHADOW else {}), **({'shade': True} if SHADE else {}),
-                           **({'edgefield': True} if EDGEFIELD else {}), **({'light': True} if LIGHT else {}))
+                           **({'edgefield': True} if EDGEFIELD else {}), **({'light': True} if LIGHT else {}), **({'lightz': True} if LIGHTZ else {}))
         # constants: cbOF per level and cbOF_SPD (the optical flow above reads slots 0..7), cbFI, the two
         # cbInpaintingPyramid, the counters. Every block packed by fichain; with fichain's defaults its cbOF are this
         # file's CB_OF, which the console has run.
@@ -549,8 +559,9 @@ else:
             # FSR_LIGHT=1: light.comp's words, a buffer to light.comp and fi_interpolate (fichain's ref.Buf 'light'), written
             # and read inside one list. With the optical flow in the memory of F2[0], which no list uses (see the optical
             # flow above): the kernels bind F2[0]'s entry raw, and a linear R32UI entry of the grid's rows over the same
-            # memory, no size of its own, is what a capture copies. Without the flow an image of its own, 138 KiB.
-            (LPW, LPH), LGW = fgcap.light_grid(W, H)
+            # memory, no size of its own, is what a capture copies. Without the flow an image of its own, 138 KiB. FSR_LIGHTZ=1:
+            # fi_disocclusion_mask writes the depth gate's bits behind light.comp's words, in further rows (500 KiB at 4K).
+            (LPW, LPH), LGW = fgcap.light_grid(W, H, (RW, RH) if LIGHTZ else None)
             assert len(rec.res['light'].data) == 4 * LPW * LPH
             if OF != 'off':
                 assert images[F2[0]]['size'] >= 4 * LPW * LPH and images[F2[0]]['sw']
@@ -588,7 +599,7 @@ else:
                 if r == 'counters': assert b['kind'] == 'buffer'; b_.append(BUF(COUNTERS)); continue
                 if r == 'still_shadow': assert b['kind'] == 'buffer'; b_.append(('B', RES[r])); continue     # FSR_SHADOW=1
                 if r == 'hold_gate': assert b['kind'] == 'buffer'; b_.append(('B', HOLD_BUF)); continue      # FSR_HOLD=1
-                if r == 'light': assert b['kind'] == 'buffer'; b_.append(('B', LIGHT_BUF)); continue         # FSR_LIGHT=1
+                if r == 'light': assert b['kind'] == 'buffer'; b_.append(('B', LIGHT_BUF)); continue         # FSR_LIGHT=1 (and the mask's with FSR_LIGHTZ=1)
                 assert b['kind'] in ('texture', 'image') and isinstance(r, str), (kern, b['name'], r)
                 b_.append(T(RES[r]) if b['kind'] == 'texture' else S(RES[r]))
             assert used == set(e['binds']), (kern, set(e['binds']) - used)
@@ -640,7 +651,7 @@ else:
             j = json.load(open(os.path.join(FSR_DIR, 'light.json')))
             assert not j['rejected'] and j['push_bytes'] == 24, (j['rejected'], j['push_bytes'])   # six push dwords, as hud_window
             EXTRA['fsr_light'] = (6, [b['vk'] for b in j['bindings']])
-            assert e['push'] == [W, H, LGW, LPH, LPW, 2], e['push']
+            assert e['push'] == [W, H, LGW, cd(H, 16), LPW, 2], e['push']   # its rows (FSR_LIGHTZ's gate rows follow them)
             b_ = []
             for b in j['bindings']:
                 r = e['binds'][b['name']]
@@ -692,6 +703,7 @@ else:
                 if HOLD: f.write('/* FSR_HOLD=1: the per-pixel hold of still content under moving vectors (ffx-hold.patch) */\n#define FSR_SEQ_HOLD 1\n')
                 if SHADE: f.write('/* FSR_SHADE=1: a one-sided sample takes the shading of what stands still on screen (ffx-shade.patch) */\n#define FSR_SEQ_SHADE 1\n')
                 if LIGHT: f.write('/* FSR_LIGHT=1: a sample takes the light of the place where the light stands still on screen (light.comp, ffx-light.patch) */\n#define FSR_SEQ_LIGHT 1\n')
+                if LIGHTZ: f.write('/* FSR_LIGHTZ=1: FSR_LIGHT\'s rule gated by depth and by light that moves with the vectors (ffx-lightz.patch) */\n#define FSR_SEQ_LIGHTZ 1\n')
                 if EDGEFIELD: f.write('/* FSR_EDGEFIELD=1: the game vector field continued past the edge the picture leaves through (ffx-edgefield.patch) */\n#define FSR_SEQ_EDGEFIELD 1\n')
                 if EDGE: f.write('/* FSR_EDGE=1: fi_interpolate leaves the frames\' outermost %d rows and columns out */\n#define FSR_SEQ_EDGE %d\n' % (2, 2))
                 if BORDER: f.write('/* FSR_BORDER=repair: the game frames\' outermost 2 rows and columns replaced by the third */\n#define FSR_SEQ_BORDER 1\n')
@@ -783,17 +795,17 @@ else:
         SCREENCAP = stages == 'screen'                    # the whole screen at every second pixel (check-screen.py)
         assert not HUDCAP or HUD, 'FSR_CAP=hud needs FSR_HUD=layer'
         assert not SCREENCAP or HUD, 'FSR_CAP=screen needs FSR_HUD=layer'
-        stages = [] if HUDCAP or SCREENCAP else fgcap.stages_of(OF, SHADOW, HOLD, LIGHT) if stages == 'all' else stages.split(',')
+        stages = [] if HUDCAP or SCREENCAP else fgcap.stages_of(OF, SHADOW, HOLD, LIGHT, LIGHTZ) if stages == 'all' else stages.split(',')
         stages = [s for s in stages if s not in ('pair', 'prevz')]   # FSR_CAP=pair, prevz: this file's own, not fgcap's
-        STG = fgcap.stage_table(STILL, SHADOW, HOLD, LIGHT)
+        STG = fgcap.stage_table(STILL, SHADOW, HOLD, LIGHT, LIGHTZ)
         assert set(stages) <= set(STG), 'FSR_CAP: unknown stage %s' % ', '.join(set(stages) - set(STG))
-        assert set(stages) <= set(fgcap.stages_of(OF, SHADOW, HOLD, LIGHT)), 'FSR_CAP: FSR_OF=%s runs no fi_optical_flow_vector_field (stage ofield)' % OF
+        assert set(stages) <= set(fgcap.stages_of(OF, SHADOW, HOLD, LIGHT, LIGHTZ)), 'FSR_CAP: FSR_OF=%s runs no fi_optical_flow_vector_field (stage ofield)' % OF
         win = os.environ.get('FSR_WIN') or '640x400'
         window = None if win == 'full' else tuple(int(x) for x in win.split('x'))
         if os.environ.get('FSR_WINY'):                    # the window's top at this render row (default: centred)
             assert window is not None, 'FSR_WINY needs a window (FSR_WIN not full)'
             window = window + (int(os.environ['FSR_WINY']),)
-        items = fgcap.plan(W, H, RW, RH, stages, window, OF, STILLARG, SHADOW, HOLD, LIGHT)
+        items = fgcap.plan(W, H, RW, RH, stages, window, OF, STILLARG, SHADOW, HOLD, LIGHT, LIGHTZ)
         before = sum(im['size'] for im in images)
         CAP, CAPS = [], {}
         for it in items:
@@ -981,6 +993,7 @@ else:
         if STILL: INFO['still'] = 2 if STILL2 else 1     # FSR_STILL: fi_disocclusion_mask_atlas_dm[_sil]_still[2] (absent without it)
         if SHADE: INFO['shade'] = 1                      # FSR_SHADE: fi_interpolate_atlas_hudfall_shade (absent without it)
         if LIGHT: INFO['light'] = 1                      # FSR_LIGHT: light.comp and fi_interpolate_atlas_hudfall_light (absent without it)
+        if LIGHTZ: INFO['lightz'] = 1                    # FSR_LIGHTZ: fi_disocclusion_mask_atlas_dm_sil_still_lightz and fi_interpolate_atlas_hudfall_lightz (absent without it)
         if EDGEFIELD: INFO['edgefield'] = 1              # FSR_EDGEFIELD: fi_game_motion_vector_field_edgefield (absent without it)
         if HOLD: INFO['hold'] = 1                        # FSR_HOLD: fi_disocclusion_mask_*_hold and fi_interpolate_atlas_hudfall_hold (absent without it)
         if SHADOW: INFO['shadow'] = 1                    # FSR_SHADOW: shadow_decide and fi_interpolate_atlas_hudfall_shadow (absent without it)

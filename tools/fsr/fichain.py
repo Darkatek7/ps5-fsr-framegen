@@ -633,9 +633,11 @@ def hold_gate_words(rw, rh):
 def light_words(dw, dh, rw, rh, gate):
     """FSR_LIGHT's buffer in words: light.comp's grid (one word a 16 x 16 display block, rows of the grid's width rounded up
     to 64 words); with gate (FSR_LIGHTZ=1) the depth gate's bits behind it (ffx-lightz.patch: FSR_HOLD's layout, one bit per
-    render texel, words of 8 x 4 texels, rows of ceil(rw / 8) words), the whole rounded up to a multiple of 64 words"""
-    n = ((cd(dw, 16) + 63) & ~63) * cd(dh, 16)
-    return n if not gate else cd(n + cd(rw, 8) * cd(rh, 8) * 2, 64) * 64
+    render texel, words of 8 x 4 texels, rows of ceil(rw / 8) words), the whole rounded up to whole rows of the grid (the
+    console's capture copies it as an image of those rows)"""
+    pitch = (cd(dw, 16) + 63) & ~63
+    n = pitch * cd(dh, 16)
+    return n if not gate else cd(n + cd(rw, 8) * cd(rh, 8) * 2, pitch) * pitch
 
 
 def unpack_light_gate(words, dw, dh, rw, rh):

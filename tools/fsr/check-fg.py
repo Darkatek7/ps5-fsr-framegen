@@ -78,6 +78,12 @@ decoded from a priority against two bounds, which may fall the other way in the 
 set is printed, and a capture with none set (no near surface under moving vectors) is no failure. Fewer than 100
 compared words: inconclusive. With FSR_HOLD the interp stage reads the bits as well (fi_interpolate*_hold). FSR_STILL=2
 (the manifest's "still": 2): the mask is judged with its *_still2 kernel, and mask_variant runs the *_still one beside it.
+FSR_LIGHT=1 (the manifest's "light"): the stage 'light' is tools/fsr/light.comp, one word a 16 x 16 display block (two
+16-bit float means); rule "light": both halves within two 16-bit steps in 99% of the determined words (the sums run in
+another order); fewer than 100 compared words: inconclusive. FSR_LIGHTZ=1 (the manifest's "lightz", 2026-12-02, before
+any console run of it): fi_disocclusion_mask's *_lightz variant writes FSR_HOLD's layout of gate bits into the light
+buffer's rows behind light.comp's (tools/fsr/ffx-lightz.patch); the stage 'lightz' judges those rows by rule "gate", the
+stage 'light' the rows before them, and the interp stage reads both (fi_interpolate*_lightz).
 A stage is inconclusive when it is not exercised: too little motion, too few determined texels, no inpainting.
 Also checked: the constant slots are fichain's for the manifest's game, the counters run, the picture's alpha is 1,
 and the second run of fi_interpolate in the capture section gives the frame's picture where fi_inpainting writes
@@ -116,7 +122,7 @@ RULES = dict(dilated_depth='exact', dilated_motion_vectors='f16', reconstructed_
              still_shadow='shadow', hold_gate='gate', light='light')
 LIMITS = dict(exact=0.999, exact_reprojected=0.995, f16=0.99, f16_within4=0.999, field=0.99, unorm1=0.995, unorm2=0.999,
               rerun=0.9999, min_texels=1000, min_moving=200, dm_kernel=0.9, dm_min=100, shadow=0.995, shadow_min=100,
-              gate=0.995, gate_min=100, light=0.99)
+              gate=0.995, gate_min=100, light=0.99, light_min=100)   # light_min: words (a block's light each; 32400 at 4K)
 FILLS = 3                                                  # runs of a stage whose inputs have unknown texels
 MARGIN = 2              # texels next to an undetermined one are not compared either: three fills do not catch every
                         # dependence on the unknown texels (in the self-tests a few masks' texels of 0.02% did differ)
@@ -348,7 +354,7 @@ def judge(rec, cap, stage, counters, log):
                                        ', %d times (unknown inputs 0, noise, the nearest known texel)' % FILLS if needs_fill else ''))
     verdict, notes, masks = 'ok', [], {}
     for n in d['outputs']:
-        rule = RULES[n]
+        rule = 'gate' if stage == 'lightz' else RULES[n]   # FSR_LIGHTZ's bits: in the light buffer, judged as FSR_HOLD's
         if n.startswith('pyramid_'):
             cl, kl = cap.levels(n)
             con, pc, per = [], [], []
@@ -371,6 +377,10 @@ def judge(rec, cap, stage, counters, log):
             for r, _ in runs[1:]: same &= (p.view(np.uint8) == flat(r[n]).view(np.uint8)).all(-1)
             m = it.known & ~grow(~same, MARGIN) if len(runs) > 1 else it.known.copy()
             if rule == 'gate' and len(runs) > 1: m = it.known & same   # words of 8 x 4 texels, not a picture: no margin
+            if n == 'light' and 'lightz' in fgcap.STAGE:   # FSR_LIGHTZ=1: light.comp's rows, then the gate's
+                lr = fgcap.cd(cap.M['height'], 16)
+                if stage == 'lightz': m[:lr] = False
+                else: m[lr:] = False
             if rule == 'shadow':                           # only blocks whose every vector tap the capture has (see shadow_determined)
                 det = shadow_determined(cap)
                 m &= det
@@ -400,6 +410,8 @@ def judge(rec, cap, stage, counters, log):
             elif s: log('   %-40s %d gate bits set (the console), %d (the PC)%s' % (
                 '', s['set'], int(np.unpackbits(pc.reshape(-1).astype('<u4').view(np.uint8)).sum()),
                 '' if s['set'] else ': no near surface under moving vectors here'))
+        elif rule == 'light':
+            if len(con) < LIMITS['light_min']: notes.append('%s: %d words compared' % (n, len(con)))
         elif len(con) < LIMITS['min_texels']: notes.append('%s: %d texels compared' % (n, len(con)))
         elif moving < LIMITS['min_moving']: notes.append('%s: only %d texels where the stage does something' % (n, moving))
         if s and not ok: verdict = 'FAIL'
@@ -543,6 +555,7 @@ def mask_variant(rec, cap, counters, m, mine, log, verdict):
     (said, not a failure: a capture without fast motion cannot tell). Without the other kernel in the build: skipped."""
     e = [p for p in rec.recorded if p['label'] == fgcap.STAGE['disocc']['label']][0]
     name = e['name'][:-len('_hold')] if e['name'].endswith('_hold') else e['name']   # FSR_HOLD=1: its mask is the kernel's without it
+    if name.endswith('_lightz'): name = name[:-len('_lightz')]              # FSR_LIGHTZ=1: likewise
     other = name[:-len('_dm')] if name.endswith('_dm') else name + '_dm'
     if name.endswith('_dm_sil'): other = name[:-len('_sil')]                # FSR_SIL=1: against the plain half-vector kernel
     if name.endswith('_still'): other = name[:-len('_still')]               # FSR_STILL=1: against the kernel without it
@@ -704,10 +717,13 @@ def check(folder, manifest, log=print, hdr=False):
     shadow = bool(M.get('shadow', 0))                      # FSR_SHADOW=1: shadow_decide and fi_interpolate*_shadow (ffx-shadow.patch)
     hold = bool(M.get('hold', 0))                          # FSR_HOLD=1: the mask's and the interpolation's *_hold (ffx-hold.patch)
     light = bool(M.get('light', 0))                        # FSR_LIGHT=1: light.comp and fi_interpolate*_light (ffx-light.patch)
-    fgcap.STAGE = fgcap.stage_table(still, shadow, hold, light)   # whose mask stage also reads the dilated motion vectors
+    lightz = bool(M.get('lightz', 0))                      # FSR_LIGHTZ=1: the mask's and the interpolation's *_lightz (ffx-lightz.patch)
+    fgcap.STAGE = fgcap.stage_table(still, shadow, hold, light, lightz)   # whose mask stage also reads the dilated motion vectors
     shade = bool(M.get('shade', 0))                        # FSR_SHADE=1: fi_interpolate*_shade (ffx-shade.patch)
     edgefield = bool(M.get('edgefield', 0))                # FSR_EDGEFIELD=1: fi_game_motion_vector_field_edgefield (ffx-edgefield.patch)
-    rec = fgcap.record(game, hdr=hdr, dm=dm, of=of, sil=sil, still=still, shadow=shadow, hold=hold, shade=shade, edgefield=edgefield, light=light)
+    rec = fgcap.record(game, hdr=hdr, dm=dm, of=of, sil=sil, still=still, shadow=shadow, hold=hold, shade=shade, edgefield=edgefield, light=light, lightz=lightz)
+    if lightz: log('FSR_LIGHTZ=1: stage lightz is the gate bits of %s in the light buffer\'s rows from %d on, stage light the rows before them'
+                   % ([p['name'] for p in rec.recorded if p['label'] == 'fi_disocclusion_mask'][0], fgcap.cd(M['height'], 16)))
     if light: log('FSR_LIGHT=1: stage light is light.comp\'s buffer, and fi_interpolate is judged as %s'
                   % [p['name'] for p in rec.recorded if p['label'] == 'fi_interpolate'][0])
     if edgefield: log('FSR_EDGEFIELD=1: fi_game_motion_vector_field is judged as fi_game_motion_vector_field_edgefield; gfield_model does not '
@@ -841,6 +857,8 @@ FAULTS = {                                                  # name: (stage that 
     'shadowr': ('shadow', 'shadow_decide', 'weight'),               # FSR_SHADOW=1 only: 5% of the weights three codes off
     'shadowp': ('shadow', 'shadow_luma', 'stalep'),                 # FSR_SHADOW=1 only: the previous luma of another frame
     'hold': ('hold', 'fi_disocclusion_mask', 'gatebit'),            # FSR_HOLD=1 only: one bit flipped in 3% of the gate's words
+    'light': ('light', 'light', 'lightword'),                       # FSR_LIGHT=1 only: 5% of the light words three 16-bit steps off
+    'lightz': ('lightz', 'fi_disocclusion_mask', 'lightbit'),       # FSR_LIGHTZ=1 only: one bit flipped in 3% of the gate's words
     'interp': ('interp', 'fi_interpolate', 'codes'),
     'cpyr': ('cpyr', 'fi_compute_inpainting_pyramid', 'level1'),
     'inpaint': ('inpaint', 'fi_inpainting', 'skip'),
@@ -848,12 +866,16 @@ FAULTS = {                                                  # name: (stage that 
 FAULT_OF = dict(ofield=('full', 'lite'), ofodd=('lite',), ofnonzero=('off',))   # the faults a mode can have (others: all)
 SHADOW_FAULTS = ('shadow', 'shadowr', 'shadowp')                       # only with FSR_SHADOW=1
 HOLD_FAULTS = ('hold',)                                                # only with FSR_HOLD=1
+LIGHT_FAULTS = ('light',)                                              # only with FSR_LIGHT=1
+LIGHTZ_FAULTS = ('lightz',)                                            # only with FSR_LIGHTZ=1
 
 
-def simulate(inputs, game, fault, rng, log, dm=False, of='full', sil=False, still=False, shadow=False, hold=False):
+def simulate(inputs, game, fault, rng, log, dm=False, of='full', sil=False, still=False, shadow=False, hold=False, light=False,
+             lightz=False):
     """The chain on the PC with the console's truncation and the fault. Returns the Chain. dm: the mask's half-vector
     kernel (ffx-dm.patch). of: FSR_OF (fichain's of=). sil: FSR_SIL=1's mask kernel (ffx-sil.patch). still: FSR_STILL=1's
-    (ffx-still.patch), 2 FSR_STILL=2's. shadow: FSR_SHADOW=1 (shadow_decide, ffx-shadow.patch). hold: FSR_HOLD=1 (ffx-hold.patch)."""
+    (ffx-still.patch), 2 FSR_STILL=2's. shadow: FSR_SHADOW=1 (shadow_decide, ffx-shadow.patch). hold: FSR_HOLD=1 (ffx-hold.patch).
+    light: FSR_LIGHT=1 (light.comp, ffx-light.patch). lightz: FSR_LIGHTZ=1 (ffx-lightz.patch)."""
     prev, cur, mv, dp = inputs
     T = {'fi_reconstruct_and_dilate': ['dilated_motion_vectors'], 'fi_game_motion_vector_field': ['game_motion_vector_field_x', 'game_motion_vector_field_y'],
          'fi_optical_flow_vector_field': ['optical_flow_motion_vector_field_x', 'optical_flow_motion_vector_field_y'],
@@ -901,6 +923,17 @@ def simulate(inputs, game, fault, rng, log, dm=False, of='full', sil=False, stil
                 elif how == 'gatebit':                      # what a bit's other outcome in 3% of the words would be
                     a = c.get('hold_gate'); p = pick(a.shape, 0.03)
                     a[p] ^= np.uint32(1) << rng.integers(0, 32, int(p.sum())).astype(np.uint32); c._set('hold_gate', a)
+                elif how in ('lightword', 'lightbit'):     # FSR_LIGHT's words before the gate's, FSR_LIGHTZ's bits behind them
+                    (dw, dh), (rw, rh) = c.g['display'], c.g['render']
+                    n = fichain.light_words(dw, dh, rw, rh, False)
+                    a = c.get('light').reshape(-1).copy()
+                    if how == 'lightword':
+                        p = np.zeros(len(a), bool); p[:n] = pick(n, 0.05)
+                        a[p] = (a[p] & ~np.uint32(0xffff)) | (((a[p] & 0xffff) + 3) & 0x7fff)
+                    else:
+                        p = np.zeros(len(a), bool); p[n:] = pick(len(a) - n, 0.03)
+                        a[p] ^= np.uint32(1) << rng.integers(0, 32, int(p.sum())).astype(np.uint32)
+                    c._set('light', a)
                 elif how == 'skip':
                     c._set('output', c.after['fi_interpolate']['output'])
                 elif how == 'odd':                          # one display pixel more in x for 3% of the blocks
@@ -913,9 +946,10 @@ def simulate(inputs, game, fault, rng, log, dm=False, of='full', sil=False, stil
             hooks.setdefault(label, []).append(hurt)
             if how == 'stale':                              # another frame pair's fields: the background moved differently
                 sp, sc = np.roll(prev, 9, 1), np.roll(cur, -5, 0)
-                s = Sim(sp, sc, mv[::-1].copy(), dp, game=g, log=lambda *a: None, dm=dm, of=of, sil=sil, still=still, shadow=shadow, hold=hold); s.hooks = {}
+                s = Sim(sp, sc, mv[::-1].copy(), dp, game=g, log=lambda *a: None, dm=dm, of=of, sil=sil, still=still, shadow=shadow, hold=hold,
+                        light=light, lightz=lightz); s.hooks = {}
                 s.run(); stale = s
-    c = Sim(prev, cur, mv, dp, game=g, log=lambda *a: None, dm=dm, of=of, sil=sil, still=still, shadow=shadow, hold=hold)
+    c = Sim(prev, cur, mv, dp, game=g, log=lambda *a: None, dm=dm, of=of, sil=sil, still=still, shadow=shadow, hold=hold, light=light, lightz=lightz)
     c.hooks = hooks
     return c.run()
 
@@ -962,10 +996,11 @@ def synthetic(c, M, folder):
     open(os.path.join(folder, 'consts.bin'), 'wb').write(bytes(consts))
 
 
-def manifest(W, H, RW, RH, stages, window, game, dm=False, of='full', sil=False, still=False, shadow=False, hold=False):
+def manifest(W, H, RW, RH, stages, window, game, dm=False, of='full', sil=False, still=False, shadow=False, hold=False, light=False,
+             lightz=False):
     """A manifest as tools/fsr/sequence.py writes it for FSR_SEQ=fg (the console's image numbers aside)."""
     imgs, i = [], 0
-    for it in fgcap.plan(W, H, RW, RH, stages, window, of, still, shadow, hold):
+    for it in fgcap.plan(W, H, RW, RH, stages, window, of, still, shadow, hold, light, lightz):
         for part, x, y, w, h in it['parts']:
             i += 1
             imgs.append(dict(index=i, name=it['name'] if part == 'all' else '%s.%s' % (it['name'], part), w=w, h=h, stored_w=w, stored_h=h,
@@ -977,7 +1012,8 @@ def manifest(W, H, RW, RH, stages, window, game, dm=False, of='full', sil=False,
                 pyramid_slots=dict(game=12, color=13), dm=1 if dm else 0,
                 game={k: list(v) if isinstance(v, tuple) else v for k, v in dict(fichain.GAME, **game).items()},
                 constants={r[0]: list(r[1]) for r in rows}, **({} if of == 'full' else dict(of=of)), **(dict(sil=1) if sil else {}),
-                **(dict(still=2 if still == 2 else 1) if still else {}), **(dict(shadow=1) if shadow else {}), **(dict(hold=1) if hold else {}))
+                **(dict(still=2 if still == 2 else 1) if still else {}), **(dict(shadow=1) if shadow else {}), **(dict(hold=1) if hold else {}),
+                **(dict(light=1) if light else {}), **(dict(lightz=1) if lightz else {}))
 
 
 def to10(a, rng):
@@ -994,7 +1030,9 @@ def selftest(args, hdr=False):
     manifest with the mask's half-vector kernel (FSR_DM=1), FG_SIL=1 with FSR_SIL=1's (needs FG_DM=1), FG_STILL=1 with
     FSR_STILL=1's (needs FG_DM=1; FG_STILL=2: FSR_STILL=2's, needs FG_SIL=1), FG_SHADOW=1 with FSR_SHADOW=1's decision pass
     and interpolation (not with FG_OF=off), FG_HOLD=1 with FSR_HOLD=1's mask and interpolation (needs FG_SIL=1 and FG_STILL,
-    not with FG_SHADOW=1); a given fg manifest decides them by its "dm", "sil", "still", "shadow" and "hold"."""
+    not with FG_SHADOW=1), FG_LIGHT=1 with FSR_LIGHT=1's light.comp and interpolation (not with FG_HOLD=1 or FG_SHADOW=1),
+    FG_LIGHTZ=1 with FSR_LIGHTZ=1's mask and interpolation (needs FG_LIGHT=1, FG_SIL=1 and FG_STILL=1); a given fg manifest
+    decides them by its "dm", "sil", "still", "shadow", "hold", "light" and "lightz"."""
     global FILTER, HDR
     FILTER = 'lavapipe'                                     # the captures here are lavapipe's (texture_filter)
     HDR = hdr
@@ -1020,6 +1058,7 @@ def selftest(args, hdr=False):
         dm = bool(M.get('dm', 0)); of = M.get('of', 'full'); sil = bool(M.get('sil', 0)); still = M.get('still', 0)
         still = 2 if still == 2 else bool(still)
         shadow = bool(M.get('shadow', 0)); hold = bool(M.get('hold', 0))
+        light = bool(M.get('light', 0)); lightz = bool(M.get('lightz', 0))
     else:
         dm = os.environ.get('FG_DM', '') not in ('', '0')
         sil = os.environ.get('FG_SIL', '') not in ('', '0')
@@ -1033,16 +1072,21 @@ def selftest(args, hdr=False):
         assert not shadow or of != 'off', 'FG_SHADOW=1 needs the optical flow (its luma pyramids)'
         hold = os.environ.get('FG_HOLD', '') not in ('', '0')
         assert not hold or (sil and still and not shadow), 'FG_HOLD=1 needs FG_SIL=1 and FG_STILL, not FG_SHADOW=1'
-        M = manifest(W, H, RW, RH, fgcap.stages_of(of, shadow, hold), window, game, dm, of, sil, still, shadow, hold)
+        light = os.environ.get('FG_LIGHT', '') not in ('', '0')
+        assert not light or not (hold or shadow), 'FG_LIGHT=1 is not built with FG_HOLD=1 or FG_SHADOW=1'
+        lightz = os.environ.get('FG_LIGHTZ', '') not in ('', '0')
+        assert not lightz or (light and sil and still is True), 'FG_LIGHTZ=1 needs FG_LIGHT=1, FG_SIL=1 and FG_STILL=1'
+        M = manifest(W, H, RW, RH, fgcap.stages_of(of, shadow, hold, light, lightz), window, game, dm, of, sil, still, shadow, hold, light, lightz)
         json.dump(M, open(os.path.join(out, 'manifest.json'), 'w'), indent=1)
     rng = np.random.default_rng(11)
     bad = []
     faults = os.environ.get('FG_FAULTS')
     faults = list(FAULTS) if faults is None else [] if faults == 'none' else faults.split(',')
-    faults = [f for f in faults if of in FAULT_OF.get(f, (of,)) and (shadow or f not in SHADOW_FAULTS) and (hold or f not in HOLD_FAULTS)]   # what this build can have
+    faults = [f for f in faults if of in FAULT_OF.get(f, (of,)) and (shadow or f not in SHADOW_FAULTS) and (hold or f not in HOLD_FAULTS)
+              and (light or f not in LIGHT_FAULTS) and (lightz or f not in LIGHTZ_FAULTS)]   # what this build can have
     for fault in [None] + faults:
         t = time.time()
-        c = simulate((prev, cur, mv, dp), game, fault, rng, print, dm, of, sil, still, shadow, hold)
+        c = simulate((prev, cur, mv, dp), game, fault, rng, print, dm, of, sil, still, shadow, hold, light, lightz)
         folder = os.path.join(out, 'capture-%s' % (fault or 'clean'))
         synthetic(c, M, folder)
         lines = []
@@ -1056,9 +1100,9 @@ def selftest(args, hdr=False):
                                                                         ','.join(others) or '-', time.time() - t,
                                                                         '' if good else '  see ' + os.path.join(out, 'check-%s.txt' % (fault or 'clean'))))
         if fault is None:
-            print('\n'.join('    ' + l for l in lines if l.lstrip().startswith(('ok', 'FAIL', 'NOTE', '->', 'dilate', 'recon', 'gfield', 'gpyr', 'ofield', 'disocc', 'shadow', 'hold', 'interp', 'cpyr', 'inpaint', 'check-fi', 'gfield_model', 'second', 'constants', 'counters', 'flow', 'FSR_OF', 'luma pairs')) or 'compared' in l or 'determined' in l))
+            print('\n'.join('    ' + l for l in lines if l.lstrip().startswith(('ok', 'FAIL', 'NOTE', '->', 'dilate', 'recon', 'gfield', 'gpyr', 'ofield', 'disocc', 'shadow', 'hold', 'lightz', 'light', 'interp', 'cpyr', 'inpaint', 'check-fi', 'gfield_model', 'second', 'constants', 'counters', 'flow', 'FSR_OF', 'luma pairs')) or 'compared' in l or 'determined' in l))
         if not good: bad.append(fault or 'clean')
-    print('selftest%s%s%s%s%s%s%s %s' % (' (HDR)' if hdr else '', ' (FSR_DM=1)' if dm else '', ' (FSR_SIL=1)' if sil else '', ' (FSR_STILL=%d)' % int(still) if still else '', ' (FSR_SHADOW=1)' if shadow else '', ' (FSR_HOLD=1)' if hold else '', '' if of == 'full' else ' (FSR_OF=%s)' % of, 'ok: the clean capture passes every stage, each fault fails its stage and only that' if not bad else 'FAILED: ' + ', '.join(bad)))
+    print('selftest%s%s%s%s%s%s%s %s' % (' (HDR)' if hdr else '', ' (FSR_DM=1)' if dm else '', ' (FSR_SIL=1)' if sil else '', ' (FSR_STILL=%d)' % int(still) if still else '', ' (FSR_SHADOW=1)' if shadow else '', ' (FSR_HOLD=1)' if hold else '', (' (FSR_LIGHT=1)' if light else '') + (' (FSR_LIGHTZ=1)' if lightz else '') + ('' if of == 'full' else ' (FSR_OF=%s)' % of), 'ok: the clean capture passes every stage, each fault fails its stage and only that' if not bad else 'FAILED: ' + ', '.join(bad)))
     return 1 if bad else 0
 
 
