@@ -153,8 +153,16 @@ def selftest():
         bad += not ok
     # FSR's kernels: an r_ binding is never written; a kernel writes memory exactly when RADV's code stores
     n = 0
+    # the kernels the sequence in that folder runs, when its manifest is there: a folder can also hold kernels of other
+    # groups (the upscaler's, from tools/fsr/docker-build.sh up), which no list here binds
+    used = None
+    if os.path.exists(os.path.join(fsr, 'fsr_manifest.json')):
+        import json
+        used = {p['kernel'][4:] for p in json.load(open(os.path.join(fsr, 'fsr_manifest.json')))['passes']
+                if p['kernel'].startswith('fsr_')}
     for f in sorted(os.listdir(fsr)) if os.path.isdir(fsr) else []:
         if not f.endswith('.json') or f.startswith('_') or f == 'fsr_manifest.json': continue
+        if used is not None and f[:-5] not in used: continue
         stem = os.path.join(fsr, f[:-5])
         if not os.path.exists(stem + '.spv') or not os.path.exists(stem + '.txt'): continue
         import json
