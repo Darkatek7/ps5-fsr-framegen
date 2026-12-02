@@ -16,16 +16,18 @@ priority, the current dilated depth at the texel) and stores it as one bit per r
 group in LDS; fi_interpolate reads it (binding 11, the slot FSR_SHADOW's decision takes) and decides the rest per display
 pixel in codes of 255 of the stored signal (thresholds as defines in the callbacks): the frames agree on the means of
 3 x 3 pixels here and, pixel by pixel, nearly (a road's grain under a shadow moves, moving foliage differs much more),
-and the samples' own 3 x 3 means differ from that still content. The mask's own output is unchanged.
+and the samples' own 3 x 3 means differ from that still content, and the frames compared along the game's whole vector do
+not match (moving content does, a fence whose slats agree at the pixel by their regularity; a still shadow's edge does
+not). The mask's own output is unchanged.
 Measured: stream-measure.md, "A per-pixel hold (FSR_HOLD=1, g4)".
 Everything is behind FFX_FRAMEINTERPOLATION_HOLD; without it the shaders preprocess to the same text. Only
 fi_disocclusion_mask and fi_interpolate change.
 
 diff --git a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h
-index 1ee115a..04775f1 100644
+index 1ee115a..8cd4011 100644
 --- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h
 +++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h
-@@ -217,4 +217,96 @@ void computeInterpolatedColor(FfxUInt32x2 iPxPos, out FfxFloat32x3 fInterpolated
+@@ -217,4 +217,106 @@ void computeInterpolatedColor(FfxUInt32x2 iPxPos, out FfxFloat32x3 fInterpolated
      }
  
 +#if defined(FFX_FRAMEINTERPOLATION_BIND_SRV_HOLD_GATE)
@@ -79,9 +81,19 @@ index 1ee115a..04775f1 100644
 +            const FfxFloat32x3 fHeld     = (fDu < FFX_FRAMEINTERPOLATION_HOLD_BLEND) ? fStill : fCurrHere;
 +            FfxBoolean   bHold = false;
 +            FfxFloat32x3 fHoldColor = fHeld;
++#if FFX_FRAMEINTERPOLATION_HOLD_BOX && FFX_FRAMEINTERPOLATION_HOLD_DEVBOX
++            // the frames compared along the game's whole vector (the previous frame at p + v against the current one at p, and
++            // the current one at p - v against the previous one at p): content that moves with the vectors matches there (a
++            // fence whose slats happen to agree at p as well), a shadow's edge that stands still does not
++            const FfxFloat32 fMc = 255.0f * ffxMax(HoldMax3(abs(HoldBoxMean(false, FfxInt32x2(floor(FfxFloat32x2(iPxPos) + 0.5f + fMotionPx))) - fCurrBox)),
++                                                   HoldMax3(abs(HoldBoxMean(true, FfxInt32x2(floor(FfxFloat32x2(iPxPos) + 0.5f - fMotionPx))) - fPrevBox)));
++#endif
 +            if (fDu < FFX_FRAMEINTERPOLATION_HOLD_STILL
 +#if FFX_FRAMEINTERPOLATION_HOLD_BOX
 +                && HoldBoxDifference(FfxInt32x2(iPxPos)) < FFX_FRAMEINTERPOLATION_HOLD_SAD
++#endif
++#if FFX_FRAMEINTERPOLATION_HOLD_BOX && FFX_FRAMEINTERPOLATION_HOLD_DEVBOX
++                && fMc > FFX_FRAMEINTERPOLATION_HOLD_MC
 +#endif
 +                )
 +            {
@@ -123,10 +135,10 @@ index 1ee115a..04775f1 100644
  #if defined(FFX_FRAMEINTERPOLATION_HUD_FALLBACK)
      if (bHudFallback)
 diff --git a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h
-index 383dfd2..cab77c8 100644
+index 383dfd2..6e0b68c 100644
 --- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h
 +++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h
-@@ -910,3 +910,116 @@ FfxFloat32x2 LoadInputMotionVector(FfxInt32x2 iPxDilatedMotionVectorPos)
+@@ -910,3 +910,119 @@ FfxFloat32x2 LoadInputMotionVector(FfxInt32x2 iPxDilatedMotionVectorPos)
  #endif
  
 +#if defined(FFX_FRAMEINTERPOLATION_HOLD)
@@ -174,6 +186,9 @@ index 383dfd2..cab77c8 100644
 +#endif
 +#ifndef FFX_FRAMEINTERPOLATION_HOLD_SAD
 +#define FFX_FRAMEINTERPOLATION_HOLD_SAD           12.0f   // ... and the frames' pixel-by-pixel difference there below this (HoldBoxDifference)
++#endif
++#ifndef FFX_FRAMEINTERPOLATION_HOLD_MC
++#define FFX_FRAMEINTERPOLATION_HOLD_MC            32.0f   // ... and the frames along the game's whole vector differ by more (fMc)
 +#endif
 +#ifndef FFX_FRAMEINTERPOLATION_HOLD_BLEND
 +#define FFX_FRAMEINTERPOLATION_HOLD_BLEND         10.0f   // held: the blend of the frames here below this du, else the current pixel
