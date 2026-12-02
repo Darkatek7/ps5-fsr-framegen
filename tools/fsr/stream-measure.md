@@ -2875,7 +2875,8 @@ and tests the previous sample against the real previous frame. `FSR_PREVZ=1` is 
   whole, linear. `tools/fsr/check-prevz.py` (and `check-fg.py` when the manifest has them): every moving kept texel p
   (2 kept texels a frame or more) carried by its vector to q = p + v agrees with the previous image when its nearest
   depth is within 3% and its vector within 1 + 0.2 |v| kept texels; the same at p + 2 v (one more frame's motion).
-  "Plausible": 2000 texels or more, 70% or more at p + v and 15 points more than at p + 2 v. check-fg.py's hook ran on
+  "Plausible": 2000 texels or more, 70% or more at p + v and 15 points more than at p + 2 v. (That rule was replaced
+  after run 70: "What the kept image is (run 70, the repaired check)".) check-fg.py's hook ran on
   a folder of synthetic kept images under p1's manifest (the right one plausible, an older one not). Selftest, synthetic kept
   images (a structured background panning 9 kept texels a frame, a nearer box moving the other way): the right
   previous frame 99.7% / 24.6%, one a frame older 24.8% / 99.5% ("agrees better one frame further"), zeros 0%.
@@ -2950,3 +2951,76 @@ construction (the image is indexed like the pyramids, which the stamp shows pair
 pairing known to be wrong reads 0%. The check needs the depth change of a turn in its model, and a selftest with a
 rotating camera, before the kept image is used by any pass.
 
+
+### What the kept image is (run 70, the repaired check)
+
+Done on the PC, on the six p1 captures. A capture holds: `prevz_prev` (P, the kept image the capture list read) and
+`prevz_cur` (C, the one it wrote); the pair stage's luma at levels 3 and 4 (the current and the previous display buffer,
+made in the capture list, and the three pyramids `PYR[0..2]`); no depth and no dilated vectors of the current list at
+render size. `early_vectors.0.rg16f` is not one of the list's inputs: it is the live copy image, which the list's last
+`vg_clear` zeroes and the injector dumps about 400 ms later (its median is 0 even at the fast turns). So C is the only
+current frame there is, and every test has to work from C and P alone, or from the luma.
+
+The pass order makes age 0 impossible by construction: the keep pass of variant h (passes 82 to 84 of p1) runs after
+every FSR pass and writes `KEPT[h]`; the capture copies (95 to 100) come after it and copy `KEPT[(h + 2) % 3]`, which no
+pass of the list writes. Captures 1, 2 and 6 have h = 1, 0 and 2, so each of the three kept images was seen once as the
+previous frame.
+
+**Two tests, each independent of the other:**
+
+- **Geometry** (`check-prevz.py`). For each age k = 0..3, where the point at C's texel p was k frames ago and how deep it
+  was there, from C alone. Where: k steps of the point's own motion (p + v, then the same velocity plus how the camera's
+  part of the motion changes on the way, from a homography fitted to C's vectors). How deep: a camera turn keeps a point's
+  distance from the camera, so its view depth goes with 1 / |ray|, |ray| = sqrt(1 + (x / f)^2 + (y / f)^2) from the centre,
+  and reversed depth d at q_k is d(p) |ray(q_k)| / |ray(p)|. The focal length is the one for which C's homography is
+  closest to a rotation: a vertical field of view of 0.95 and 0.92 rad at the two fast turns (the game's range is 0.46 to
+  0.97), 0.9 assumed below a turn of 1 degree. Counted: texels with depth above 0, at least 1 kept texel of motion, every
+  q_k inside, and C's own depth changing by more than 3% within one frame's motion of p (only there can a wrong age show).
+  The first form scaled depth by the homography's z ratio; it missed the character at the fast turn of capture 2
+  (1 m away, the camera orbiting it: a contiguous block of 100% misses) and was replaced by the distance, which a point
+  that moves with the camera keeps too. Controls on captures 1 and 2 (the old form, age 1, all moving texels): with the
+  depth factor 85.7 / 73.5% agree, without it 51.4 / 40.4%, with it inverted 28.5 / 22.0%; the outermost columns go from
+  1% to 95 and 92%. The distance form: 87.5 / 88.7%, every column band 68 to 99% (the 68% is the background the character
+  hid in the previous frame).
+- **Luma**: `KEPT[j]` and `PYR[j]` are written by the same list. The normalised correlation of edge strength of log depth
+  (kept image, sky and three texels around it left out) and of log luma (level 3) says which luma frame a kept image was
+  made from, with no motion model.
+
+| Capture | texels | as age 0 | 1 | 2 | 3 | geometry's verdict | luma: P best (P against the previous / the current buffer) | `check-pair.py` |
+|---|---|---|---|---|---|---|---|---|
+| 1, fast turn (4.2 deg) | 359678 | 39.5% | **81.9%** | 29.2% | 20.0% | previous frame, 42.3 points ahead | previous buffer (0.129 / 0.058) | age 1 |
+| 2, fast turn (5.6 deg) | 368049 | 35.9% | **84.2%** | 30.1% | 20.1% | previous frame, 48.3 points | previous buffer (0.175 / 0.050) | age 1 |
+| 3, walking, the character alone moves | 1977 | 61.1% | 60.5% | 47.1% | 42.7% | undecided (0.6 points) | undecided (0.151 / 0.145, PYR[2] 0.153) | age 1 |
+| 4, standing | 8434 | 56.7% | 59.6% | 45.4% | 42.2% | undecided (2.9 points) | undecided (0.285 / 0.278) | age 1 |
+| 5, with the rebuild | 19995 | 54.2% | 59.9% | **76.4%** | 50.6% | NOT: fits 2 frames of the current motion, 16.5 points | PYR[2], age 3 (0.141; previous buffer 0.124, current 0.091) | age 3 |
+| 6, moderate turn | 92853 | 45.1% | **69.7%** | 42.4% | 34.8% | previous frame, 24.7 points | previous buffer (0.284 / 0.224) | age 1 |
+
+C, the other way round, matches the current buffer in every capture but 3 (0.147, 0.183, 0.287, 0.142, 0.280).
+
+**So the kept image is the previous frame, shown for captures 1, 2 and 6** (both tests, each kept image once), shown
+wrong for 5, as it must be: the geometry gives "2 frames of the current motion" because the camera was still three lists
+before and turning when the capture was taken (P's vectors are near zero where C's pan), and the luma test names the
+pyramid of age 3. Undecided for 3 and 4: with nothing but a walking character or some foliage moving 2 to 5 texels, every
+age agrees about equally (a rigid synthetic walker is told apart; the real one is a few hundred texels at the edges of
+limbs that do not move rigidly). Nothing was found wrong with the keep pass, its variant indexing or the capture copy.
+
+**The repaired rule** (`check-prevz.py`; the first output line keeps its form, with the other ages added before the
+verdict; a `luma:` line follows when the pair stage is in the capture): all-zero P: NOT; fewer than 500 counted texels:
+inconclusive; the best age less than 10 points ahead of the second: inconclusive; age 1 best with 50% or more: plausible;
+otherwise NOT, naming the age it fits. Constants: 3% (half floats 0.05%; a camera walking 5 cm a frame changes the depth
+of a point 10 m away by 0.5%, 1.7 m away by 3%), 500 texels (the binomial error of an agreement at most 2.3 points), 10
+points, 50%: written down before the test first ran on a capture and not changed after; the depth model was changed after
+(above), and the stepping for k of 2 and more once more after the selftest's walker failed with C's field at the
+intermediate point (the walker's own velocity now). Selftest: `prevz_keep` on lavapipe as before, then kept images rendered
+from a 3D scene (a far wall with relief, pillars 2 to 15 m away, a ledge; a camera that turns about its own centre; vectors
+and depth projected, half floats): fast turn (4.6 deg a frame) right / age 0 / age 2, moderate turn (0.34 deg) right /
+age 2, a rigid walker before a still background right / age 0 / age 2, standing, an accelerating turn three frames old,
+zeros: all eleven get the verdict they should (plausible, NOT, NOT, plausible, NOT, plausible, NOT, NOT, inconclusive,
+NOT, NOT).
+
+`check-fg.py` (lines 1017 to 1020) calls `judge(*load(...))[0]` and prints FAIL for anything but "plausible", so an
+undecided capture (3, 4) reads FAIL there; that file is not changed here.
+
+Not shown: the camera translating (walking forward, driving): the model has rotation only, and a translation of more
+than a few percent of a point's distance shows as misses; the car's chase camera, where a kept image would be used, has
+not been captured with p1. The kept image's use by any pass is still to come.

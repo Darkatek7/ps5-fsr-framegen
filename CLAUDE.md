@@ -141,7 +141,7 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   each list's dilated depth and vectors at half the render size, RGBA16F, one image a history variant, for the next
   list, tagged by the list stamp; nothing reads it yet; 17 MiB, so the default HUD capture no longer fits and an
   `FSR_CAP` must be named; `FSR_CAP=prevz` and `check-prevz.py`; `prevz-model.py` estimates what a velocity test on it
-  would buy below the car; p1, not run) and `FSR_OF=lite` or `off` (the optical flow without level 0's search and
+  would buy below the car; p1, run 70: it holds the previous frame) and `FSR_OF=lite` or `off` (the optical flow without level 0's search and
   filter, or none at all; pass list only). v0.1.0 (f1) is
   `FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy FSR_HUD=layer FSR_DM=1 FSR_BORDER=repair FSR_OF=lite`; v0.2.0 (h10) adds
   `FSR_HUDPREV=1 FSR_HUDFALL=1 FSR_SIL=1`. Every test build ends with `listlint.py`, which rebuilds
@@ -794,12 +794,17 @@ Still open before anything useful runs:
     capture of anything that reads a history variant has to be taken with one of the two files (only in builds with
     `FSR_CAP=pair`'s injector code so far).
   - **The previous frame's depth and vectors kept** (`FSR_PREVZ=1`, p1, run 70): it runs (lists 2831 words, armed at
-    t=36, the list 5.7 to 6.4 ms, 218.7 of 220 MiB of images; nothing of FSR's reads the kept image yet). **Not
-    verified that it holds the previous frame:** `check-prevz.py` reads "NOT the previous frame" in all six captures,
-    also in the five whose pyramids `check-pair.py` finds paired right. At fast turns its depth term fails more the
-    farther a texel is from the centre column (a camera turn changes a point's view depth; the test allows 3%); at
-    a moderate turn it reads 82% against 74% one frame further. The check has to be made right before the kept
-    image is trusted or used. stream-measure.md, "The previous frame's depth and vectors kept (FSR_PREVZ)".
+    t=36, the list 5.7 to 6.4 ms, 218.7 of 220 MiB of images; nothing of FSR's reads the kept image yet). **It holds
+    the previous frame**, shown on the PC for three of the six captures (the two fast turns and the moderate one, each
+    kept image once): the first `check-prevz.py` allowed 3% of depth change, and a camera turn changes a point's view
+    depth by its distance from the centre (it read "NOT" everywhere). The repaired check carries C back 0 to 3 frames
+    with the depth scaled by |ray(q)| / |ray(p)| (a turn keeps distances; f from C's vectors' homography, a field of
+    view of 0.92 to 0.95 rad) and finds age 1 at 82, 84 and 70% against 20 to 45% for every other age; the kept image's
+    depth edges match the previous display buffer's luma as well. The capture taken with the rebuild (age 3 by the stamp)
+    reads NOT, its depth edges those of the age-3 pyramid; standing and walking are undecided (every age agrees alike).
+    Its selftest renders a 3D scene (turns, a walker, standing, ages 0 and 2, an accelerating turn, zeros). Undecided
+    reads FAIL in `check-fg.py`. Not shown: a translating camera (driving). stream-measure.md, "What the kept image is
+    (run 70, the repaired check)".
   - **v0.2.0 in SDR** (run 63, h10, two sessions of about 5 minutes): no HDR line, the ladder passed twice, armed
     at t=36, every line in play fresh, the list 5.6 to 6.1 ms, the game 33.3 to 34.0 ms a frame; three captures at a
     fast turn "HUD left alone", the border repaired; screenshots normal. The owner's "the ground mirrors completely"
