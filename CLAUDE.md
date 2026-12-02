@@ -730,6 +730,11 @@ Still open before anything useful runs:
     at a fast turn it fires in large patches of plain sky beside the standing character (595 and 725 blocks, above
     the capture window, so unjudged), and `shadow_luma` costs 0.25 ms (the option 0.35 ms in all). g1 stays the
     build in the Payload Manager; g3 is for the owner to try while driving (`out/fsrtest_g3_READY.txt`).
+  - **g1 itself** (run 67, HDR, 9 minutes on foot; until then only its capture sibling g1m had run): the first log
+    line names `FSR_STILL=1`, lists 2459 words, the ladder passed, armed at t=42 (the save starts on a couch, the
+    upscaler's calls came steadily a few seconds later), 38 of 42 ten-second lines all fresh and the others the
+    arming and a pause, two captures at 240 px a frame "HUD left alone" (right and left), the list 5.3 to 6.4 ms,
+    the game 33.4 to 35.2 ms a frame, a clean close.
   - **The capture of `previous` in HDR is fixed** (run 66): a capture without a frame item no longer makes the
     previous display frame capture image 0, which the injector keeps RGBA8. With it `interp` was judged strictly in
     HDR for the first time: equal in 99.40 to 99.65% of the window's pixels, within one code in 99.95 to 100%
