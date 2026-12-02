@@ -155,10 +155,10 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   frame; "Never a frame interpolated without the game's vectors" under "Still open") and `FSR_CUT=1` on top of
   `FSR_GATE=1` (the gate also shows the current frame at a camera cut of the game: the copy routine keeps the upscaler's
   reset byte, input +0x3d, in its append record and `gate_copy_cut` reads it there; `check-gate.py --selftest`,
-  `test-cphook.c` with `-DFSR_CUT`; int4, not run on the console), `FSR_LIGHTZ=1` (with `FSR_LIGHT=1 FSR_DM=1
+  `test-cphook.c` with `-DFSR_CUT`; int4, run 82: every reset the probe saw gave one cut list), `FSR_LIGHTZ=1` (with `FSR_LIGHT=1 FSR_DM=1
   FSR_SIL=1 FSR_STILL=1`: `ffx-lightz.patch`, `FSR_LIGHT`'s rule gated by a depth bit the mask pass writes behind the
   light buffer and by the light over the whole vector; capture stage `lightz`, judged whenever `disocc` and `light` are
-  captured; z4, PC only, "The light rule gated by depth" under "Still open"). v0.1.0 (f1) is
+  captured; z4, on the console in int5m and int5 (runs 83, 84), "The light rule gated by depth" under "Still open"). v0.1.0 (f1) is
   `FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy FSR_HUD=layer FSR_DM=1 FSR_BORDER=repair FSR_OF=lite`; v0.2.0 (h10) adds
   `FSR_HUDPREV=1 FSR_HUDFALL=1 FSR_SIL=1`. Every test build ends with `listlint.py`, which rebuilds
   the per-frame lists with the injector's own builder on the PC and checks packet framing, every address and every
@@ -950,6 +950,13 @@ Still open before anything useful runs:
     after its capture sibling was sent and the game launched** (the third time at a payload's start). The session closed
     just before was z3c, built from a branch without the close safety (its launcher killed before the close, its injector
     ending by itself); int1's and int2's closes, with the port, were clean.
+    After the restart the logs show int3m's code never ran (the console went down at the payload's start). **int5**
+    (int3 + `FSR_CUT=1 FSR_LIGHTZ=1`) and its steps int4 and int5m ran (runs 82 to 84, HDR, on foot; stream-measure.md,
+    "int4, int5m and int5 on the console (runs 82 to 84)"): no failed check, every close clean, the cut lists matching
+    the reset byte, both int5m captures equal to the PC at every stage, the HUD left alone at 266 and 376 px a frame, the
+    list 5.8 to 6.0 ms standing and 6.8 turning. **int5 is the build in the Payload Manager** (from 2026-12-02); the
+    picture while driving is the owner's to judge. Runs 80 and 81 measured no turn (the MCP's `ps5_stick` ignores
+    parameter names it does not know: `right_x` and `duration_ms`, not `stick`, `x`, `duration`).
   - **The light rule gated by depth** (`FSR_LIGHTZ=1`, z4, 2026-12-02, PC only; stream-measure.md, "The light rule gated
     by depth (FSR_LIGHTZ=1, z4)"). z3's open case: one frame rejected beside an occluder, the light here still by
     coincidence, and the rule paints the occluder. fi_disocclusion_mask writes one bit per render texel (the current depth
@@ -961,8 +968,9 @@ Still open before anything useful runs:
     8.40 / 7.88 -> 3.66 / 3.79 (g1 3.18 / 3.29; sh61's shadow 6.91, g1 7.51), but the strip beside the still character
     stays (15.7 against g1's 5.6); drive-3's lane dash as z3. Chosen after seeing these scenes (the fence at 25 / 40 / 90 px
     held out); the wider depth bounds keep the chase's shadow cure to 400 px a frame and most of it at 700, where -0.15 /
-    +0.25 lost it at 400. Cost estimated +0.05 to 0.1 ms (one lean barrier more a list), not measured. Builds z4 (int3 +
-    `FSR_LIGHTZ=1`) and z4m (`out/fsrtest_z4_READY.txt`), not run on the console.
+    +0.25 lost it at 400. Cost on the console about 0.07 ms (int5 against int4 turning, runs 82 and 84). Builds z4 (int3 +
+    `FSR_LIGHTZ=1`) and z4m (`out/fsrtest_z4_READY.txt`); its kernels ran in int5m and int5 (runs 83, 84: the depth bits
+    and the picture equal to the PC's in two captures; the picture while driving not judged yet).
   - **The capture of `previous` in HDR is fixed** (run 66): a capture without a frame item no longer makes the
     previous display frame capture image 0, which the injector keeps RGBA8. With it `interp` was judged strictly in
     HDR for the first time: equal in 99.40 to 99.65% of the window's pixels, within one code in 99.95 to 100%
@@ -1087,8 +1095,8 @@ Still open before anything useful runs:
   Where it goes is measured pass by pass (above, "GPU time in heavier scenes"); what is left is the interpolation
   (3.8 to 4.4 ms, `fi_interpolate` alone 1.8 to 2.0).
   - **Fewer barriers** (`FSR_BARRIER=lean`, l1, 2026-12-02; on the console in int2, run 80: the list 7.0 ms standing
-    against int1's 7.4 to 7.9, 7.5 turning against 8.1 to 9.1, no failed check; the picture against a capture sibling
-    not judged yet). Every pass of
+    against int1's 7.4 to 7.9; in int4 and int5 (runs 82, 84) 5.8 to 6.1 standing and 6.6 to 6.8 turning, against int1's
+    8.1 to 9.1 turning; the picture of a lean list equals the PC's in int5m's two captures, run 83). Every pass of
     an LPZ list ended with a CS partial flush and `barrier()` of `main.c` (RELEASE_MEM: GL0 and GL1 invalidated, GL2
     written back and invalidated; WAIT_REG_MEM on its value): in each of g1's lists 48 drains and 48 GL2 flushes (55
     with the capture section), one more at the list's start. `tools/fsr/barrier.py` plans on the PC which pass needs

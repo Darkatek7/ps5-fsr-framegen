@@ -3503,13 +3503,14 @@ HDR, on foot at the deck house, 2026-12-02. Each build one change against one th
   jump (call 2115 of int1's first session, field of view 0.785 both sides: a cut between two views of the same field of
   view, or another reset). So the byte marks the game's camera cuts, as ps5-mvfg read it; the gate does not use it yet.
 - **run 80, int2** (int1 + `FSR_BARRIER=lean`, 2147 words): the ladder passed, armed at t=36, no failed check, every
-  line in play all fresh. The list 6.95 to 7.11 ms standing (int1 7.4 to 7.9), 7.46 to 7.47 turning (int1 8.1 to 9.1);
-  the game 34.3 to 35.0 ms a frame, 25 to 50% late. The turn was not as fast as in int1's session (the character leans
-  on the railing after loading, and the idle camera took two of the turns); the standing numbers compare like with like.
-  Not yet judged: the picture of a lean build against its capture sibling (`check-fg.py`).
+  line in play all fresh. The list 6.95 to 7.11 ms standing (int1 7.4 to 7.9); the game 34.3 to 35.0 ms a frame, 25 to
+  50% late. **No turn was measured in runs 80 and 81:** after the ps5 MCP server's restart its `ps5_stick` takes
+  `right_x`, `duration_ms` and so on, and the calls of those runs passed `stick`, `x`, `duration`, which it ignores (300
+  ms of a centred stick each). Their "turning" lines (7.46 to 7.47 here) are the idle camera. Turns again from run 82.
 - **run 81, z3c** (z2p with the cheaper `light.comp` and `ffx-light.patch` of 1cec669, normal barriers): `light`
-  0.167 ms in place of 2.09, the list 6.02 ms standing and 6.21 turning (z2p 8.09 / 9.00), `fi_interpolate` 2.09 / 2.33.
-  So `FSR_LIGHT` with `FSR_EDGEFIELD` now costs about 0.5 ms over g1 (5.3 to 6.4 ms in earlier runs).
+  0.167 ms in place of 2.09, the list 6.02 ms standing and 6.21 in the idle camera (z2p 8.09 standing, 9.00 turning),
+  `fi_interpolate` 2.09 / 2.33. So `FSR_LIGHT` with `FSR_EDGEFIELD` now costs about 0.5 ms over g1 standing (5.3 to 6.4
+  ms in earlier runs); a turn of z3c's kind was measured in int4 (run 82).
 - **The console went down** right after int3m (int2's defines with 1cec669 and `FSR_CAP=pair,disocc,light,interp`) was
   sent and the game launched. The session closed before it was z3c's, built on a branch without the close safety (its
   launcher killed before the close, its injector ending by itself: "game closed after 237 s"); then the process list
@@ -3517,7 +3518,11 @@ HDR, on foot at the deck house, 2026-12-02. Each build one change against one th
   closes, with the port, were clean; runs 59 and 63 were before the port. That points at a close without the port (an
   injector copying into a game that is exiting), not proven: about sixty such closes went well. The send's kernel log shows the payload's start and
   "No heart beat of Shell UI has been observed for 1007 msec" (seen before without harm); `ps5_launch` then timed out
-  and nothing answered (no ping). The third time at a payload's start (runs 59, 63); the cause is not known.
+  and nothing answered (no ping). The third time at a payload's start (runs 59, 63); the cause is not known. After the
+  owner's restart and jailbreak the logs show that int3m's code never ran: `auto.txt` and `boot3.txt` were still z3c's
+  (the new launcher renames them to `_prev` first thing), and z3c's `mihawk.txt` lacked its last 550 bytes against the
+  copy downloaded before the send (z3c's log was not synced). So the console went down while the loader started the
+  payload or before, not in anything int3m does.
 
 ## Camera cuts (`FSR_CUT=1`, int4)
 
@@ -3749,3 +3754,33 @@ A capture while driving barely exercises the new branch: in run 76's 480-row win
 vector inside are 44171 in capture 1 and 13 to 860 in the others, and z4 differs from z3 in 0 to 33 of them (z4m's window
 is 288 rows); a capture on foot at a fast turn past thin occluders (palms against the sky, a railing) exercises it.
 Any vehicle but the pickup; reversing and a road streaming away only in the synthetic chase; night, rain, water.
+
+## int4, int5m and int5 on the console (runs 82 to 84)
+
+HDR, on foot at the deck house, 2026-12-02, after the owner restarted the console and jailbroke it again. Each build of
+`hdr-frame-generation` (with the close safety); each close clean (`game closing (stat=2 flag=0x10006000): its memory is
+no longer touched`, `injector: session ended (rc=0)`, the next start "previous session: ended normally"); no failed
+check, no crash line in the kernel log. Logs `out/keep/mihawk-run82-int4.txt`, `-run83-int5m.txt`, `-run84-int5.txt`.
+
+- **run 82, int4** (int3 + `FSR_CUT=1`): armed at t=40 (`fsr: wait`). In the game's idle camera every call the probe
+  saw with the reset byte after the copy was armed gave exactly one list at a camera cut (six resets, six cut lists; in
+  every ten-second line the gate's count equals the probe's, 0 where there was none), the field-of-view jump on the same
+  call in four of them (0.572 -> 0.785, 0.785 -> 0.663, 0.663 -> 0.559, ...; once 0.785 both sides); one reset before the
+  arming, while frame generation was held off. The list 5.8 to 6.1 ms standing, 6.6 to 6.8 turning
+  (int1 7.4 to 7.9 and 8.1 to 9.1); the game 33.3 ms a frame standing, 34.2 to 35.0 turning. One HUD capture at a
+  fast turn (266 display pixels a frame), `check-hud.py --hdr`: "HUD left alone" (inside the layer 100.00% the current
+  frame, ghost 0.36), the kept coverage equal to hud_keep's rule, the current frame's border repaired. The edge-line
+  measure read 51% against the current frame's 38% on that capture.
+- **run 83, int5m** (int5 + `FSR_CAP=pair,disocc,light,interp FSR_WIN=1152x288 FSR_WINY=1008`, 3366 words): two
+  captures at a fast turn, `check-fg.py --hdr` "disocc ok, lightz ok, light ok, interp ok" in both: the mask equal in
+  100% (where the lightz kernel differs from the one without it, 1083 and 250 texels, the console equals it in 100%),
+  the depth bits equal in 100% (310525 and 265461 set, the same count on the PC), the light within the rule in 100%,
+  interp equal in 99.64 / 99.55% and within one code in 100.00 / 99.9994%. So `FSR_BARRIER=lean`'s lists give the
+  PC's picture, and `FSR_LIGHTZ`'s two kernels run as on the PC.
+- **run 84, int5** (all of it: g1 + `FSR_EDGEFIELD=1 FSR_LIGHT=1 FSR_LIGHTZ=1 FSR_WAIT=1 FSR_GATE=1 FSR_CUT=1
+  FSR_BARRIER=lean`, 2157 words): armed at t=36, the list 5.8 to 6.0 ms standing and 6.8 turning; three lists at camera cuts of
+  the intro camera shown as the current frame (the probe, which samples, saw two of the resets). A HUD capture at 376 px a frame: "HUD left alone" (100.00% inside, ghost
+  0.36), the edge line 1% of the rows. The game 34.6 to 35.1 ms a frame while turning at the deck house (46 to 55% late;
+  int1's session there 34.5 to 36.3). int5 is the build in the Payload Manager since (the g1 it replaced is kept in
+  `out/keep/pldmgr-backup-2026-12-02/`).
+- Not judged: driving (the owner), any vehicle, water, night; the moving picture by eye.
