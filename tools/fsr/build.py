@@ -4,7 +4,7 @@
 them LPZ's sequence builder would accept.
 
   tools/fsr/docker-build.sh            every pass
-  tools/fsr/docker-build.sh fi of      only these groups (fi, of, up; fia, fih, fihm, fie, fiae, fihme, fihe, fidm, fiadm, fisil, fiasil, fistill, fiastill, fisilstill, fiasilstill, fihp, fihmp, fihf, fihmf, fis, fihfs, fihmfs, fisilstillh, fiasilstillh, fiho, fihmfh, fihfh, fisilstill2, fiasilstill2, fisilstill2h, fiasilstill2h, fisilpz, fisilpza, fisilpzb, fisilstillpz, fisilstillpza, fisilstillpzb, fiasilpz, fiasilstillpz, fishade, fihfshade, fief, filight, fihflight, hc only when named)
+  tools/fsr/docker-build.sh fi of      only these groups (fi, of, up; fia, fih, fihm, fie, fiae, fihme, fihe, fidm, fiadm, fisil, fiasil, fistill, fiastill, fisilstill, fiasilstill, fihp, fihmp, fihf, fihmf, fis, fihfs, fihmfs, fisilstillh, fiasilstillh, fiho, fihmfh, fihfh, fisilstill2, fiasilstill2, fisilstill2h, fiasilstill2h, fisilpz, fisilpza, fisilpzb, fisilstillpz, fisilstillpza, fisilstillpzb, fiasilpz, fiasilstillpz, fishade, fihfshade, fief, filight, fihflight, fisilstilllz, fiasilstilllz, filightz, fihflightz, hc only when named)
   FSR_SDK_DIR, FSR_OUT_DIR    other directories than out/ffx-sdk, out/fsr (relative: to the repo); docker-build.sh
                               does not pass them on, so give them to its docker run with -e
 
@@ -201,6 +201,17 @@ GROUPS['filight'] = dict(GROUPS['fi'], name='fi', suffix='_light', patch=HUDPREV
                          defs=GROUPS['fi']['defs'] + LIGHT, only=['pass'])
 GROUPS['fihflight'] = dict(GROUPS['fihf'], suffix='_atlas_hudfall_light', patch=GROUPS['fihf']['patch'] + ('ffx-light.patch',),
                            defs=GROUPS['fihf']['defs'] + LIGHT)
+# FSR_LIGHT's rule gated by depth (ffx-lightz.patch on top of ffx-light.patch and the mask's ffx-still.patch; FSR_LIGHTZ=1):
+# fi_disocclusion_mask writes the gate's bits behind light.comp's words, fisilstilllz <pass>_dm_sil_still_lightz (PC) and
+# fiasilstilllz <pass>_atlas_dm_sil_still_lightz (console); fi_interpolate reads them, filightz <pass>_lightz (PC, no HUD) and
+# fihflightz <pass>_atlas_hudfall_lightz (console). Every group carries the whole chain of patches the hunks sit on.
+LIGHTZ = ['-DFFX_FRAMEINTERPOLATION_LIGHT_GATE=1']
+LIGHTZ_PATCH = HUDPREV_PATCH + ('ffx-hudfall.patch', 'ffx-dm.patch', 'ffx-sil.patch', 'ffx-still.patch', 'ffx-light.patch', 'ffx-lightz.patch')
+GROUPS['fisilstilllz'] = dict(GROUPS['fisilstill'], suffix='_dm_sil_still_lightz', patch=LIGHTZ_PATCH, defs=GROUPS['fisilstill']['defs'] + LIGHTZ)
+GROUPS['fiasilstilllz'] = dict(GROUPS['fiasilstill'], suffix='_atlas_dm_sil_still_lightz', patch=LIGHTZ_PATCH,
+                               defs=GROUPS['fiasilstill']['defs'] + LIGHTZ)
+GROUPS['filightz'] = dict(GROUPS['filight'], suffix='_lightz', patch=LIGHTZ_PATCH, defs=GROUPS['filight']['defs'] + LIGHTZ)
+GROUPS['fihflightz'] = dict(GROUPS['fihflight'], suffix='_atlas_hudfall_lightz', patch=LIGHTZ_PATCH, defs=GROUPS['fihflight']['defs'] + LIGHTZ)
 GROUPS['hc'] = dict(glsl=True, optional=True)             # tools/fsr/*.comp
 # hc: a kernel built from another one's source with defines (name -> source, defines); the source's own kernel is built
 # as before, without them

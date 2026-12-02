@@ -1,0 +1,152 @@
+Changes to AMD FidelityFX SDK v2.4.0's FSR shader sources (MIT, see the SDK's docs/license.md), on top of
+ffx-glslang.patch, ffx-atlas.patch, ffx-hud.patch, ffx-hudprev.patch, ffx-hudfall.patch, ffx-dm.patch, ffx-sil.patch,
+ffx-still.patch and ffx-light.patch (each inert without its define), and it applies on top of every other patch of
+tools/fsr/ as well. tools/fsr/build.py applies this to the SDK only when one of the groups "fisilstilllz", "fiasilstilllz",
+"filightz" or "fihflightz" is asked for (FSR_LIGHTZ=1).
+
+FSR_LIGHT's rule gated by depth. ffx-light.patch takes, where the light stands still on screen under moving vectors (a
+vehicle's shadow on the road), the painted sample whose light is nearer this pixel's, and else the current frame's own
+pixel here. That is right where the current frame shows here the surface the field's vector belongs to (the road under
+the shadow). Its own costs were the same case each time: one frame's sample rejected beside an occluder and the light
+here still by coincidence (a thin trunk in the previous frame and a thick one in the current at the same place at a fast
+turn; a fence moving nearly one period a frame), so the current pixel painted the occluder. fi_interpolate has no
+binding left for depth; fi_disocclusion_mask has both depths. It writes one bit per render texel: the current frame's
+dilated depth here within log ratios -0.15 and +0.25 of the view depth the field entry's high priority encodes (a
+an empty or inpainted entry sets the bit). The bits are gathered per group of 8 x 8 in
+LDS (FSR_HOLD's layout: words of 8 x 4 texels) and stored behind light.comp's words in the same buffer, which
+fi_interpolate already reads (binding 11); fi_interpolate keeps the light rule out where the bit at its render texel is
+clear. No constant of a vehicle, screen region or camera: the bounds are ratios of depths.
+Measured: stream-measure.md, "The light rule gated by depth (FSR_LIGHTZ=1, z4)".
+Everything is behind FFX_FRAMEINTERPOLATION_LIGHT_GATE, which the build defines for both passes; without it the shaders
+preprocess to the same text. Only fi_disocclusion_mask and fi_interpolate change.
+
+diff --git a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h
+index 4abc43d..d0c4d9d 100644
+--- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h
++++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h
+@@ -221,4 +221,13 @@ void computeInterpolatedColor(FfxUInt32x2 iPxPos, out FfxFloat32x3 fInterpolated
+                                                            (FFX_FRAMEINTERPOLATION_LIGHT_MARGIN_FULL - FFX_FRAMEINTERPOLATION_LIGHT_MARGIN_NONE));
+                     fLightSel = fStill * fMargin;
++#if defined(FFX_FRAMEINTERPOLATION_LIGHT_GATE)
++                    // FSR_LIGHTZ (ffx-lightz.patch): where the current frame shows another surface here than the one the
++                    // field's vector belongs to (a trunk in front of the sky the samples are taken from, a fence slat in a
++                    // gap), the light standing still is a coincidence, and the current pixel would paint that surface
++                    if (fLightSel > 0.0f && !LoadLightGate(FfxInt32x2(fUvInUpscalerOutputSpace * FfxFloat32x2(RenderSize()))))
++                    {
++                        fLightSel = 0.0f;
++                    }
++#endif
+                 }
+             }
+diff --git a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h
+index 229d33c..329f048 100644
+--- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h
++++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h
+@@ -393,4 +393,51 @@ SamplerState s_LinearClamp FFX_DECLARE_SAMPLER(0);
+ #endif
+ 
++#if defined(FFX_FRAMEINTERPOLATION_LIGHT_GATE)
++    // FSR_LIGHTZ's gate (ffx-lightz.patch): one bit per render texel, set where the current frame shows here the surface
++    // the field entry describes (its dilated depth within these log ratios of the depth the entry's priority encodes).
++    // fi_disocclusion_mask writes it behind light.comp's words in the same buffer; fi_interpolate reads it through r_light.
++#ifndef FFX_FRAMEINTERPOLATION_LIGHT_GATE_NEAR
++#define FFX_FRAMEINTERPOLATION_LIGHT_GATE_NEAR    -0.15f  // ln(depth here / entry's depth) at or above: not an occluder in front
++#endif
++#ifndef FFX_FRAMEINTERPOLATION_LIGHT_GATE_FAR
++#define FFX_FRAMEINTERPOLATION_LIGHT_GATE_FAR     0.25f   // ... and at or below: not the background behind the entry's surface
++#endif
++#ifndef FFX_FRAMEINTERPOLATION_LIGHT_GATE_UNKNOWN
++#define FFX_FRAMEINTERPOLATION_LIGHT_GATE_UNKNOWN 1u      // the bit where the entry is empty or inpainted (no depth to compare)
++#endif
++
++    // words of 8 x 4 render texels (bit 8 * row + column), rows of ceil(render width / 8) words (FSR_HOLD's layout), from the
++    // word after light.comp's grid (rows of its width rounded up to 64 words, one row a 16-pixel band of the display)
++    FfxUInt32 LightGateRowWords()
++    {
++        return (FfxUInt32(RenderSize().x) + 7) / 8;
++    }
++
++    FfxUInt32 LightGateBase()
++    {
++        const FfxUInt32x2 uGrid = (FfxUInt32x2(DisplaySize()) + 15) / 16;
++        return ((uGrid.x + 63) & ~63u) * uGrid.y;
++    }
++#endif
++#if defined(FFX_FRAMEINTERPOLATION_BIND_UAV_LIGHT_GATE)
++    RWStructuredBuffer<FfxUInt32> rw_light_gate FFX_DECLARE_UAV(FFX_FRAMEINTERPOLATION_BIND_UAV_LIGHT_GATE);
++
++    // the bits of the mask pass's group of 8 x 8 texels, gathered behind a barrier (lavapipe's waves are narrower than 32
++    // lanes, so no ballot): two words, rows 0..3 and 4..7, bit 8 * row + column
++    groupshared FfxUInt32 s_uLightGate[64];
++
++    void StoreLightGate(FFX_PARAMETER_IN FfxUInt32 uIndex, FFX_PARAMETER_IN FfxUInt32 uWord)
++    {
++        rw_light_gate[LightGateBase() + uIndex] = uWord;
++    }
++#endif
++#if defined(FFX_FRAMEINTERPOLATION_LIGHT_GATE) && defined(FFX_FRAMEINTERPOLATION_BIND_SRV_LIGHT)
++    FfxBoolean LoadLightGate(FFX_PARAMETER_IN FfxInt32x2 iRenderPos)
++    {
++        const FfxUInt32x2 uPos = FfxUInt32x2(clamp(iRenderPos, FfxInt32x2(0, 0), RenderSize() - FfxInt32x2(1, 1)));
++        return ((r_light[LightGateBase() + (uPos.y >> 2) * LightGateRowWords() + (uPos.x >> 3)] >> ((uPos.y & 3) * 8 + (uPos.x & 7))) & 1) != 0;
++    }
++#endif
++
+ #ifdef FFX_FRAMEINTERPOLATION_BIND_SRV_DILATED_DEPTH
+     Texture2D<FfxFloat32> r_dilated_depth FFX_DECLARE_SRV(FFX_FRAMEINTERPOLATION_BIND_SRV_DILATED_DEPTH);
+diff --git a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_disocclusion_mask.h b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_disocclusion_mask.h
+index 89f9ab0..d8b04d4 100644
+--- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_disocclusion_mask.h
++++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_disocclusion_mask.h
+@@ -215,4 +215,39 @@ void computeDisocclusionMask(FfxInt32x2 iPxPos)
+     StoreDisocclusionMask(iPxPos, fDisocclusionMask);
+ 
++#if defined(FFX_FRAMEINTERPOLATION_LIGHT_GATE)
++    // FSR_LIGHTZ's gate (ffx-lightz.patch) for fi_interpolate's light rule (ffx-light.patch), which has no depth bound:
++    // the current frame shows at this texel the surface the field entry describes. Its dilated depth here against the view
++    // depth the entry's high priority encodes (getPriorityFactorFromViewSpaceDepth: P = HIGH_MAX / (1 + z^0.33), rounded
++    // down, so the middle of the bucket; a secondary entry stores HIGH_MAX - P, which UnpackVectorFieldEntries turns back
++    // into P). Below a vehicle the road is both (the
++    // entry is the road half the motion away: here a little farther, up to ln 0.17 on the drive captures); beside a
++    // thin trunk at a turn the current frame has the trunk here and the entry is the sky behind it (ln about -10), or
++    // the other way round. Where the bit is clear the light rule keeps out: its fallback, the current frame's own pixel,
++    // would paint that other surface. Every thread reaches the barrier (no early return in this function).
++    {
++        FfxUInt32 uGate = FFX_FRAMEINTERPOLATION_LIGHT_GATE_UNKNOWN;
++        if (gameMv.bValid && !gameMv.bInPainted)
++        {
++            const FfxFloat32 fPriority   = gameMv.uHighPriorityFactor * FfxFloat32(PRIORITY_HIGH_MAX) + 0.5f;
++            const FfxFloat32 fEntryViewZ = ffxPow(ffxMax(FfxFloat32(PRIORITY_HIGH_MAX) / fPriority - 1.0f, 1e-6f), 1.0f / 0.33f);
++            const FfxFloat32 fHereViewZ  = abs(ConvertFromDeviceDepthToViewSpace(LoadDilatedDepth(iPxPos)));
++            const FfxFloat32 fLogRatio   = log(ffxMax(fHereViewZ, 1e-6f) / fEntryViewZ);
++            uGate = FfxUInt32(fLogRatio >= FFX_FRAMEINTERPOLATION_LIGHT_GATE_NEAR && fLogRatio <= FFX_FRAMEINTERPOLATION_LIGHT_GATE_FAR);
++        }
++        const FfxInt32 iLocal = (iPxPos.y & 7) * 8 + (iPxPos.x & 7);
++        s_uLightGate[iLocal] = uGate;
++        GroupMemoryBarrierWithGroupSync();
++        if ((iLocal & 31) == 0)
++        {
++            FfxUInt32 uWord = 0;
++            for (FfxInt32 i = 0; i < 32; i++)
++            {
++                uWord |= s_uLightGate[iLocal + i] << FfxUInt32(i);
++            }
++            StoreLightGate(FfxUInt32(((iPxPos.y >> 3) * 2 + (iLocal >> 5)) * LightGateRowWords() + (iPxPos.x >> 3)), uWord);
++        }
++    }
++#endif
++
+ }
+ 
+diff --git a/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_disocclusion_mask_pass.hlsl b/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_disocclusion_mask_pass.hlsl
+index f5f94fb..193f1b9 100644
+--- a/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_disocclusion_mask_pass.hlsl
++++ b/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_disocclusion_mask_pass.hlsl
+@@ -21,4 +21,7 @@
+ // THE SOFTWARE.
+ 
++#if defined(FFX_FRAMEINTERPOLATION_LIGHT_GATE)
++#define FFX_FRAMEINTERPOLATION_BIND_UAV_LIGHT_GATE                              1
++#endif
+ #define FFX_FRAMEINTERPOLATION_BIND_SRV_GAME_MOTION_VECTOR_FIELD_X              0
+ #define FFX_FRAMEINTERPOLATION_BIND_SRV_GAME_MOTION_VECTOR_FIELD_Y              1

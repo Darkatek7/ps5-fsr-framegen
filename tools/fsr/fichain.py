@@ -56,6 +56,9 @@ group fief; FSR_EDGEFIELD=1): primary entries continued past the edge the pictur
 light=True (no hold, shadow, edge or shade): tools/fsr/light.comp (group hc, label 'light') makes both frames' light, and
 fi_interpolate runs as fi_interpolate[_hud...]_light (on the PC only fi_interpolate_light exists, no HUD) (ffx-light.patch,
 groups filight and fihflight; FSR_LIGHT=1): a game sample takes the pixel's light where the light stands still on screen.
+lightz=True (with light=True, dm=True, sil=True, still=True): fi_disocclusion_mask runs as *_dm_sil_still_lightz and writes
+a depth gate's bits behind light.comp's words in the buffer 'light' (light_words), and fi_interpolate as *_lightz, which
+keeps the light rule out where the bit is clear (ffx-lightz.patch, groups fisilstilllz and filightz; FSR_LIGHTZ=1).
 border=True: before everything, tools/fsr/border_repair.comp (build.py's group hc) replaces the two frames' outermost two
 rows and columns by the third, in place (FSR_BORDER=repair of sequence.py, which runs it at the start of the console's
 list): every later pass reads the repaired frames. Labels 'border_repair (prev)' and 'border_repair (cur)'.
@@ -251,7 +254,7 @@ def uniform_members(name, index=0):
 class Chain:
     def __init__(self, prev, cur, vectors, depth, game=None, given=None, log=print, snapshots=True, search='model', hud=None, edge=False, dm=False,
                  border=False, of='full', hud_prev=None, sil=False, hud_fall=False, still=False, shadow=False, hold=False, prevz=None,
-                 prevz_test='', shade=False, edgefield=False, light=False):
+                 prevz_test='', shade=False, edgefield=False, light=False, lightz=False):
         self.g = dict(GAME, **(game or {}))
         self.given, self.log, self.snapshots, self.search = dict(given or {}), log, snapshots, search
         for k, v in self.given.items():
@@ -286,6 +289,8 @@ class Chain:
         self.edgefield = edgefield                                       # the field continued past the leaving edge (ffx-edgefield.patch)
         self.light = light                                               # samples take the light of the place (ffx-light.patch, light.comp)
         assert not light or not (hold or shadow or edge or shade), 'the FSR_LIGHT kernels are not built with the hold, the shadow, the edge or the shade'
+        self.lightz = lightz                                             # the light rule gated by depth (ffx-lightz.patch)
+        assert not lightz or (light and dm and sil and still and not prevz), 'the FSR_LIGHTZ kernels are built on FSR_LIGHT, FSR_DM, FSR_SIL and FSR_STILL, not FSR_PREVZ'
         assert not shade or not (hold or shadow or edge), 'the FSR_SHADE kernels are not built with the hold, the shadow or the edge (PC: fi_interpolate_shade, no HUD)'
         self.prevz = prevz is not None                                   # the mask reads the previous list's kept image (ffx-prevz.patch)
         assert not self.prevz or (dm and sil and not hold), 'the FSR_PREVZ=2 kernels are built on FSR_DM and FSR_SIL (with or without FSR_STILL), not FSR_HOLD'
@@ -525,7 +530,10 @@ class Chain:
         if self.hold:
             # FSR_HOLD=1: the gate's depth part, one bit per render texel, two words per group of 8 x 8
             self.res['hold_gate'] = ref.Buf(bytes(4 * hold_gate_words(rw, rh)))
-        self.dispatch('fi_disocclusion_mask' + ('_dm' if self.dm else '') + ('_sil' if self.sil else '') + ('_still' + ('2' if self.still == 2 else '') if self.still else '') + ('_hold' if self.hold else '')
+        if self.lightz:
+            # FSR_LIGHTZ=1: the mask writes the gate's bits behind light.comp's words, into the buffer fi_interpolate reads
+            self.res['light'] = ref.Buf(bytes(4 * light_words(dw, dh, rw, rh, True)))
+        self.dispatch('fi_disocclusion_mask' + ('_dm' if self.dm else '') + ('_sil' if self.sil else '') + ('_still' + ('2' if self.still == 2 else '') if self.still else '') + ('_hold' if self.hold else '') + ('_lightz' if self.lightz else '')
                       + ('_prevz' + self.prevz_test if self.prevz else ''), (rgx, rgy),
                       {'r_game_motion_vector_field_x': 'game_motion_vector_field_x', 'r_game_motion_vector_field_y': 'game_motion_vector_field_y',
                        'r_reconstructed_depth_previous_frame': 'reconstructed_depth_previous_frame', 'r_dilated_depth': 'dilated_depth',
@@ -534,9 +542,10 @@ class Chain:
                        'rw_disocclusion_mask': 'disocclusion_mask', 'cb0': cb,
                        **({'r_dilated_motion_vectors': 'dilated_motion_vectors'} if self.still else {}),
                        **({'rw_hold_gate': 'hold_gate'} if self.hold else {}),
+                       **({'rw_light_gate': 'light'} if self.lightz else {}),
                        **({'r_prevz_kept': 'prevz_kept'} if self.prevz else {})},
                       'fi_disocclusion_mask', src=FI_CPP + ':1257' + (' (half-vector variant)' if self.dm else '') + (' (silhouette variant)' if self.sil else '')
-                      + (' (still-occluder variant%s)' % (' 2' if self.still == 2 else '') if self.still else '') + (' (hold gate)' if self.hold else '')
+                      + (' (still-occluder variant%s)' % (' 2' if self.still == 2 else '') if self.still else '') + (' (hold gate)' if self.hold else '') + (' (light gate)' if self.lightz else '')
                       + (' (previous frame kept%s)' % (', test ' + self.prevz_test if self.prevz_test else '') if self.prevz else ''))
         hud, hb = ('_hud', {'r_hud_layer': 'hud_layer'}) if self.hud else ('', {})
         hp, hpb = ('fall' if self.hud_fall else 'prev', {'r_hud_previous': 'hud_prev'}) if self.hud_prev else ('', {})
@@ -563,11 +572,11 @@ class Chain:
             # FSR_LIGHT=1: the low-frequency light of both frames, one word a block of 16 x 16 display pixels (two 16-bit
             # floats, previous and current mean luma), rows of the grid's width rounded up to 64 words (tools/fsr/light.comp)
             lgw, lgh = cd(dw, 16), cd(dh, 16)
-            self.res['light'] = ref.Buf(bytes(4 * ((lgw + 63) & ~63) * lgh))
+            if not self.lightz: self.res['light'] = ref.Buf(bytes(4 * light_words(dw, dh, rw, rh, False)))   # with it: made before the mask
             self.dispatch('light', (lgw, lgh), {'prev_color': 'prev_color', 'cur_color': 'cur_color', 'rw_light': 'light'},
                           'light', 'tools/fsr/light.comp (FSR_LIGHT=1)', push=[dw, dh, lgw, lgh, (lgw + 63) & ~63, 2])
             sb = {'r_light': 'light'}
-        self.dispatch('fi_interpolate' + hud + hp + ('_edge' if self.edge else '') + ('_shadow' if self.shadow else '') + ('_hold' if self.hold else '') + ('_shade' if self.shade else '') + ('_light' if self.light else ''), (dgx, dgy),
+        self.dispatch('fi_interpolate' + hud + hp + ('_edge' if self.edge else '') + ('_shadow' if self.shadow else '') + ('_hold' if self.hold else '') + ('_shade' if self.shade else '') + ('_lightz' if self.lightz else '_light' if self.light else ''), (dgx, dgy),
                       dict({'r_game_motion_vector_field_x': 'game_motion_vector_field_x', 'r_game_motion_vector_field_y': 'game_motion_vector_field_y',
                             'r_optical_flow_motion_vector_field_x': 'optical_flow_motion_vector_field_x',
                             'r_optical_flow_motion_vector_field_y': 'optical_flow_motion_vector_field_y',
@@ -619,6 +628,19 @@ def hold_gate_words(rw, rh):
     """FSR_HOLD's gate buffer: one bit per render texel, a word per 8 x 4 texels, rows of ceil(rw / 8) words; rounded up
     to a multiple of 64 words, the rows of the console's linear image of it (tools/fsr/fgcap.py hold_grid)"""
     return cd(cd(rw, 8) * cd(rh, 8) * 2, 64) * 64
+
+
+def light_words(dw, dh, rw, rh, gate):
+    """FSR_LIGHT's buffer in words: light.comp's grid (one word a 16 x 16 display block, rows of the grid's width rounded up
+    to 64 words); with gate (FSR_LIGHTZ=1) the depth gate's bits behind it (ffx-lightz.patch: FSR_HOLD's layout, one bit per
+    render texel, words of 8 x 4 texels, rows of ceil(rw / 8) words), the whole rounded up to a multiple of 64 words"""
+    n = ((cd(dw, 16) + 63) & ~63) * cd(dh, 16)
+    return n if not gate else cd(n + cd(rw, 8) * cd(rh, 8) * 2, 64) * 64
+
+
+def unpack_light_gate(words, dw, dh, rw, rh):
+    """FSR_LIGHTZ=1: the gate's bits from the light buffer as a (rh, rw) bool image"""
+    return unpack_hold_gate(np.asarray(words, '<u4').reshape(-1)[light_words(dw, dh, rw, rh, False):], rw, rh)
 
 
 def unpack_hold_gate(words, rw, rh):
