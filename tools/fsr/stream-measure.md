@@ -3511,8 +3511,11 @@ HDR, on foot at the deck house, 2026-12-02. Each build one change against one th
   0.167 ms in place of 2.09, the list 6.02 ms standing and 6.21 turning (z2p 8.09 / 9.00), `fi_interpolate` 2.09 / 2.33.
   So `FSR_LIGHT` with `FSR_EDGEFIELD` now costs about 0.5 ms over g1 (5.3 to 6.4 ms in earlier runs).
 - **The console went down** right after int3m (int2's defines with 1cec669 and `FSR_CAP=pair,disocc,light,interp`) was
-  sent and the game launched: the game had been closed with the launcher killed first, the injector had ended by
-  itself, more than 10 s had passed, only RemoteEye was left. The send's kernel log shows the payload's start and
+  sent and the game launched. The session closed before it was z3c's, built on a branch without the close safety (its
+  launcher killed before the close, its injector ending by itself: "game closed after 237 s"); then the process list
+  (only RemoteEye left), a log download and a folder listing (the time not taken), then the send. int1's and int2's
+  closes, with the port, were clean; runs 59 and 63 were before the port. That points at a close without the port (an
+  injector copying into a game that is exiting), not proven: about sixty such closes went well. The send's kernel log shows the payload's start and
   "No heart beat of Shell UI has been observed for 1007 msec" (seen before without harm); `ps5_launch` then timed out
   and nothing answered (no ping). The third time at a payload's start (runs 59, 63); the cause is not known.
 

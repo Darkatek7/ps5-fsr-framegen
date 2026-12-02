@@ -245,9 +245,11 @@ checkout `~/ps5-mcp`, which holds the console's address). Use its tools, not ad-
   list the processes again after killing and kill that one too, or it races the new build's boot3 (seen once:
   `main pool ... rc=-1` and "start refused cleanly").
 - **Close safety** (2026-12-02, ported from LPZ-Framegen d79bc97, c65686d, 6ce95b6, 3336d4c and 46b5c67; all
-  builds; ran in runs 79 and 80: `game closing (stat=2 flag=0x10006000): its memory is no longer touched`, the next
-  start "previous session: ended normally"; the console still went down once after it, at a payload's start, see
-  "The combined build" below). The launcher sends boot3 again only after the game has been out of the
+  builds of `hdr-frame-generation`; ran in runs 79 and 80: `game closing (stat=2 flag=0x10006000): its memory is no
+  longer touched`, the next start "previous session: ended normally"). Builds made on other branches before the port
+  (z2, z3, z3c) lack it: the console's third fall (after run 81) came at the payload start right after closing such a
+  session (z3c), as did runs 59 and 63 before the port; a hypothesis, about sixty closes without it went well. Send only
+  builds that have it. The launcher sends boot3 again only after the game has been out of the
   process list for 10 s in a row (`lpz/source/auto/quiet.h`; also when it was started with the game open):
   upstream blames the old 2-second window for kernel panics on close, and it is where this console went down twice
   (runs 59 and 63, "Still open"). Before every copy into or out of the game the injector, the launcher and boot3 ask
@@ -945,8 +947,9 @@ Still open before anything useful runs:
     hook), int2 (+ `FSR_BARRIER=lean`) and z3c (the cheaper light) each ran without a failed check. The cut probe: the
     reset byte (+0x3d) set on the call of every camera cut of the game's idle camera (14 field-of-view jumps, each with
     it; once without a jump), on no other call. int3 (int2 + 1cec669) is built, not run: **the console went down right
-    after its capture sibling was sent and the game launched** (the third time at a payload's start; game closed with
-    the launcher killed first, more than 10 s before).
+    after its capture sibling was sent and the game launched** (the third time at a payload's start). The session closed
+    just before was z3c, built from a branch without the close safety (its launcher killed before the close, its injector
+    ending by itself); int1's and int2's closes, with the port, were clean.
   - **The light rule gated by depth** (`FSR_LIGHTZ=1`, z4, 2026-12-02, PC only; stream-measure.md, "The light rule gated
     by depth (FSR_LIGHTZ=1, z4)"). z3's open case: one frame rejected beside an occluder, the light here still by
     coincidence, and the rule paints the occluder. fi_disocclusion_mask writes one bit per render texel (the current depth
