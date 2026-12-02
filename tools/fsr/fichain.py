@@ -30,7 +30,8 @@ object that the background moves under). Its pass label stays 'fi_disocclusion_m
 still=True (with dm=True, with or without sil=True): fi_disocclusion_mask runs as its *_dm_still or *_dm_sil_still variant
 (tools/fsr/ffx-still.patch, build.py's groups fistill and fisilstill), which rejects the previous frame where its sample
 lands on something that stands still on screen while the texel's surface moves (the car in a chase camera); that
-variant also binds the dilated motion vectors.
+variant also binds the dilated motion vectors. still=2: the *_still2 variant (tools/fsr/ffx-still2.patch, build.py's group
+fisilstill2; FSR_STILL=2), which judges the vector at the sample by its projection on the texel's motion.
 shadow=True (of not 'off'): tools/fsr/shadow_decide.comp (build.py's group hc, label 'shadow_decide') decides per block of
 16 x 16 display pixels where the picture stands still on screen although the game's vectors move (a car's shadow), from
 levels 4 and 3 of the current frame's luma pyramid and of the previous frame's luma (made from the previous frame itself by
@@ -38,6 +39,11 @@ tools/fsr/shadow_luma.comp, label 'shadow_luma', into 'shadow_prev_4' and 'shado
 the buffer 'still_shadow'; fi_interpolate then runs as its
 *_shadow variant (tools/fsr/ffx-shadow.patch, build.py's groups fis and fihmfs), which takes the game-path sample that
 matches the still content there, or the blend of the two frames at the pixel.
+hold=True (with dm=True, sil=True, still=True; not with shadow=True): the per-pixel hold (tools/fsr/ffx-hold.patch, build.py's
+groups fisilstillh, fiho, fihmfh): fi_disocclusion_mask runs as *_dm_sil_still_hold and also writes the gate's depth part,
+one bit per render texel, into the buffer 'hold_gate' (words of 8 x 4 texels, rows of ceil(render width / 8) words), and
+fi_interpolate runs as its *_hold variant, which holds pixels whose content stands still on screen under moving vectors
+(a car's shadow): the matching game sample or the frames' own pixel, not inpainted.
 border=True: before everything, tools/fsr/border_repair.comp (build.py's group hc) replaces the two frames' outermost two
 rows and columns by the third, in place (FSR_BORDER=repair of sequence.py, which runs it at the start of the console's
 list): every later pass reads the repaired frames. Labels 'border_repair (prev)' and 'border_repair (cur)'.
@@ -89,7 +95,7 @@ RESOURCES = '''prev_color cur_color game_vectors game_depth distortion_field scd
 flow_1_<l> flow_2_<l> optical_flow dilated_depth dilated_motion_vectors reconstructed_depth_previous_frame
 reconstructed_depth_interpolated_frame game_motion_vector_field_x game_motion_vector_field_y
 optical_flow_motion_vector_field_x optical_flow_motion_vector_field_y disocclusion_mask inpainting_pyramid
-inpainting_mask output counters hud_layer hud_prev still_shadow'''.split()
+inpainting_mask output counters hud_layer hud_prev still_shadow hold_gate'''.split()
 
 
 def cd(a, b): return (a + b - 1) // b
@@ -232,7 +238,7 @@ def uniform_members(name, index=0):
 
 class Chain:
     def __init__(self, prev, cur, vectors, depth, game=None, given=None, log=print, snapshots=True, search='model', hud=None, edge=False, dm=False,
-                 border=False, of='full', hud_prev=None, sil=False, hud_fall=False, still=False, shadow=False):
+                 border=False, of='full', hud_prev=None, sil=False, hud_fall=False, still=False, shadow=False, hold=False):
         self.g = dict(GAME, **(game or {}))
         self.given, self.log, self.snapshots, self.search = dict(given or {}), log, snapshots, search
         for k, v in self.given.items():
@@ -261,6 +267,8 @@ class Chain:
         self.shadow = shadow                                             # shadow_decide.comp and fi_interpolate's zero-motion path (ffx-shadow.patch)
         assert not shadow or of != 'off', 'FSR_SHADOW reads the optical flow\'s luma pyramids'
         assert not still or dm, 'the FSR_STILL kernel is built on top of the FSR_DM one'
+        self.hold = hold                                                 # the per-pixel hold (ffx-hold.patch)
+        assert not hold or (dm and sil and still and not shadow), 'the FSR_HOLD kernels are built on FSR_DM, FSR_SIL and FSR_STILL, without FSR_SHADOW'
         self.border = border                                             # the frames' border repaired first (border_repair.comp)
         assert of in ('full', 'lite', 'off'), of
         self.of = of                                                     # FSR_OF: how much of the optical flow runs
@@ -487,15 +495,19 @@ class Chain:
                        'r_previous_interpolation_source': 'prev_color', 'r_current_interpolation_source': 'cur_color',
                        'rw_optical_flow_motion_vector_field_x': 'optical_flow_motion_vector_field_x',
                        'rw_optical_flow_motion_vector_field_y': 'optical_flow_motion_vector_field_y', 'cb0': cb}, src=FI_CPP + ':1255')
-        self.dispatch('fi_disocclusion_mask' + ('_dm' if self.dm else '') + ('_sil' if self.sil else '') + ('_still' if self.still else ''), (rgx, rgy),
+        if self.hold:
+            # FSR_HOLD=1: the gate's depth part, one bit per render texel, two words per group of 8 x 8
+            self.res['hold_gate'] = ref.Buf(bytes(4 * hold_gate_words(rw, rh)))
+        self.dispatch('fi_disocclusion_mask' + ('_dm' if self.dm else '') + ('_sil' if self.sil else '') + ('_still' + ('2' if self.still == 2 else '') if self.still else '') + ('_hold' if self.hold else ''), (rgx, rgy),
                       {'r_game_motion_vector_field_x': 'game_motion_vector_field_x', 'r_game_motion_vector_field_y': 'game_motion_vector_field_y',
                        'r_reconstructed_depth_previous_frame': 'reconstructed_depth_previous_frame', 'r_dilated_depth': 'dilated_depth',
                        'r_reconstructed_depth_interpolated_frame': 'reconstructed_depth_interpolated_frame',
                        'r_inpainting_pyramid': 'inpainting_pyramid', 'r_input_distortion_field': 'distortion_field',
                        'rw_disocclusion_mask': 'disocclusion_mask', 'cb0': cb,
-                       **({'r_dilated_motion_vectors': 'dilated_motion_vectors'} if self.still else {})},
+                       **({'r_dilated_motion_vectors': 'dilated_motion_vectors'} if self.still else {}),
+                       **({'rw_hold_gate': 'hold_gate'} if self.hold else {})},
                       'fi_disocclusion_mask', src=FI_CPP + ':1257' + (' (half-vector variant)' if self.dm else '') + (' (silhouette variant)' if self.sil else '')
-                      + (' (still-occluder variant)' if self.still else ''))
+                      + (' (still-occluder variant%s)' % (' 2' if self.still == 2 else '') if self.still else '') + (' (hold gate)' if self.hold else ''))
         hud, hb = ('_hud', {'r_hud_layer': 'hud_layer'}) if self.hud else ('', {})
         hp, hpb = ('fall' if self.hud_fall else 'prev', {'r_hud_previous': 'hud_prev'}) if self.hud_prev else ('', {})
         sb = {}
@@ -516,14 +528,15 @@ class Chain:
                            'dilated_mv': 'dilated_motion_vectors', 'rw_decision': 'still_shadow'},
                           'shadow_decide', 'tools/fsr/shadow_decide.comp (FSR_SHADOW=1)', push=[rw, rh, dw, dh, sgw, sgh])
             sb = {'r_still_shadow': 'still_shadow'}
-        self.dispatch('fi_interpolate' + hud + hp + ('_edge' if self.edge else '') + ('_shadow' if self.shadow else ''), (dgx, dgy),
+        if self.hold: sb = {'r_hold_gate': 'hold_gate'}
+        self.dispatch('fi_interpolate' + hud + hp + ('_edge' if self.edge else '') + ('_shadow' if self.shadow else '') + ('_hold' if self.hold else ''), (dgx, dgy),
                       dict({'r_game_motion_vector_field_x': 'game_motion_vector_field_x', 'r_game_motion_vector_field_y': 'game_motion_vector_field_y',
                             'r_optical_flow_motion_vector_field_x': 'optical_flow_motion_vector_field_x',
                             'r_optical_flow_motion_vector_field_y': 'optical_flow_motion_vector_field_y',
                             'r_previous_interpolation_source': 'prev_color', 'r_current_interpolation_source': 'cur_color',
                             'r_disocclusion_mask': 'disocclusion_mask', 'r_inpainting_pyramid': 'inpainting_pyramid',
                             'rw_output': 'output', 'rw_inpainting_mask': 'inpainting_mask', 'cb0': cb, 'r_counters': 'counters'}, **hb, **hpb, **sb),
-                      'fi_interpolate', src=FI_CPP + ':1260' + (' (HUD variant)' if hud else '') + (' (previous HUD)' if hp else '') + (' (HUD fallback)' if self.hud_fall else '') + (' (edge variant)' if self.edge else '') + (' (shadow variant)' if self.shadow else ''))
+                      'fi_interpolate', src=FI_CPP + ':1260' + (' (HUD variant)' if hud else '') + (' (previous HUD)' if hp else '') + (' (HUD fallback)' if self.hud_fall else '') + (' (edge variant)' if self.edge else '') + (' (shadow variant)' if self.shadow else '') + (' (hold variant)' if self.hold else ''))
         self.pyramid('fi_compute_inpainting_pyramid' + hud, 'color', dict({'r_output': 'output', 'r_inpainting_mask': 'inpainting_mask'}, **hb),
                      FI_CPP + ':1263-1284' + (' (HUD variant)' if hud else ''), 'fi_compute_inpainting_pyramid')
         self.dispatch('fi_inpainting', (dgx, dgy),
@@ -551,6 +564,21 @@ class Chain:
         self.log('frame interpolation:')
         self.interpolation()
         return self
+
+
+def hold_gate_words(rw, rh):
+    """FSR_HOLD's gate buffer: one bit per render texel, a word per 8 x 4 texels, rows of ceil(rw / 8) words; rounded up
+    to a multiple of 64 words, the rows of the console's linear image of it (tools/fsr/fgcap.py hold_grid)"""
+    return cd(cd(rw, 8) * cd(rh, 8) * 2, 64) * 64
+
+
+def unpack_hold_gate(words, rw, rh):
+    """the gate buffer as a (rh, rw) bool image"""
+    gw = cd(rw, 8)
+    w = np.asarray(words, '<u4').reshape(-1)[:gw * cd(rh, 8) * 2].reshape(cd(rh, 8) * 2, gw)
+    bits = (w[:, :, None] >> np.arange(32, dtype=np.uint32)) & 1          # (rows of 4, gw, 32): bit 8 * row + column
+    img = bits.reshape(cd(rh, 8) * 2, gw, 4, 8).transpose(0, 2, 1, 3).reshape(cd(rh, 8) * 8, gw * 8)
+    return img[:rh, :rw].astype(bool)
 
 
 def keep_hud(layer, threshold=0.02):
