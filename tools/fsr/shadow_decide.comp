@@ -36,9 +36,11 @@ layout(push_constant) uniform Params { int rw, rh, dw, dh, gw, gh; } pc;
 shared float s_score[60];                   // the group's 8 x 4 blocks and a border of one: 10 x 6
 
 float lg(uint x) { return 16.0 * log2(float(x) + 8.0); }
-// texels clamped to the image (the grid is a row or column larger where the display is no multiple of 16)
+// texels clamped to the image (the grid is a row or column larger where the display is no multiple of 16); the levels'
+// sizes from the display size (FSR's pyramid halves it: level l is (dw >> l, dh >> l)), not from the descriptors
+ivec2 size4() { return ivec2(pc.dw, pc.dh) >> 4; }
 float l4(bool p, ivec2 t) {
-	t = clamp(t, ivec2(0), textureSize(prev4, 0) - 1);
+	t = clamp(t, ivec2(0), size4() - 1);
 	return lg(p ? texelFetch(prev4, t, 0).r : texelFetch(cur4, t, 0).r);
 }
 // bilinear on the log values at display position x (texel centres at 16 i + 8); on: inside the picture
@@ -67,7 +69,7 @@ float score(ivec2 b) {
 	float lp = l4(true, b), lc = l4(false, b), z = 0.5 * (lp + lc), e0 = abs(lp - lc);
 	float e1 = 0.0;
 	for (int k = 0; k < 4; k++) {
-		ivec2 t = clamp(2 * b + ivec2(k & 1, k >> 1), ivec2(0), textureSize(prev3, 0) - 1);
+		ivec2 t = clamp(2 * b + ivec2(k & 1, k >> 1), ivec2(0), (ivec2(pc.dw, pc.dh) >> 3) - 1);
 		e1 = max(e1, abs(lg(texelFetch(prev3, t, 0).r) - lg(texelFetch(cur3, t, 0).r)));
 	}
 	bool op, oc, owp, owc;
@@ -93,6 +95,6 @@ void main() {
 	for (int dy = 0; dy < 3; dy++)
 		for (int dx = 0; dx < 3; dx++) m += s_score[(l.y + dy) * 10 + l.x + dx];
 	float w = clamp(2.5 * (m / 9.0) - 0.75, 0.0, 1.0);
-	ivec2 bt = min(b, textureSize(prev4, 0) - 1);
+	ivec2 bt = min(b, size4() - 1);
 	rw_decision.decision[b.y * ((pc.gw + 63) & ~63) + b.x] = uint(w * 255.0 + 0.5) | (texelFetch(prev4, bt, 0).r << 8) | (texelFetch(cur4, bt, 0).r << 16);
 }
