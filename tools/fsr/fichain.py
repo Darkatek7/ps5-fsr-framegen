@@ -31,6 +31,11 @@ still=True (with dm=True, with or without sil=True): fi_disocclusion_mask runs a
 (tools/fsr/ffx-still.patch, build.py's groups fistill and fisilstill), which rejects the previous frame where its sample
 lands on something that stands still on screen while the texel's surface moves (the car in a chase camera); that
 variant also binds the dilated motion vectors.
+shadow=True (of not 'off'): tools/fsr/shadow_decide.comp (build.py's group hc, label 'shadow_decide') decides per block of
+16 x 16 display pixels where the picture stands still on screen although the game's vectors move (a car's shadow), from
+the luma pyramids' levels 4 and 3 and the dilated vectors, into the buffer 'still_shadow'; fi_interpolate then runs as its
+*_shadow variant (tools/fsr/ffx-shadow.patch, build.py's groups fis and fihmfs), which takes the game-path sample that
+matches the still content there, or the blend of the two frames at the pixel.
 border=True: before everything, tools/fsr/border_repair.comp (build.py's group hc) replaces the two frames' outermost two
 rows and columns by the third, in place (FSR_BORDER=repair of sequence.py, which runs it at the start of the console's
 list): every later pass reads the repaired frames. Labels 'border_repair (prev)' and 'border_repair (cur)'.
@@ -82,7 +87,7 @@ RESOURCES = '''prev_color cur_color game_vectors game_depth distortion_field scd
 flow_1_<l> flow_2_<l> optical_flow dilated_depth dilated_motion_vectors reconstructed_depth_previous_frame
 reconstructed_depth_interpolated_frame game_motion_vector_field_x game_motion_vector_field_y
 optical_flow_motion_vector_field_x optical_flow_motion_vector_field_y disocclusion_mask inpainting_pyramid
-inpainting_mask output counters hud_layer hud_prev'''.split()
+inpainting_mask output counters hud_layer hud_prev still_shadow'''.split()
 
 
 def cd(a, b): return (a + b - 1) // b
@@ -225,7 +230,7 @@ def uniform_members(name, index=0):
 
 class Chain:
     def __init__(self, prev, cur, vectors, depth, game=None, given=None, log=print, snapshots=True, search='model', hud=None, edge=False, dm=False,
-                 border=False, of='full', hud_prev=None, sil=False, hud_fall=False, still=False):
+                 border=False, of='full', hud_prev=None, sil=False, hud_fall=False, still=False, shadow=False):
         self.g = dict(GAME, **(game or {}))
         self.given, self.log, self.snapshots, self.search = dict(given or {}), log, snapshots, search
         for k, v in self.given.items():
@@ -251,6 +256,8 @@ class Chain:
         self.sil = sil                                                   # and its depth estimate from the field entry (ffx-sil.patch)
         assert not sil or dm, 'the FSR_SIL kernel is built on top of the FSR_DM one'
         self.still = still                                               # and its test against still occluders (ffx-still.patch)
+        self.shadow = shadow                                             # shadow_decide.comp and fi_interpolate's zero-motion path (ffx-shadow.patch)
+        assert not shadow or of != 'off', 'FSR_SHADOW reads the optical flow\'s luma pyramids'
         assert not still or dm, 'the FSR_STILL kernel is built on top of the FSR_DM one'
         self.border = border                                             # the frames' border repaired first (border_repair.comp)
         assert of in ('full', 'lite', 'off'), of
@@ -489,14 +496,26 @@ class Chain:
                       + (' (still-occluder variant)' if self.still else ''))
         hud, hb = ('_hud', {'r_hud_layer': 'hud_layer'}) if self.hud else ('', {})
         hp, hpb = ('fall' if self.hud_fall else 'prev', {'r_hud_previous': 'hud_prev'}) if self.hud_prev else ('', {})
-        self.dispatch('fi_interpolate' + hud + hp + ('_edge' if self.edge else ''), (dgx, dgy),
+        sb = {}
+        if self.shadow:
+            # FSR_SHADOW=1: where the picture stands still on screen under moving vectors (a car's shadow), decided per
+            # 16 x 16 display pixels on the luma pyramids' levels 4 and 3, one word a block into a buffer whose rows are
+            # the grid's width rounded up to 64 words (tools/fsr/shadow_decide.comp); fi_interpolate_*shadow reads it
+            sgw, sgh = cd(dw, 16), cd(dh, 16)
+            self.res['still_shadow'] = ref.Buf(bytes(4 * ((sgw + 63) & ~63) * sgh))
+            self.dispatch('shadow_decide', (cd(sgw, 8), cd(sgh, 4)),
+                          {'prev4': 'luma_prev_4', 'cur4': 'luma_cur_4', 'prev3': 'luma_prev_3', 'cur3': 'luma_cur_3',
+                           'dilated_mv': 'dilated_motion_vectors', 'rw_decision': 'still_shadow'},
+                          'shadow_decide', 'tools/fsr/shadow_decide.comp (FSR_SHADOW=1)', push=[rw, rh, dw, dh, sgw, sgh])
+            sb = {'r_still_shadow': 'still_shadow'}
+        self.dispatch('fi_interpolate' + hud + hp + ('_edge' if self.edge else '') + ('_shadow' if self.shadow else ''), (dgx, dgy),
                       dict({'r_game_motion_vector_field_x': 'game_motion_vector_field_x', 'r_game_motion_vector_field_y': 'game_motion_vector_field_y',
                             'r_optical_flow_motion_vector_field_x': 'optical_flow_motion_vector_field_x',
                             'r_optical_flow_motion_vector_field_y': 'optical_flow_motion_vector_field_y',
                             'r_previous_interpolation_source': 'prev_color', 'r_current_interpolation_source': 'cur_color',
                             'r_disocclusion_mask': 'disocclusion_mask', 'r_inpainting_pyramid': 'inpainting_pyramid',
-                            'rw_output': 'output', 'rw_inpainting_mask': 'inpainting_mask', 'cb0': cb, 'r_counters': 'counters'}, **hb, **hpb),
-                      'fi_interpolate', src=FI_CPP + ':1260' + (' (HUD variant)' if hud else '') + (' (previous HUD)' if hp else '') + (' (HUD fallback)' if self.hud_fall else '') + (' (edge variant)' if self.edge else ''))
+                            'rw_output': 'output', 'rw_inpainting_mask': 'inpainting_mask', 'cb0': cb, 'r_counters': 'counters'}, **hb, **hpb, **sb),
+                      'fi_interpolate', src=FI_CPP + ':1260' + (' (HUD variant)' if hud else '') + (' (previous HUD)' if hp else '') + (' (HUD fallback)' if self.hud_fall else '') + (' (edge variant)' if self.edge else '') + (' (shadow variant)' if self.shadow else ''))
         self.pyramid('fi_compute_inpainting_pyramid' + hud, 'color', dict({'r_output': 'output', 'r_inpainting_mask': 'inpainting_mask'}, **hb),
                      FI_CPP + ':1263-1284' + (' (HUD variant)' if hud else ''), 'fi_compute_inpainting_pyramid')
         self.dispatch('fi_inpainting', (dgx, dgy),

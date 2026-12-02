@@ -17,6 +17,8 @@ later pass overwrites, which the capture section computes again from inputs that
                  by the end of the frame: the capture runs its pass again, after the colour pyramid has been copied
   interpolated   fi_interpolate's picture is in the display buffer until fi_inpainting changes it in place: the capture
                  runs fi_interpolate again into the same display buffer, after the final picture has been copied
+                 (and the inpainting mask is copied after that run: fi_inpainting sets it to 1 where it inpaints, so
+                 the frame's mask at the end is not what the colour pyramid and fi_inpainting read)
 Both are deterministic in their inputs. That the second run gives what the first gave is checked where it can be: away
 from the inpainting mask fi_inpainting writes nothing, so there the two copies of the display buffer must be equal.
 The generated frame of the capture frame then stays without inpainting for its 33 ms on screen."""
@@ -44,20 +46,32 @@ STAGES = [
 ]
 
 
-def stage_table(still=False):
-    """STAGES by name. still: FSR_STILL=1, whose mask kernel (ffx-still.patch) also reads the dilated motion vectors."""
-    t = {s[0]: dict(label=s[1], inputs=list(s[2]), outputs=s[3]) for s in STAGES}
+# FSR_SHADOW=1: tools/fsr/shadow_decide.comp, which runs before fi_interpolate (fichain's label 'shadow_decide'), on the
+# optical flow's luma pyramids (levels 3 and 4 of both frames) and the dilated vectors, into the buffer fi_interpolate's
+# *_shadow variant reads (tools/fsr/ffx-shadow.patch)
+SHADOW_STAGE = ('shadow', 'shadow_decide', ['luma_prev_4', 'luma_cur_4', 'luma_prev_3', 'luma_cur_3', 'dilated_motion_vectors'], ['still_shadow'])
+
+
+def stage_table(still=False, shadow=False):
+    """STAGES by name. still: FSR_STILL=1, whose mask kernel (ffx-still.patch) also reads the dilated motion vectors.
+    shadow: FSR_SHADOW=1, with the stage 'shadow' before 'interp', whose kernel then also reads its decision."""
+    t = {}
+    for s in STAGES:
+        if shadow and s[0] == 'interp': t['shadow'] = dict(label=SHADOW_STAGE[1], inputs=list(SHADOW_STAGE[2]), outputs=SHADOW_STAGE[3])
+        t[s[0]] = dict(label=s[1], inputs=list(s[2]), outputs=s[3])
     if still: t['disocc']['inputs'].append('dilated_motion_vectors')
+    if shadow: t['interp']['inputs'].append('still_shadow')
     return t
 
 
-STAGE = stage_table()                                 # check-fg.py replaces it by stage_table(True) for an FSR_STILL capture
+STAGE = stage_table()                                 # check-fg.py replaces it by stage_table(still, shadow) for its capture
 
 
-def stages_of(of='full'):
+def stages_of(of='full', shadow=False):
     """The stages a build with FSR_OF=of runs: with 'off' fi_optical_flow_vector_field does not run (its field stays as
-    the clears leave it, which is what it leaves on a zero flow), so there is no 'ofield' stage."""
-    return [s[0] for s in STAGES if not (of == 'off' and s[0] == 'ofield')]
+    the clears leave it, which is what it leaves on a zero flow), so there is no 'ofield' stage. shadow: FSR_SHADOW=1
+    (stage 'shadow')."""
+    return [s for s in stage_table(shadow=shadow) if not (of == 'off' and s == 'ofield')]
 # item: (fichain's resource, its space, format, how it is captured). win: a window of the space (FSR_WIN), whole with
 # FSR_WIN=full; full: always whole (small, or read by a kernel that cannot take a window); game/color: the pyramid atlas
 # in two parts, level 0 (a window, as the other images) and the column of levels 1.. beside it (whole)
@@ -81,9 +95,18 @@ ITEMS = {
     'inpainting_mask': ('inpainting_mask', 'display', 'r8', 'win'),
     'pyramid_color': ('inpainting_pyramid', 'atlas', 'rgba16f', 'color'),
     'output': ('output', 'display', 'rgba8', 'win'),
+    # FSR_SHADOW=1: what shadow_decide reads of the optical flow (levels 3 and 4 of the frame's own luma pyramid and of the
+    # one before; the console's are per history variant) and the decision it writes, one word a 16 x 16 block, rows of the
+    # grid's width rounded up to 64 words (space 'shadow'), all small and whole
+    'luma_prev_4': ('luma_prev_4', 'luma4', 'r8ui', 'full'),
+    'luma_cur_4': ('luma_cur_4', 'luma4', 'r8ui', 'full'),
+    'luma_prev_3': ('luma_prev_3', 'luma3', 'r8ui', 'full'),
+    'luma_cur_3': ('luma_cur_3', 'luma3', 'r8ui', 'full'),
+    'still_shadow': ('still_shadow', 'shadow', 'r32ui', 'full'),
 }
 # what wrote an item that no stage writes
-SOURCE = dict(previous='game', current='game', game_vectors='game', game_depth='game', optical_flow='optical flow')
+SOURCE = dict(previous='game', current='game', game_vectors='game', game_depth='game', optical_flow='optical flow',
+              luma_prev_4='optical flow', luma_cur_4='optical flow', luma_prev_3='optical flow', luma_cur_3='optical flow')
 ATLAS_KERNELS = ('fi_compute_game_vector_field_inpainting_pyramid', 'fi_compute_inpainting_pyramid', 'fi_disocclusion_mask',
                  'fi_interpolate', 'fi_inpainting')       # the console runs <name>_atlas (tools/fsr/ffx-atlas.patch)
 HUD_KERNELS = ('fi_interpolate', 'fi_compute_inpainting_pyramid')   # <name>_hud on the PC, <name>_atlas_hud on the console (ffx-hud.patch)
@@ -96,9 +119,11 @@ EDGE_KERNELS = ('fi_interpolate',)                    # <name>[_hud]_edge on the
 
 
 def console_kernel(name):
-    """The kernel the console runs for fichain's: the *_atlas variant where the pyramid is bound, *_atlas_hud for a
+    """FSR_SHADOW=1: fichain's fi_interpolate*_shadow is the console's kernel of the name before it with _shadow behind.
+    The kernel the console runs for fichain's: the *_atlas variant where the pyramid is bound, *_atlas_hud for a
     HUD variant (fichain's <name>_hud), and *_edge behind either for the edge variant (fichain's <name>[_hud]_edge,
     tools/fsr/ffx-edge.patch), and *_dm behind the atlas for the half-vector mask (fichain's <name>_dm, ffx-dm.patch)."""
+    if name.endswith('_shadow') and name.startswith('fi_interpolate'): return console_kernel(name[:-len('_shadow')]) + '_shadow'
     if name.endswith('_still') and (name[:-len('_still')].endswith('_dm') or name[:-len('_still')].endswith('_dm_sil')):
         return console_kernel(name[:-len('_still')]) + '_still'
     if name.endswith('_dm_sil') and name[:-len('_dm_sil')] in DM_KERNELS: return console_kernel(name[:-len('_sil')]) + '_sil'
@@ -140,12 +165,17 @@ def windows(W, H, RW, RH, window):
     return (rx, ry, rw, rh), (dx, dy, dw, dh)
 
 
-def plan(W, H, RW, RH, stages, window, of='full', still=False):
+def shadow_grid(W, H):
+    """FSR_SHADOW=1's decision buffer as an image: (row pitch in words, rows), and the grid's width."""
+    return ((cd(W, 16) + 63) & ~63, cd(H, 16)), cd(W, 16)
+
+
+def plan(W, H, RW, RH, stages, window, of='full', still=False, shadow=False):
     """The items a capture of these stages holds: every item a stage reads or writes, once. Per item a list of parts
     (part name, x, y, w, h) in its space (display, render, flow: cd(W, 8) x cd(H, 8), or the atlas). of: FSR_OF (stages_of).
-    still: FSR_STILL=1 (stage_table)."""
-    STAGE = stage_table(still)
-    assert set(stages) <= set(stages_of(of)), 'FSR_OF=%s runs no stage %s' % (of, ', '.join(sorted(set(stages) - set(stages_of(of)))))
+    still: FSR_STILL=1, shadow: FSR_SHADOW=1 (stage_table)."""
+    STAGE = stage_table(still, shadow)
+    assert set(stages) <= set(stages_of(of, shadow)), 'FSR_OF=%s runs no stage %s' % (of, ', '.join(sorted(set(stages) - set(stages_of(of)))))
     names = []
     for s in stages:
         for n in STAGE[s]['inputs'] + STAGE[s]['outputs']:
@@ -156,7 +186,8 @@ def plan(W, H, RW, RH, stages, window, of='full', still=False):
     for n in sorted(names, key=list(ITEMS).index):
         res, space, fmt, how = ITEMS[n]
         if how == 'full':
-            size = dict(render=(RW, RH), flow=(cd(W, 8), cd(H, 8)))[space]
+            size = dict(render=(RW, RH), flow=(cd(W, 8), cd(H, 8)), luma3=(W >> 3, H >> 3), luma4=(W >> 4, H >> 4),
+                        shadow=shadow_grid(W, H)[0])[space]
             parts = [('all', 0, 0) + size]
         elif how == 'win':
             parts = [('all',) + (R if space == 'render' else D)]
@@ -168,7 +199,7 @@ def plan(W, H, RW, RH, stages, window, of='full', still=False):
             l0 = (x, y, min(cd(win[0] + win[2], 2), full[0] // 2) - x, min(cd(win[1] + win[3], 2), full[1] // 2) - y)
             col = (rects[1][0], 0, min(aw - rects[1][0], cd(full[0], 4)), ah)
             parts = [('level0',) + l0, ('column',) + col]
-        writer = [s for s, d in STAGE.items() if n in d['outputs'] and s in stages_of(of)]
+        writer = [s for s, d in STAGE.items() if n in d['outputs'] and s in stages_of(of, shadow)]
         if not writer and n.startswith('optical_flow_motion_vector_field'): writer = ['clear']   # FSR_OF=off: only the clear
         out.append(dict(name=n, resource=res, space=space, fmt=fmt, how=how, parts=parts,
                         producer=writer[0] if writer else SOURCE[n],
@@ -176,7 +207,8 @@ def plan(W, H, RW, RH, stages, window, of='full', still=False):
     return out
 
 
-def record(game, log=None, hdr=False, hud=False, edge=False, dm=False, of='full', hudprev=False, sil=False, hudfall=False, still=False):
+def record(game, log=None, hdr=False, hud=False, edge=False, dm=False, of='full', hudprev=False, sil=False, hudfall=False, still=False,
+           shadow=False):
     """fichain's interpolation for this game (fichain.GAME with these values), recorded and not run: a Chain whose
     .passes are dict(name, label, groups, binds, src) for a dispatch and dict(name='clear', resource, value) for a
     clear, in the host's order (also in .recorded), and whose .res, .cb_fi, .cb_pyr_rows are fichain's. hdr: the frames and the
@@ -187,14 +219,16 @@ def record(game, log=None, hdr=False, hud=False, edge=False, dm=False, of='full'
     its test against still occluders (fichain's still=, ffx-still.patch). of: fichain's of= (FSR_OF): with 'off' there is no fi_optical_flow_vector_field and no
     optical flow image. hudprev: fi_interpolate as fi_interpolate_hudprev with 'r_hud_previous' bound to 'hud_prev' (fichain's
     hud_prev=, tools/fsr/ffx-hudprev.patch; needs hud); hudfall: as fi_interpolate_hudfall (fichain's hud_fall=,
-    tools/fsr/ffx-hudfall.patch; needs hudprev). The optical flow is not recorded (the console's is tools/fsr/sequence.py's, proven by tools/fsr/check-of.py). fichain.Chain.dispatch(c, ...) runs one
+    tools/fsr/ffx-hudfall.patch; needs hudprev). shadow: shadow_decide and fi_interpolate*_shadow (fichain's shadow=,
+    tools/fsr/ffx-shadow.patch); the luma pyramid levels it reads are then made too (empty), for a pass run afterwards. The optical flow is not recorded (the console's is tools/fsr/sequence.py's, proven by tools/fsr/check-of.py). fichain.Chain.dispatch(c, ...) runs one
     of the passes afterwards."""
     import numpy as np
     import fichain
 
     class Recorder(fichain.Chain):
-        def dispatch(self, kernel, groups, binds, label=None, src=''):
-            self.passes.append(dict(name=kernel, label=label or kernel, groups=tuple(groups), binds=dict(binds), src=src))
+        def dispatch(self, kernel, groups, binds, label=None, src='', push=None):
+            self.passes.append(dict(name=kernel, label=label or kernel, groups=tuple(groups), binds=dict(binds), src=src,
+                                    **({'push': list(push)} if push is not None else {})))
 
         def clear(self, name, value=0, src=''):
             self.passes.append(dict(name='clear', label='clear ' + name, resource=name, value=value, src=src))
@@ -205,7 +239,9 @@ def record(game, log=None, hdr=False, hud=False, edge=False, dm=False, of='full'
     c = Recorder(frame(), frame(), np.zeros((rh, rw, 2), np.float16),
                  np.zeros((rh, rw), np.float32), game=game, given={'optical_flow': np.zeros((cd(dh, 8), cd(dw, 8), 2), np.int16)},
                  log=log or (lambda *a: None), snapshots=False, hud=np.zeros((dh, dw, 4), np.uint8) if hud else None, edge=edge, dm=dm, of=of, sil=sil,
-                 **({'still': True} if still else {}), **({'hud_prev': np.zeros((dh // 2, dw // 2), np.uint8)} if hudprev else {}), **({'hud_fall': True} if hudfall else {}))
+                 **({'still': True} if still else {}), **({'shadow': True} if shadow else {}), **({'hud_prev': np.zeros((dh // 2, dw // 2), np.uint8)} if hudprev else {}), **({'hud_fall': True} if hudfall else {}))
     c.run()                                               # the optical flow is given: only its image is made
+    if shadow:                                            # what shadow_decide reads of it (fichain makes them only for a flow it runs)
+        for l in (3, 4): c.img('luma_prev_%d' % l, 'r8ui', size=(dw >> l, dh >> l)); c.img('luma_cur_%d' % l, 'r8ui', size=(dw >> l, dh >> l))
     c.recorded = list(c.passes)                           # .passes grows when a pass is run afterwards
     return c
