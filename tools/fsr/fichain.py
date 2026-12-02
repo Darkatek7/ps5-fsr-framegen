@@ -44,6 +44,13 @@ groups fisilstillh, fiho, fihmfh): fi_disocclusion_mask runs as *_dm_sil_still_h
 one bit per render texel, into the buffer 'hold_gate' (words of 8 x 4 texels, rows of ceil(render width / 8) words), and
 fi_interpolate runs as its *_hold variant, which holds pixels whose content stands still on screen under moving vectors
 (a car's shadow): the matching game sample or the frames' own pixel, not inpainted.
+prevz= (with dm=True, sil=True, with or without still=True; not with hold=True) the previous list's kept image,
+(ceil(h/2), ceil(w/2), 4) float16 (tools/fsr/prevz_keep.comp's; keep_prevz() below makes it from a chain's dilated depth
+and vectors): fi_disocclusion_mask runs as *_dm_sil[_still]_prevz (tools/fsr/ffx-prevz.patch, build.py's groups fisilpz,
+fisilstillpz; FSR_PREVZ=2), whose previous-frame test reads it as the real previous frame (resource 'prevz_kept').
+prevz_test='a' or 'b': the *_prevza or *_prevzb kernel, with only the depth test or only the velocity test.
+shade=True (no hold, shadow or edge): fi_interpolate runs as fi_interpolate[_hud...]_shade (on the PC only fi_interpolate_shade exists, no HUD) (tools/fsr/ffx-shade.patch, build.py's
+group fishade; FSR_SHADE=1): a one-sided sample takes the shading of what stands still on screen at the pixel.
 border=True: before everything, tools/fsr/border_repair.comp (build.py's group hc) replaces the two frames' outermost two
 rows and columns by the third, in place (FSR_BORDER=repair of sequence.py, which runs it at the start of the console's
 list): every later pass reads the repaired frames. Labels 'border_repair (prev)' and 'border_repair (cur)'.
@@ -238,7 +245,8 @@ def uniform_members(name, index=0):
 
 class Chain:
     def __init__(self, prev, cur, vectors, depth, game=None, given=None, log=print, snapshots=True, search='model', hud=None, edge=False, dm=False,
-                 border=False, of='full', hud_prev=None, sil=False, hud_fall=False, still=False, shadow=False, hold=False):
+                 border=False, of='full', hud_prev=None, sil=False, hud_fall=False, still=False, shadow=False, hold=False, prevz=None,
+                 prevz_test='', shade=False):
         self.g = dict(GAME, **(game or {}))
         self.given, self.log, self.snapshots, self.search = dict(given or {}), log, snapshots, search
         for k, v in self.given.items():
@@ -269,6 +277,16 @@ class Chain:
         assert not still or dm, 'the FSR_STILL kernel is built on top of the FSR_DM one'
         self.hold = hold                                                 # the per-pixel hold (ffx-hold.patch)
         assert not hold or (dm and sil and still and not shadow), 'the FSR_HOLD kernels are built on FSR_DM, FSR_SIL and FSR_STILL, without FSR_SHADOW'
+        self.shade = shade                                               # fi_interpolate's shading of one-sided samples (ffx-shade.patch)
+        assert not shade or not (hold or shadow or edge), 'the FSR_SHADE kernels are not built with the hold, the shadow or the edge (PC: fi_interpolate_shade, no HUD)'
+        self.prevz = prevz is not None                                   # the mask reads the previous list's kept image (ffx-prevz.patch)
+        assert not self.prevz or (dm and sil and not hold), 'the FSR_PREVZ=2 kernels are built on FSR_DM and FSR_SIL (with or without FSR_STILL), not FSR_HOLD'
+        assert prevz_test in ('', 'a', 'b'), prevz_test
+        self.prevz_test = prevz_test
+        if self.prevz:
+            kw, kh = cd(self.g['render'][0], 2), cd(self.g['render'][1], 2)
+            assert prevz.shape == (kh, kw, 4), (prevz.shape, (kh, kw, 4))
+            I('prevz_kept', 'rgba16f', prevz.astype(np.float16))
         self.border = border                                             # the frames' border repaired first (border_repair.comp)
         assert of in ('full', 'lite', 'off'), of
         self.of = of                                                     # FSR_OF: how much of the optical flow runs
@@ -498,16 +516,19 @@ class Chain:
         if self.hold:
             # FSR_HOLD=1: the gate's depth part, one bit per render texel, two words per group of 8 x 8
             self.res['hold_gate'] = ref.Buf(bytes(4 * hold_gate_words(rw, rh)))
-        self.dispatch('fi_disocclusion_mask' + ('_dm' if self.dm else '') + ('_sil' if self.sil else '') + ('_still' + ('2' if self.still == 2 else '') if self.still else '') + ('_hold' if self.hold else ''), (rgx, rgy),
+        self.dispatch('fi_disocclusion_mask' + ('_dm' if self.dm else '') + ('_sil' if self.sil else '') + ('_still' + ('2' if self.still == 2 else '') if self.still else '') + ('_hold' if self.hold else '')
+                      + ('_prevz' + self.prevz_test if self.prevz else ''), (rgx, rgy),
                       {'r_game_motion_vector_field_x': 'game_motion_vector_field_x', 'r_game_motion_vector_field_y': 'game_motion_vector_field_y',
                        'r_reconstructed_depth_previous_frame': 'reconstructed_depth_previous_frame', 'r_dilated_depth': 'dilated_depth',
                        'r_reconstructed_depth_interpolated_frame': 'reconstructed_depth_interpolated_frame',
                        'r_inpainting_pyramid': 'inpainting_pyramid', 'r_input_distortion_field': 'distortion_field',
                        'rw_disocclusion_mask': 'disocclusion_mask', 'cb0': cb,
                        **({'r_dilated_motion_vectors': 'dilated_motion_vectors'} if self.still else {}),
-                       **({'rw_hold_gate': 'hold_gate'} if self.hold else {})},
+                       **({'rw_hold_gate': 'hold_gate'} if self.hold else {}),
+                       **({'r_prevz_kept': 'prevz_kept'} if self.prevz else {})},
                       'fi_disocclusion_mask', src=FI_CPP + ':1257' + (' (half-vector variant)' if self.dm else '') + (' (silhouette variant)' if self.sil else '')
-                      + (' (still-occluder variant%s)' % (' 2' if self.still == 2 else '') if self.still else '') + (' (hold gate)' if self.hold else ''))
+                      + (' (still-occluder variant%s)' % (' 2' if self.still == 2 else '') if self.still else '') + (' (hold gate)' if self.hold else '')
+                      + (' (previous frame kept%s)' % (', test ' + self.prevz_test if self.prevz_test else '') if self.prevz else ''))
         hud, hb = ('_hud', {'r_hud_layer': 'hud_layer'}) if self.hud else ('', {})
         hp, hpb = ('fall' if self.hud_fall else 'prev', {'r_hud_previous': 'hud_prev'}) if self.hud_prev else ('', {})
         sb = {}
@@ -529,7 +550,7 @@ class Chain:
                           'shadow_decide', 'tools/fsr/shadow_decide.comp (FSR_SHADOW=1)', push=[rw, rh, dw, dh, sgw, sgh])
             sb = {'r_still_shadow': 'still_shadow'}
         if self.hold: sb = {'r_hold_gate': 'hold_gate'}
-        self.dispatch('fi_interpolate' + hud + hp + ('_edge' if self.edge else '') + ('_shadow' if self.shadow else '') + ('_hold' if self.hold else ''), (dgx, dgy),
+        self.dispatch('fi_interpolate' + hud + hp + ('_edge' if self.edge else '') + ('_shadow' if self.shadow else '') + ('_hold' if self.hold else '') + ('_shade' if self.shade else ''), (dgx, dgy),
                       dict({'r_game_motion_vector_field_x': 'game_motion_vector_field_x', 'r_game_motion_vector_field_y': 'game_motion_vector_field_y',
                             'r_optical_flow_motion_vector_field_x': 'optical_flow_motion_vector_field_x',
                             'r_optical_flow_motion_vector_field_y': 'optical_flow_motion_vector_field_y',
@@ -564,6 +585,17 @@ class Chain:
         self.log('frame interpolation:')
         self.interpolation()
         return self
+
+
+def keep_prevz(dilated_depth, dilated_mv, rtz=True):
+    """tools/fsr/prevz_keep.comp in numpy (check-prevz.py's keep_model, which equals the kernel on lavapipe with the
+    depths rounded towards zero, as the console stores half floats): the kept image a list leaves for the next, from its
+    dilated depth (h, w) and dilated vectors (h, w, 2), as (ceil(h/2), ceil(w/2), 4) float16, prevz= of the next Chain."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('check_prevz', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'check-prevz.py'))
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    k = m.keep_model(np.asarray(dilated_depth, F32), np.asarray(dilated_mv, F32))
+    return m.half(k.astype(F32), rtz)
 
 
 def hold_gate_words(rw, rh):

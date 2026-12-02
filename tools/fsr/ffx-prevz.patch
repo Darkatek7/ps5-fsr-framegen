@@ -1,0 +1,140 @@
+Changes to AMD FidelityFX SDK v2.4.0's FSR shader sources (MIT, see the SDK's docs/license.md), on top of
+ffx-glslang.patch, ffx-dm.patch, ffx-sil.patch and ffx-still.patch (with or without ffx-atlas.patch, ffx-hold.patch,
+ffx-still2.patch and the others; their hunks are elsewhere). tools/fsr/build.py applies this to the SDK only when one of
+the groups "fisilpz", "fisilpza", "fisilpzb", "fisilstillpz", "fisilstillpza", "fisilstillpzb", "fiasilpz" or
+"fiasilstillpz" is asked for (FSR_PREVZ=2).
+
+fi_disocclusion_mask's previous-frame test on the real previous frame. This chain keeps each list's dilated vectors and
+depth at half the render size for the next list (tools/fsr/prevz_keep.comp, FSR_PREVZ); stock FSR has only the current
+depth scattered along the current vectors as "the previous depth", which below the car a chase camera follows is the
+road itself, so the car's rear is copied onto the road that comes out from under it. Two tests, each behind its own
+define so they can be scored apart:
+  a (FFX_FRAMEINTERPOLATION_PREVZ_DEPTH): the depth test of the previous frame reads the kept depth (the nearest of the
+    2 x 2 block) in place of the reconstructed one wherever something was kept;
+  b (FFX_FRAMEINTERPOLATION_PREVZ_VELOCITY): the kept vector where this texel's previous sample lands, against this
+    texel's motion: another vector there is another surface (the car), and the previous frame is rejected. Not where the
+    kept block holds two surfaces and this texel's could be the farther one (the kept vector is the nearer one's).
+Nothing kept (sky, or the image as uploaded: 0) leaves FSR's tests as they are. The velocity test is the idea of
+Swordpdf/ps5-mvfg's fi_resolve.comp (arctco, PR #128), reimplemented here on FSR's mask and the kept image, not copied.
+The pass binds the kept image (binding 8). Measured: stream-measure.md, "The previous frame read (FSR_PREVZ=2)".
+Everything is behind FFX_FRAMEINTERPOLATION_PREVZ; without it the shaders preprocess to the same text. Only
+fi_disocclusion_mask changes.
+
+diff --git a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h
+index 6d4d246..c2475ab 100644
+--- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h
++++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h
+@@ -309,4 +309,17 @@ SamplerState s_LinearClamp FFX_DECLARE_SAMPLER(0);
+ #endif
+ 
++#if defined(FFX_FRAMEINTERPOLATION_BIND_SRV_PREVZ_KEPT)
++    // FSR_PREVZ=2 (ffx-prevz.patch): the previous list's dilated vectors and depth at half the render size, kept by
++    // tools/fsr/prevz_keep.comp (per 2 x 2 render texels the nearest texel's vector in UV, the nearest and the farthest
++    // device depth). Kept texel k covers render texels 2k and 2k + 1. Zero where nothing was kept (the image at upload).
++    Texture2D<FfxFloat32x4> r_prevz_kept FFX_DECLARE_SRV(FFX_FRAMEINTERPOLATION_BIND_SRV_PREVZ_KEPT);
++
++    FfxFloat32x4 LoadPrevzKept(FFX_PARAMETER_IN FfxInt32x2 iRenderPos)
++    {
++        const FfxInt32x2 iKeptSize = (FfxInt32x2(RenderSize()) + 1) >> 1;
++        return r_prevz_kept[clamp(iRenderPos >> 1, FfxInt32x2(0, 0), iKeptSize - FfxInt32x2(1, 1))];
++    }
++#endif
++
+ #ifdef FFX_FRAMEINTERPOLATION_BIND_SRV_DILATED_DEPTH
+     Texture2D<FfxFloat32> r_dilated_depth FFX_DECLARE_SRV(FFX_FRAMEINTERPOLATION_BIND_SRV_DILATED_DEPTH);
+diff --git a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_disocclusion_mask.h b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_disocclusion_mask.h
+index 89f9ab0..966b0a3 100644
+--- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_disocclusion_mask.h
++++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_disocclusion_mask.h
+@@ -45,4 +45,19 @@ FfxFloat32 ComputeSampleDepthClip(FfxInt32x2 iPxSamplePos, FfxFloat32 fPreviousD
+ }
+ 
++#if defined(FFX_FRAMEINTERPOLATION_PREVZ)
++// FSR_PREVZ=2's tests (ffx-prevz.patch), each on its own: a, the depth test of the previous frame on the kept depth; b, the
++// kept vector against this texel's. Set before the first scored run (stream-measure.md, "The previous frame read").
++#ifndef FFX_FRAMEINTERPOLATION_PREVZ_DEPTH
++#define FFX_FRAMEINTERPOLATION_PREVZ_DEPTH    1
++#endif
++#ifndef FFX_FRAMEINTERPOLATION_PREVZ_VELOCITY
++#define FFX_FRAMEINTERPOLATION_PREVZ_VELOCITY 1
++#endif
++#define FFX_FRAMEINTERPOLATION_PREVZ_ABS      4.0f      // render texels a frame: vectors this close are one surface's
++#define FFX_FRAMEINTERPOLATION_PREVZ_REL      0.25f     // or within this part of this texel's motion
++#define FFX_FRAMEINTERPOLATION_PREVZ_MIX      1.1f      // a kept block holds two surfaces when far / near exceeds this
++#define FFX_FRAMEINTERPOLATION_PREVZ_FAR      1.0e30f   // view depth of "nothing there"
++#endif
++
+ FfxFloat32 LoadEstimatedDepth(FfxUInt32 estimatedIndex, FfxInt32x2 iSamplePos)
+ {
+@@ -53,4 +68,14 @@ FfxFloat32 LoadEstimatedDepth(FfxUInt32 estimatedIndex, FfxInt32x2 iSamplePos)
+     if (estimatedIndex == 0)
+     {
++#if defined(FFX_FRAMEINTERPOLATION_PREVZ) && FFX_FRAMEINTERPOLATION_PREVZ_DEPTH
++        // FSR_PREVZ=2, test a: the previous frame's own depth (the nearest of the kept 2 x 2 texels) in place of the
++        // current depth scattered along the current vectors, wherever something was kept there. Sky and "nothing kept"
++        // (0) keep FSR's reconstructed depth.
++        const FfxFloat32 fKeptDepth = LoadPrevzKept(iSamplePos + iDistortionPixelOffset).z;
++        if (fKeptDepth > 0.0f)
++        {
++            return fKeptDepth;
++        }
++#endif
+         return LoadReconstructedDepthPreviousFrame(iSamplePos + iDistortionPixelOffset);
+     }
+@@ -213,4 +238,44 @@ void computeDisocclusionMask(FfxInt32x2 iPxPos)
+ #endif
+ 
++#if defined(FFX_FRAMEINTERPOLATION_PREVZ) && FFX_FRAMEINTERPOLATION_PREVZ_VELOCITY
++    // FSR_PREVZ=2, test b: the previous frame's own vector where this texel's previous sample lands (the kept image of the
++    // list before, ffx-prevz.patch's callbacks) against this texel's motion. Under steady motion the surface this field
++    // entry belongs to had its vector there; something else with another vector (the car a chase camera follows, which
++    // stands nearly still on screen while the road moves under it, sliding or not) is not that surface, whatever its
++    // depth: the road's depth estimate is its current one, nearer than the car's, so no depth test rejects the car (the
++    // reconstructed depth puts the road there as well). The idea is the velocity check of Swordpdf/ps5-mvfg's
++    // fi_resolve.comp (arctco, PR #128), reimplemented on the kept image. The kept vector is the 2 x 2 block's nearest
++    // texel's; where the block holds two surfaces and this texel's could be the farther one, the vector says nothing
++    // about it and FSR's tests decide. Nothing kept there (0: sky, or the image as uploaded): FSR's tests decide.
++    if (gameMv.bValid && !gameMv.bInPainted)
++    {
++        const FfxInt32x2 iPrevPos = FfxInt32x2((fDepthUv + gameMv.fMotionVector) * RenderSize());
++        if (IsOnScreen(iPrevPos, RenderSize()))
++        {
++            const FfxFloat32x4 fKept = LoadPrevzKept(iPrevPos);
++            if (fKept.z > 0.0f)
++            {
++                const FfxFloat32 fKeptNearZ = abs(ConvertFromDeviceDepthToViewSpace(fKept.z));
++                const FfxFloat32 fKeptFarZ  = (fKept.w > 0.0f) ? abs(ConvertFromDeviceDepthToViewSpace(fKept.w)) : FFX_FRAMEINTERPOLATION_PREVZ_FAR;
++#if defined(FFX_FRAMEINTERPOLATION_SILHOUETTE)
++                const FfxFloat32 fHereDepth = fPreviousDepthEstimate;
++#else
++                const FfxFloat32 fHereDepth = fDilatedDepth;
++#endif
++                const FfxFloat32 fHereZ     = (fHereDepth > 0.0f) ? abs(ConvertFromDeviceDepthToViewSpace(fHereDepth)) : FFX_FRAMEINTERPOLATION_PREVZ_FAR;
++                const FfxBoolean bMaybeFar  = fKeptFarZ > FFX_FRAMEINTERPOLATION_PREVZ_MIX * fKeptNearZ &&
++                                              fHereZ > FFX_FRAMEINTERPOLATION_PREVZ_MIX * fKeptNearZ;
++                const FfxFloat32x2 fMotionPx = 2.0f * gameMv.fMotionVector * FfxFloat32x2(RenderSize());
++                const FfxFloat32x2 fKeptPx   = fKept.xy * FfxFloat32x2(RenderSize());
++                const FfxFloat32   fAllowed  = ffxMax(FFX_FRAMEINTERPOLATION_PREVZ_ABS, FFX_FRAMEINTERPOLATION_PREVZ_REL * length(fMotionPx));
++                if (!bMaybeFar && length(fKeptPx - fMotionPx) > fAllowed)
++                {
++                    fDisocclusionMask.x = 0.0f;
++                }
++            }
++        }
++    }
++#endif
++
+     StoreDisocclusionMask(iPxPos, fDisocclusionMask);
+ 
+diff --git a/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_disocclusion_mask_pass.hlsl b/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_disocclusion_mask_pass.hlsl
+index f5f94fb..9e1b834 100644
+--- a/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_disocclusion_mask_pass.hlsl
++++ b/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_disocclusion_mask_pass.hlsl
+@@ -31,4 +31,7 @@
+ #define FFX_FRAMEINTERPOLATION_BIND_SRV_DILATED_MOTION_VECTORS                  7
+ #endif
++#if defined(FFX_FRAMEINTERPOLATION_PREVZ)
++#define FFX_FRAMEINTERPOLATION_BIND_SRV_PREVZ_KEPT                              8
++#endif
+ 
+ #define FFX_FRAMEINTERPOLATION_BIND_UAV_DISOCCLUSION_MASK                       0

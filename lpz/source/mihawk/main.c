@@ -872,6 +872,9 @@ int main(void) {
 #ifdef FSR_SEQ_HOLD                                    /* named only when set, as FSR_INSET */
           ", FSR_HOLD=1"
 #endif
+#ifdef FSR_SEQ_SHADE                                   /* named only when set, as FSR_INSET */
+          ", FSR_SHADE=1"
+#endif
 #ifdef FSR_SEQ_SHADOW                                  /* named only when set, as FSR_INSET */
           ", FSR_SHADOW=1"
 #endif

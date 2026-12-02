@@ -4,7 +4,7 @@
 them LPZ's sequence builder would accept.
 
   tools/fsr/docker-build.sh            every pass
-  tools/fsr/docker-build.sh fi of      only these groups (fi, of, up; fia, fih, fihm, fie, fiae, fihme, fihe, fidm, fiadm, fisil, fiasil, fistill, fiastill, fisilstill, fiasilstill, fihp, fihmp, fihf, fihmf, fis, fihfs, fihmfs, fisilstillh, fiasilstillh, fiho, fihmfh, fihfh, fisilstill2, fiasilstill2, fisilstill2h, fiasilstill2h, hc only when named)
+  tools/fsr/docker-build.sh fi of      only these groups (fi, of, up; fia, fih, fihm, fie, fiae, fihme, fihe, fidm, fiadm, fisil, fiasil, fistill, fiastill, fisilstill, fiasilstill, fihp, fihmp, fihf, fihmf, fis, fihfs, fihmfs, fisilstillh, fiasilstillh, fiho, fihmfh, fihfh, fisilstill2, fiasilstill2, fisilstill2h, fiasilstill2h, fisilpz, fisilpza, fisilpzb, fisilstillpz, fisilstillpza, fisilstillpzb, fiasilpz, fiasilstillpz, fishade, fihfshade, hc only when named)
   FSR_SDK_DIR, FSR_OUT_DIR    other directories than out/ffx-sdk, out/fsr (relative: to the repo); docker-build.sh
                               does not pass them on, so give them to its docker run with -e
 
@@ -42,7 +42,10 @@ vectors: fi_disocclusion_mask's gate bits and fi_interpolate's hold): <pass>_dm_
 <pass>_hold, <pass>_hudfall_hold and <pass>_atlas_hudfall_hold (FSR_HOLD=1). "fisilstill2" and "fiasilstill2" add
 ffx-still2.patch to the silhouette and still-occluder variant (the still occluder told by the projection of its vector on
 the texel's motion): <pass>_dm_sil_still2 and <pass>_atlas_dm_sil_still2 (FSR_STILL=2); "fisilstill2h" and "fiasilstill2h"
-the same with the hold's gate: <pass>_dm_sil_still2_hold and <pass>_atlas_dm_sil_still2_hold (FSR_STILL=2 FSR_HOLD=1). "hc" is this directory's own GLSL kernels (*.comp), each <name>.* in
+the same with the hold's gate: <pass>_dm_sil_still2_hold and <pass>_atlas_dm_sil_still2_hold (FSR_STILL=2 FSR_HOLD=1).
+"fisilpz", "fisilstillpz", "fiasilpz" and "fiasilstillpz" add ffx-prevz.patch (the previous frame's test on the previous
+list's kept depth and vectors): <pass>_dm_sil[_still]_prevz and <pass>_atlas_dm_sil[_still]_prevz (FSR_PREVZ=2), and
+"fisil[still]pza" and "fisil[still]pzb" its tests one at a time (PC). "hc" is this directory's own GLSL kernels (*.comp), each <name>.* in
 the output, with its push constants.
 
 Output: out/fsr/<pass>.{spv,json,txt,bin,cache} and a table. The exit status is 0 only if every pass is accepted.
@@ -164,6 +167,27 @@ GROUPS['fisilstill2h'] = dict(GROUPS['fisil'], suffix='_dm_sil_still2_hold', pat
                               defs=GROUPS['fisil']['defs'] + STILL2 + HOLD)
 GROUPS['fiasilstill2h'] = dict(GROUPS['fiasil'], suffix='_atlas_dm_sil_still2_hold', patch=HOLD_PATCH[:-1] + ('ffx-still2.patch', 'ffx-hold.patch'),
                                defs=GROUPS['fiasil']['defs'] + STILL2 + HOLD)
+# fi_disocclusion_mask reading the previous list's kept depth and vectors (ffx-prevz.patch on top of ffx-still.patch, with
+# or without FFX_FRAMEINTERPOLATION_STILL_OCCLUDER; FSR_PREVZ=2): fisilpz <pass>_dm_sil_prevz and fisilstillpz
+# <pass>_dm_sil_still_prevz (PC), fiasilpz <pass>_atlas_dm_sil_prevz and fiasilstillpz <pass>_atlas_dm_sil_still_prevz
+# (console); both tests. For scoring them apart (PC only): ..._prevza (test a, the kept depth) and ..._prevzb (test b, the
+# kept vector), groups fisilpza, fisilpzb, fisilstillpza, fisilstillpzb.
+PREVZ = ['-DFFX_FRAMEINTERPOLATION_PREVZ=1']
+PREVZ_A, PREVZ_B = ['-DFFX_FRAMEINTERPOLATION_PREVZ_VELOCITY=0'], ['-DFFX_FRAMEINTERPOLATION_PREVZ_DEPTH=0']
+PREVZ_PATCH = ('ffx-dm.patch', 'ffx-sil.patch', 'ffx-still.patch', 'ffx-prevz.patch')
+for base, still in (('sil', False), ('silstill', True)):
+    for t_, d in (('', []), ('a', PREVZ_A), ('b', PREVZ_B)):
+        GROUPS['fi%spz%s' % (base, t_)] = dict(GROUPS['fi' + base], suffix='_dm_%s_prevz%s' % ('sil_still' if still else 'sil', t_),
+                                              patch=PREVZ_PATCH, defs=GROUPS['fi' + base]['defs'] + PREVZ + d)
+    GROUPS['fia%spz' % base] = dict(GROUPS['fia' + base], suffix='_atlas_dm_%s_prevz' % ('sil_still' if still else 'sil'),
+                                    patch=('ffx-atlas.patch',) + PREVZ_PATCH, defs=GROUPS['fia' + base]['defs'] + PREVZ)
+# fi_interpolate carrying the shading of what stands still on screen onto a one-sided sample (ffx-shade.patch on top of
+# ffx-hudfall.patch; FSR_SHADE=1): fishade <pass>_shade (PC, no HUD), fihfshade <pass>_atlas_hudfall_shade (console)
+SHADE = ['-DFFX_FRAMEINTERPOLATION_SHADE=1']
+GROUPS['fishade'] = dict(GROUPS['fi'], name='fi', suffix='_shade', patch=HUDPREV_PATCH + ('ffx-hudfall.patch', 'ffx-shade.patch'), optional=True,
+                         defs=GROUPS['fi']['defs'] + SHADE, only=['pass'])
+GROUPS['fihfshade'] = dict(GROUPS['fihf'], suffix='_atlas_hudfall_shade', patch=GROUPS['fihf']['patch'] + ('ffx-shade.patch',),
+                           defs=GROUPS['fihf']['defs'] + SHADE)
 GROUPS['hc'] = dict(glsl=True, optional=True)             # tools/fsr/*.comp
 RADV_ENV = dict(RADV_PERFTEST='cswave32', RADV_FORCE_FAMILY='navi21')
 

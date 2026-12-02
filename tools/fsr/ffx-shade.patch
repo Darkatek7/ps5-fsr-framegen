@@ -1,0 +1,153 @@
+Changes to AMD FidelityFX SDK v2.4.0's FSR shader sources (MIT, see the SDK's docs/license.md), on top of
+ffx-glslang.patch, ffx-atlas.patch, ffx-hud.patch, ffx-hudprev.patch and ffx-hudfall.patch (each inert without its
+define, so the kernels without the HUD are built on the same text), with or without the others (their hunks are
+elsewhere; FSR_SHADE and FSR_HOLD are not built into one kernel). tools/fsr/build.py applies this to the SDK only when
+the group "fishade" or "fihfshade" is asked for (FSR_SHADE=1).
+
+fi_interpolate where one frame's sample is rejected by the disocclusion mask and the other one's alone is used. In a
+chase camera the previous frame's sample below a vehicle lands on the vehicle and is rejected (FSR_STILL, FSR_PREVZ), and
+the current frame's lands farther down, on road outside the vehicle's shadow: the dark under the vehicle is painted as
+sunlit road in blocks of the vector field (run 75: the lane markings "break into dark fragments", the shadow's core
+lighter than in either frame). The hold (FSR_HOLD) decides per pixel by hard thresholds and dithers there. Here, where
+the two frames' local means at the pixel agree (the low frequencies stand still on screen), the used sample keeps its own
+detail but is scaled by the frames' local mean at the pixel over its own frame's local mean where it was taken, with a
+weight that falls off smoothly with the means' difference. Nothing of a vehicle is assumed: only the frames, the mask and
+the game's motion. Measured: stream-measure.md, "Below the vehicle on the console's captures (run 75)".
+Everything is behind FFX_FRAMEINTERPOLATION_SHADE; without it the shaders preprocess to the same text. Only
+fi_interpolate changes.
+
+diff --git a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h
+index 1ee115a..8e35fb2 100644
+--- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h
++++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h
+@@ -102,6 +102,67 @@ void updateInPaintingWeight(inout FfxFloat32 fInPaintingWeight, FfxFloat32 fFact
+     fInPaintingWeight = ffxSaturate(ffxMax(fInPaintingWeight, fFactor));
+ }
+ 
++#if defined(FFX_FRAMEINTERPOLATION_SHADE)
++// FSR_SHADE=1 (ffx-shade.patch): the shading of what stands still on screen carried onto a one-sided sample. Thresholds in
++// codes of 255 of the stored signal (the largest channel), motion in display pixels a frame.
++#ifndef FFX_FRAMEINTERPOLATION_SHADE_MOTION
++#define FFX_FRAMEINTERPOLATION_SHADE_MOTION 16.0f    // the game's motion here: below it nothing changes
++#endif
++#ifndef FFX_FRAMEINTERPOLATION_SHADE_FULL
++#define FFX_FRAMEINTERPOLATION_SHADE_FULL   12.0f    // the frames' local means here differ by at most this: full weight
++#endif
++#ifndef FFX_FRAMEINTERPOLATION_SHADE_NONE
++#define FFX_FRAMEINTERPOLATION_SHADE_NONE   24.0f    // by this much or more: none (the low frequencies move: a lane marking)
++#endif
++#ifndef FFX_FRAMEINTERPOLATION_SHADE_MC_NONE
++#define FFX_FRAMEINTERPOLATION_SHADE_MC_NONE 12.0f   // the frames compared along the game's whole vector differ by at most
++#endif                                               // this: the content moves with the vector (a fence), none
++#ifndef FFX_FRAMEINTERPOLATION_SHADE_MC_FULL
++#define FFX_FRAMEINTERPOLATION_SHADE_MC_FULL 24.0f   // by this much or more: full weight
++#endif
++#ifndef FFX_FRAMEINTERPOLATION_SHADE_FLAT_FULL
++#define FFX_FRAMEINTERPOLATION_SHADE_FLAT_FULL 24.0f // the used sample's surroundings vary by at most this: full weight
++#endif
++#ifndef FFX_FRAMEINTERPOLATION_SHADE_FLAT_NONE
++#define FFX_FRAMEINTERPOLATION_SHADE_FLAT_NONE 48.0f // by this much or more (an edge: its mean is not the sample's light): none
++#endif
++#ifndef FFX_FRAMEINTERPOLATION_SHADE_RATIO
++#define FFX_FRAMEINTERPOLATION_SHADE_RATIO  4.0f     // the shading factor is clamped to [1 / this, this]
++#endif
++FfxFloat32x3 ShadeBoxMean(FfxBoolean bCurrent, FfxInt32x2 iPos)
++{
++    // the mean of 3 x 3 pixels 2 apart around iPos, clamped to the screen
++    FfxFloat32x3 fSum = FfxFloat32x3(0.0f, 0.0f, 0.0f);
++    const FfxInt32x2 iMax = FfxInt32x2(DisplaySize()) - FfxInt32x2(1, 1);
++    for (FfxInt32 dy = -2; dy <= 2; dy += 2)
++    {
++        for (FfxInt32 dx = -2; dx <= 2; dx += 2)
++        {
++            const FfxInt32x2 iAt = clamp(iPos + FfxInt32x2(dx, dy), FfxInt32x2(0, 0), iMax);
++            fSum += bCurrent ? LoadCurrentBackbuffer(iAt) : LoadPreviousBackbuffer(iAt);
++        }
++    }
++    return fSum / 9.0f;
++}
++FfxFloat32 ShadeBoxRange(FfxBoolean bCurrent, FfxInt32x2 iPos)
++{
++    // the range (largest less smallest) of the largest channel over the same 3 x 3 pixels, in codes of 255
++    FfxFloat32 fLo = 1.0e30f, fHi = -1.0e30f;
++    const FfxInt32x2 iMax = FfxInt32x2(DisplaySize()) - FfxInt32x2(1, 1);
++    for (FfxInt32 dy = -2; dy <= 2; dy += 2)
++    {
++        for (FfxInt32 dx = -2; dx <= 2; dx += 2)
++        {
++            const FfxInt32x2   iAt = clamp(iPos + FfxInt32x2(dx, dy), FfxInt32x2(0, 0), iMax);
++            const FfxFloat32x3 c   = bCurrent ? LoadCurrentBackbuffer(iAt) : LoadPreviousBackbuffer(iAt);
++            const FfxFloat32   m   = ffxMax(c.x, ffxMax(c.y, c.z));
++            fLo = ffxMin(fLo, m); fHi = ffxMax(fHi, m);
++        }
++    }
++    return (fHi - fLo) * 255.0f;
++}
++#endif
++
+ void computeInterpolatedColor(FfxUInt32x2 iPxPos, out FfxFloat32x3 fInterpolatedColor, inout FfxFloat32 fInPaintingWeight)
+ {
+     const FfxFloat32x2 fUvInUpscalerOutputSpace = (FfxFloat32x2(iPxPos - ColorRectBase()) + 0.5f) / ColorRectSize();
+@@ -224,6 +285,62 @@ void computeInterpolatedColor(FfxUInt32x2 iPxPos, out FfxFloat32x3 fInterpolated
+         fInPaintingWeight  = 0.0f;
+     }
+ #endif
++#if defined(FFX_FRAMEINTERPOLATION_SHADE)
++    // FSR_SHADE=1: one frame's sample rejected by the disocclusion mask and the other one's alone used (in a chase camera:
++    // the previous frame's sample below the car lands on the car and is rejected, the current frame's lands farther down on
++    // the road, outside the car's shadow). Where the two frames' local means here agree (the low frequencies stand still
++    // on screen: a shadow, the dark under a vehicle), the used sample keeps its own detail but takes the shading of this
++    // place: it is scaled by the frames' local mean here over its own frame's local mean where it was taken. The weight
++    // falls off smoothly with the means' difference, so nothing switches from pixel to pixel (the hold's dither), and
++    // where the low frequencies move (a lane marking passing) nothing changes. No constant of a vehicle, only the frames.
++    {
++        const FfxFloat32x2 fMaskHere = FfxFloat32x2(FFX_EQUAL(ffxSaturate(SampleDisocclusionMask(fLrUvInUpscalerOutputSpace).xy), FfxFloat32x2(1.0, 1.0)));
++        const FfxFloat32x2 fMotionPx = 2.0f * gameMv.fMotionVector * fUvLetterBoxScale * FfxFloat32x2(DisplaySize());
++        const FfxBoolean bOnlyCurr = fMaskHere.x == 0.0f && fMaskHere.y > 0.0f && fDisocclusionFactor.x == 0.0f && fDisocclusionFactor.y > 0.0f &&
++                                     fCurrColorGame.fBilinearWeightSum > 0.0f;
++        const FfxBoolean bOnlyPrev = fMaskHere.y == 0.0f && fMaskHere.x > 0.0f && fDisocclusionFactor.y == 0.0f && fDisocclusionFactor.x > 0.0f &&
++                                     fPrevColorGame.fBilinearWeightSum > 0.0f;
++#if defined(FFX_FRAMEINTERPOLATION_HUD_FALLBACK)
++        const FfxBoolean bHudHere = bHudFallback;      // the HUD fallback's pixel stays the current frame's
++#else
++        const FfxBoolean bHudHere = false;
++#endif
++        if ((bOnlyCurr || bOnlyPrev) && !bHudHere && fInPaintingWeight == 0.0f &&
++            dot(fMotionPx, fMotionPx) > FFX_FRAMEINTERPOLATION_SHADE_MOTION * FFX_FRAMEINTERPOLATION_SHADE_MOTION)
++        {
++            const FfxFloat32x3 fPrevHere = ShadeBoxMean(false, FfxInt32x2(iPxPos));
++            const FfxFloat32x3 fCurrHere = ShadeBoxMean(true, FfxInt32x2(iPxPos));
++            const FfxFloat32x3 fDiff     = abs(fPrevHere - fCurrHere) * 255.0f;
++            const FfxFloat32   fStill    = ffxSaturate((FFX_FRAMEINTERPOLATION_SHADE_NONE - ffxMax(fDiff.x, ffxMax(fDiff.y, fDiff.z))) /
++                                                       (FFX_FRAMEINTERPOLATION_SHADE_NONE - FFX_FRAMEINTERPOLATION_SHADE_FULL));
++            // and the low frequencies here do not move with the game's vector: the frame whose sample is used, taken a whole
++            // vector further on its side (the current one at p - v, the previous one at p + v), differs from the other frame
++            // here. Content that moves with the vector (a fence's slats, whose means here agree in both frames by their
++            // period) matches there; the shade under a vehicle does not (the road a whole vector away is in the light).
++            FfxFloat32 fWeight = 0.0f;
++            if (fStill > 0.0f)
++            {
++                const FfxFloat32x3 fAlong = ShadeBoxMean(bOnlyCurr, FfxInt32x2(floor(FfxFloat32x2(iPxPos) + 0.5f + (bOnlyCurr ? -fMotionPx : fMotionPx))));
++                const FfxFloat32x3 fMc3   = abs(fAlong - (bOnlyCurr ? fPrevHere : fCurrHere)) * 255.0f;
++                const FfxFloat32   fMc    = ffxMax(fMc3.x, ffxMax(fMc3.y, fMc3.z));
++                fWeight = fStill * ffxSaturate((fMc - FFX_FRAMEINTERPOLATION_SHADE_MC_NONE) / (FFX_FRAMEINTERPOLATION_SHADE_MC_FULL - FFX_FRAMEINTERPOLATION_SHADE_MC_NONE));
++            }
++            if (fWeight > 0.0f)
++            {
++                const FfxFloat32x2 fHalfPx  = 0.5f * fMotionPx;
++                const FfxInt32x2   iFrom    = FfxInt32x2(floor(FfxFloat32x2(iPxPos) + 0.5f + (bOnlyCurr ? -fHalfPx : fHalfPx)));
++                const FfxFloat32x3 fThere   = ShadeBoxMean(bOnlyCurr, iFrom);
++                // the sample's surroundings must be of one surface for their mean to be the light it was taken in
++                fWeight *= ffxSaturate((FFX_FRAMEINTERPOLATION_SHADE_FLAT_NONE - ShadeBoxRange(bOnlyCurr, iFrom)) /
++                                       (FFX_FRAMEINTERPOLATION_SHADE_FLAT_NONE - FFX_FRAMEINTERPOLATION_SHADE_FLAT_FULL));
++                const FfxFloat32x3 fHere    = 0.5f * (fPrevHere + fCurrHere);
++                const FfxFloat32   fEps     = 2.0f / 255.0f;
++                const FfxFloat32x3 fFactor  = clamp((fHere + fEps) / (fThere + fEps), 1.0f / FFX_FRAMEINTERPOLATION_SHADE_RATIO, FFX_FRAMEINTERPOLATION_SHADE_RATIO);
++                fInterpolatedColor = ffxLerp(fInterpolatedColor, ffxSaturate(fInterpolatedColor * fFactor), fWeight);
++            }
++        }
++    }
++#endif
+ }
+ 
+ void computeFrameinterpolation(FfxInt32x2 iPxPos)

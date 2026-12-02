@@ -695,7 +695,9 @@ def check(folder, manifest, log=print, hdr=False):
     shadow = bool(M.get('shadow', 0))                      # FSR_SHADOW=1: shadow_decide and fi_interpolate*_shadow (ffx-shadow.patch)
     hold = bool(M.get('hold', 0))                          # FSR_HOLD=1: the mask's and the interpolation's *_hold (ffx-hold.patch)
     fgcap.STAGE = fgcap.stage_table(still, shadow, hold)   # whose mask stage also reads the dilated motion vectors
-    rec = fgcap.record(game, hdr=hdr, dm=dm, of=of, sil=sil, still=still, shadow=shadow, hold=hold)
+    shade = bool(M.get('shade', 0))                        # FSR_SHADE=1: fi_interpolate*_shade (ffx-shade.patch)
+    rec = fgcap.record(game, hdr=hdr, dm=dm, of=of, sil=sil, still=still, shadow=shadow, hold=hold, shade=shade)
+    if shade: log('FSR_SHADE=1: fi_interpolate is judged as %s' % [p['name'] for p in rec.recorded if p['label'] == 'fi_interpolate'][0])
     if hold: log('FSR_HOLD=1: stage hold is the gate bits of %s, and fi_interpolate is judged as %s'
                  % ([p['name'] for p in rec.recorded if p['label'] == 'fi_disocclusion_mask'][0],
                     [p['name'] for p in rec.recorded if p['label'] == 'fi_interpolate'][0]))
