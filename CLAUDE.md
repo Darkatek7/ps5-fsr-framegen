@@ -799,9 +799,10 @@ Still open before anything useful runs:
     kept image once): the first `check-prevz.py` allowed 3% of depth change, and a camera turn changes a point's view
     depth by its distance from the centre (it read "NOT" everywhere). The repaired check carries C back 0 to 3 frames
     with the depth scaled by |ray(q)| / |ray(p)| (a turn keeps distances; f from C's vectors' homography, a field of
-    view of 0.92 to 0.95 rad) and finds age 1 at 82, 84 and 70% against 20 to 45% for every other age; the kept image's
-    depth edges match the previous display buffer's luma as well. The capture taken with the rebuild (age 3 by the stamp)
-    reads NOT, its depth edges those of the age-3 pyramid; standing and walking are undecided (every age agrees alike).
+    view of 0.92 to 0.95 rad) and finds age 1 at 82, 84 and 70% against 20 to 45% for every other age (nearest depth; the
+    vectors agree with the same steady motion in 88 to 93%); the depth edges match the previous display buffer's luma
+    as well. The capture taken with the rebuild (age 3 by the stamp)
+    reads NOT (its luma ordering consistent, by a small lead); standing and walking are undecided (every age agrees alike).
     Its selftest renders a 3D scene (turns, a walker, standing, ages 0 and 2, an accelerating turn, zeros). Undecided
     reads FAIL in `check-fg.py`. Not shown: a translating camera (driving). stream-measure.md, "What the kept image is
     (run 70, the repaired check)".

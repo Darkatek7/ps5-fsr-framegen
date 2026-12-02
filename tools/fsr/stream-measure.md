@@ -2949,7 +2949,8 @@ In capture 3 the vector term fails on the walking character (6.3%) while depth p
 too simple for this game, and **that the kept image is the previous frame is not shown**; what speaks for it is the
 construction (the image is indexed like the pyramids, which the stamp shows paired right) and capture 5, where a
 pairing known to be wrong reads 0%. The check needs the depth change of a turn in its model, and a selftest with a
-rotating camera, before the kept image is used by any pass.
+rotating camera, before the kept image is used by any pass. (Done after the run: "What the kept image is (run 70, the
+repaired check)" below.)
 
 
 ### What the kept image is (run 70, the repaired check)
@@ -2974,14 +2975,15 @@ previous frame.
   distance from the camera, so its view depth goes with 1 / |ray|, |ray| = sqrt(1 + (x / f)^2 + (y / f)^2) from the centre,
   and reversed depth d at q_k is d(p) |ray(q_k)| / |ray(p)|. The focal length is the one for which C's homography is
   closest to a rotation: a vertical field of view of 0.95 and 0.92 rad at the two fast turns (the game's range is 0.46 to
-  0.97), 0.9 assumed below a turn of 1 degree. Counted: texels with depth above 0, at least 1 kept texel of motion, every
+  0.97), 0.9 assumed below a turn of 1 degree (the turn from the rotation's antisymmetric part). Counted: texels with depth above 0, at least 1 kept texel of motion, every
   q_k inside, and C's own depth changing by more than 3% within one frame's motion of p (only there can a wrong age show).
   The first form scaled depth by the homography's z ratio; it missed the character at the fast turn of capture 2
   (1 m away, the camera orbiting it: a contiguous block of 100% misses) and was replaced by the distance, which a point
   that moves with the camera keeps too. Controls on captures 1 and 2 (the old form, age 1, all moving texels): with the
   depth factor 85.7 / 73.5% agree, without it 51.4 / 40.4%, with it inverted 28.5 / 22.0%; the outermost columns go from
-  1% to 95 and 92%. The distance form: 87.5 / 88.7%, every column band 68 to 99% (the 68% is the background the character
-  hid in the previous frame).
+  1% to 95 and 92%. The distance form: 87.5 / 88.7%, every column band 68 to 99%. The 68% band holds the character in the
+  previous frame: where it misses, P's depth is about 7.8 times C's prediction, a point about 0.9 m away, the character's
+  distance (the background it hid then).
 - **Luma**: `KEPT[j]` and `PYR[j]` are written by the same list. The normalised correlation of edge strength of log depth
   (kept image, sky and three texels around it left out) and of log luma (level 3) says which luma frame a kept image was
   made from, with no motion model.
@@ -2989,18 +2991,26 @@ previous frame.
 | Capture | texels | as age 0 | 1 | 2 | 3 | geometry's verdict | luma: P best (P against the previous / the current buffer) | `check-pair.py` |
 |---|---|---|---|---|---|---|---|---|
 | 1, fast turn (4.2 deg) | 359678 | 39.5% | **81.9%** | 29.2% | 20.0% | previous frame, 42.3 points ahead | previous buffer (0.129 / 0.058) | age 1 |
-| 2, fast turn (5.6 deg) | 368049 | 35.9% | **84.2%** | 30.1% | 20.1% | previous frame, 48.3 points | previous buffer (0.175 / 0.050) | age 1 |
+| 2, fast turn (5.8 deg) | 368049 | 35.9% | **84.2%** | 30.1% | 20.1% | previous frame, 48.3 points | previous buffer (0.175 / 0.050) | age 1 |
 | 3, walking, the character alone moves | 1977 | 61.1% | 60.5% | 47.1% | 42.7% | undecided (0.6 points) | undecided (0.151 / 0.145, PYR[2] 0.153) | age 1 |
 | 4, standing | 8434 | 56.7% | 59.6% | 45.4% | 42.2% | undecided (2.9 points) | undecided (0.285 / 0.278) | age 1 |
-| 5, with the rebuild | 19995 | 54.2% | 59.9% | **76.4%** | 50.6% | NOT: fits 2 frames of the current motion, 16.5 points | PYR[2], age 3 (0.141; previous buffer 0.124, current 0.091) | age 3 |
+| 5, with the rebuild | 19995 | 54.2% | 59.9% | **76.4%** | 50.6% | NOT: fits 2 frames of the current motion, 16.5 points | PYR[2] (0.141; previous buffer 0.124, current 0.091) | age 3 |
 | 6, moderate turn | 92853 | 45.1% | **69.7%** | 42.4% | 34.8% | previous frame, 24.7 points | previous buffer (0.284 / 0.224) | age 1 |
 
 C, the other way round, matches the current buffer in every capture but 3 (0.147, 0.183, 0.287, 0.142, 0.280).
 
-**So the kept image is the previous frame, shown for captures 1, 2 and 6** (both tests, each kept image once), shown
-wrong for 5, as it must be: the geometry gives "2 frames of the current motion" because the camera was still three lists
-before and turning when the capture was taken (P's vectors are near zero where C's pan), and the luma test names the
-pyramid of age 3. Undecided for 3 and 4: with nothing but a walking character or some foliage moving 2 to 5 texels, every
+The information line (not part of the verdict) on the other channels at age 1, over every moving texel: the farthest
+depth agrees in 83.7, 85.9 and 88.4% (captures 1, 2, 6), P's vector with the same steady motion in 91.0, 93.0 and 88.4%;
+in capture 5 the vector in 0.3% (P's median motion 1.2 kept texels a frame against C's 3.1: the camera turned slower three
+lists before). Captures 1 and 2 with P and C swapped, a known-wrong pair at a fast turn, read "NOT ... fits the current
+frame itself" (14.7 and 15.2 points ahead).
+
+**So the kept image is the previous frame, shown for captures 1, 2 and 6** (both tests, each kept image once). The
+verdict reads the nearest depth; the vectors and the farthest depth are the same store's other channels and agree as the
+information line says, which is what a velocity test would read. Shown wrong for 5, as it must be: the geometry gives
+"2 frames of the current motion" because the camera turned slower three lists before (age 3 is the stamp's), and the luma
+ordering is consistent with that: P matches the age-3 pyramid best, though by 0.017 only (in capture 3 the same measure
+picks the wrong buffer for C by 0.003, so small leads mean little). Undecided for 3 and 4: with nothing but a walking character or some foliage moving 2 to 5 texels, every
 age agrees about equally (a rigid synthetic walker is told apart; the real one is a few hundred texels at the edges of
 limbs that do not move rigidly). Nothing was found wrong with the keep pass, its variant indexing or the capture copy.
 
@@ -3009,11 +3019,13 @@ verdict; a `luma:` line follows when the pair stage is in the capture): all-zero
 inconclusive; the best age less than 10 points ahead of the second: inconclusive; age 1 best with 50% or more: plausible;
 otherwise NOT, naming the age it fits. Constants: 3% (half floats 0.05%; a camera walking 5 cm a frame changes the depth
 of a point 10 m away by 0.5%, 1.7 m away by 3%), 500 texels (the binomial error of an agreement at most 2.3 points), 10
-points, 50%: written down before the test first ran on a capture and not changed after; the depth model was changed after
-(above), and the stepping for k of 2 and more once more after the selftest's walker failed with C's field at the
+points, 50%: written down before the test first ran on a capture and not changed after. Chosen after seeing the captures:
+the assumed field of view of 0.9 rad (the two fast turns' fit), the 1-degree switch to it and the 1-texel minimum of
+motion; the depth model was changed after (above), and the stepping for k of 2 and more once more after the selftest's walker failed with C's field at the
 intermediate point (the walker's own velocity now). Selftest: `prevz_keep` on lavapipe as before, then kept images rendered
-from a 3D scene (a far wall with relief, pillars 2 to 15 m away, a ledge; a camera that turns about its own centre; vectors
-and depth projected, half floats): fast turn (4.6 deg a frame) right / age 0 / age 2, moderate turn (0.34 deg) right /
+from a 3D scene (a far wall with relief, pillars 2 to 15 m away, a ledge; a camera with a field of view of 0.6 rad that
+turns about its own centre; vectors and depth projected, half floats): the fit finds 0.60 rad at the fast turn, the
+moderate turn keeps its verdicts with the wrongly assumed 0.9; fast turn (4.6 deg a frame) right / age 0 / age 2, moderate turn (0.34 deg) right /
 age 2, a rigid walker before a still background right / age 0 / age 2, standing, an accelerating turn three frames old,
 zeros: all eleven get the verdict they should (plausible, NOT, NOT, plausible, NOT, plausible, NOT, NOT, inconclusive,
 NOT, NOT).

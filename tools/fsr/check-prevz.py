@@ -60,6 +60,7 @@ def bil(A, x, y):
     x = np.clip(x, 0, W - 1.001); y = np.clip(y, 0, H - 1.001)
     x0, y0 = np.floor(x).astype(int), np.floor(y).astype(int)
     fx, fy = x - x0, y - y0
+    if A.ndim == 3: fx, fy = fx[..., None], fy[..., None]
     return A[y0, x0] * (1 - fx) * (1 - fy) + A[y0, x0 + 1] * fx * (1 - fy) + A[y0 + 1, x0] * (1 - fx) * fy + A[y0 + 1, x0 + 1] * fx * fy
 
 
@@ -105,7 +106,8 @@ def focal(C):
         e = np.abs(M.T @ M - np.eye(3)).sum()
         if best is None or e < best[0]: best = (e, fov, f, M)
     _, fov, f, M = best
-    turn = float(np.degrees(np.arccos(np.clip((np.trace(M) - 1) / 2, -1, 1))))
+    a = np.array([M[2, 1] - M[1, 2], M[0, 2] - M[2, 0], M[1, 0] - M[0, 1]]) / 2   # sin of the angle times the axis
+    turn = float(np.degrees(np.arcsin(min(1.0, np.linalg.norm(a)))))   # (the trace clips small angles of a near-rotation)
     if turn < 1: fov, f = FOV0, (H / 2) / np.tan(FOV0 / 2)
     return f, turn, fov, Hm
 
@@ -143,12 +145,23 @@ def ages(C, P, f=None):
         got = P[..., 2][m] if k == 0 else bil(P[..., 2], qx[m], qy[m])
         want = d[m] * ray(qx[m], qy[m]) / ray(x[m], y[m])
         a[k] = float((np.abs(np.log(np.maximum(got, 1e-7)) - np.log(want)) <= TOL).mean())
-    return a, n, f, turn, fov
+    qx, qy = Q[1]                                         # information only: the other channels at age 1
+    ux, uy = cam(qx, qy)
+    m1 = (qx >= 0) & (qx <= W - 1) & (qy >= 0) & (qy <= H - 1) & (d > 0) & (np.hypot(v[..., 0], v[..., 1]) >= 1) & (np.abs(v) < W).all(-1)
+    info = None
+    if m1.any():
+        pv = bil(P[..., :2], qx[m1], qy[m1]) * np.array([W, H], np.float32)
+        want = np.stack([v[..., 0] + ux - cx0, v[..., 1] + uy - cy0], -1)[m1]
+        okv = np.hypot(*(pv - want).T) <= 1 + 0.2 * np.hypot(*v[m1].T)
+        far = bil(P[..., 3], qx[m1], qy[m1]); wf = C[..., 3][m1] * ray(qx[m1], qy[m1]) / ray(x[m1], y[m1])
+        okf = np.abs(np.log(np.maximum(far, 1e-7)) - np.log(np.maximum(wf, 1e-7))) <= TOL
+        info = int(m1.sum()), float(okv.mean()), float(okf.mean())
+    return a, n, f, turn, fov, info
 
 
 def judge(C, P, out=print, f=None):
     """(plausible, agreement at age 1, at age 2, texels, the verdict's word, the best age); check-fg.py uses [0]"""
-    a, n, f, turn, fov = ages(C, P, f)
+    a, n, f, turn, fov, info = ages(C, P, f)
     zero = not np.any(P)
     best = max(AGES, key=lambda k: a[k])
     lead = a[best] - max(a[k] for k in AGES if k != best)
@@ -162,6 +175,8 @@ def judge(C, P, out=print, f=None):
     out('prevz: %d moving texels; the kept previous frame agrees at p + v in %.1f%%, at p + 2 v in %.1f%% (as the current '
         'frame %.1f%%, 3 frames %.1f%%)%s: %s' % (n, 100 * a[1], 100 * a[2], 100 * a[0], 100 * a[3],
                                                  '' if turn is None else '; turn %.2f deg, field of view %.2f rad%s' % (turn, fov, ' (assumed)' if turn < 1 else ''), why))
+    if info: out('prevz: information, at age 1 over all %d moving texels: the nearest depth is what the verdict reads; the farthest '
+                 'depth agrees in %.1f%%, the vector (the same steady motion, within 1 + 0.2 |v|) in %.1f%%' % (info[0], 100 * info[2], 100 * info[1]))
     return word == 'plausible', a[1], a[2], n, word, best
 
 
@@ -244,8 +259,9 @@ def kernel_test():
 
 
 
-def scene(W=576, H=324, fov=0.9, near=0.05):
-    """a still world seen from one point: distance by direction (a far wall with relief, pillars 2 to 15 m away, a ledge)"""
+def scene(W=576, H=324, fov=0.6, near=0.05):
+    """a still world seen from one point: distance by direction (a far wall with relief, pillars 2 to 15 m away, a ledge);
+    the field of view other than the check's assumed FOV0, so that the fit has to find it"""
     f = (H / 2) / np.tan(fov / 2)
     rng = np.random.default_rng(7)
     pil = [(a, rng.uniform(0.015, 0.06), rng.uniform(2, 15)) for a in np.linspace(-1.5, 3.0, 40) + rng.uniform(-0.04, 0.04, 40)]
