@@ -703,7 +703,13 @@ else:
                 # sets it to 1 wherever it inpaints (StoreFrameinterpolationOutput stores alpha 1 into it), so the frame's
                 # mask at the end is not what they read where it was between 0 and 1 (FSR_SHADOW's (1 - w) makes such)
                 if 'inpainting_mask' in have: copy('inpainting_mask', RES['inpainting_mask'])
-        if not CAP: CAP = [CAPS[(items[0]['name'], items[0]['parts'][0][0])]]
+        if not CAP:
+            # The injector runs a capture only with a capture image (cap_img[0]), and describes a capture image of RGBA8 as
+            # RGBA8 in HDR too (lsfg_build.h): as the first item, the previous frame was such and arrived 8-bit in HDR,
+            # while the current one, not a capture image, kept the display's 10-bit words. So the first item that is no
+            # frame (a 32-bit or smaller image the format of which HDR does not touch), else an image of its own.
+            notframe = [CAPS[(it['name'], it['parts'][0][0])] for it in items if FMT[it['fmt']] != FMT_RGBA8]
+            CAP = notframe[:1] or [named(LIN(64, 1, FMT_R32UI), 'capture_trigger')]
         CAPW, CAPH = images[CAP[0]]['w'], images[CAP[0]]['h']
         if COPYINFO: CAP += COPYINFO['images']               # bit containers too (LPZ's cap_img: they stay 8-bit in HDR)
         if FEED and not HUDCAP and not SCREENCAP: CAP.append(FLIPV)
