@@ -798,7 +798,8 @@ Still open before anything useful runs:
     time: his "hands and hair look odd" on foot and "the mirror is back" while driving. Opening and closing LPZ's menu
     on the still running console brought 33.4 ms back: the rate had gone to 30 Hz behind the routine, which sets it
     only when frame generation comes on. Who set it is not known; it followed a three-second gap of upscaler calls,
-    and between `c4` and `c5` the game's time of day jumps to evening. Also seen in `c4` (armed, 60 new frames): jagged
+    and between `c4` and `c5` the game's time of day jumps to evening (the owner: he was only driving then, no menu,
+    no save, no cutscene). Also seen in `c4` (armed, 60 new frames): jagged
     edges on the swinging arm in generated frames, there with g1 as well (`b3`), milder; whether g4 adds to it the
     clips do not tell.
   - **The flip rate watched** (g1r and g4br, run 73, HDR, on foot, 8 minutes). The injector reads the ring of
