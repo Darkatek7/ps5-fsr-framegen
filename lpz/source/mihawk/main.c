@@ -761,6 +761,60 @@ static int pipe_switch(pid_t pid, FILE *f, struct mh_state *s, uint32_t kind) {
   return ok;
 #undef SETF
 }
+#if defined(LPZ_FSR) && defined(AUTO)
+/* The display's flip rate, watched (run 72, 2026-12-02). The routine in the game asks for 60 Hz once, when frame
+ * generation comes on, and remembers that in rate_mode; nothing tells it when the rate changes behind its back. Seen
+ * once: four and a half minutes into a session the game's submissions went from 33.3 to 66.7 ms apart for good, each
+ * still two flips, shown 33.3 ms apart: a flip took two refreshes, so the game ran at 15 frames a second and every
+ * generated frame bridged twice the time. Opening and closing the menu cured it (frame generation off and on: the
+ * routine asks again). Who set the rate back is not known; the game's own call after a cutscene or a time skip is the
+ * guess. So: when the last 16 submissions with frame generation on were two flips each and 60 to 73 ms apart,
+ * rate_mode is cleared and the routine's next flip calls sceVideoOutSetFlipRate(handle, 0) again. A game that really
+ * is that slow loses nothing by the call. At most once in 5 s, and once a minute after three in a row without effect.
+ * /data/lpz/fsr_rate_stuck makes the state on purpose, as a test: frame generation off until the routine has set
+ * 30 Hz, then on again with rate_mode saying 60 (both fields in one write, so no flip sees one without the other). */
+static int g_rate_n, g_rate_t = -1000, g_rate_row, g_rate_check = -1;
+static uint32_t g_rate_ring;
+static double fsr_rate_pace(const struct mh_state *s, int *two) {   /* mean of the last 16 intervals in ms; *two: all 60 to 73 ms and two flips */
+  double sum = 0; *two = 1;
+  for (uint32_t j = 0; j < 16; j++) {
+    uint32_t b = (s->ring_i - 1 - j) & 31, a = (b - 1) & 31;
+    double ms = (s->ring[b].tsc - s->ring[a].tsc) / g_tsc_mhz / 1000.0;
+    if (ms < 60 || ms > 73 || s->ring[b].flips - s->ring[a].flips != 2) *two = 0;
+    sum += ms;
+  }
+  return sum / 16;
+}
+static void fsr_rate_tick(pid_t pid, FILE *f, struct mh_state *s, int t) {
+  const uint64_t at_fg = MH_STATE_ADDR + __builtin_offsetof(struct mh_state, fg_on), at_rate = MH_STATE_ADDR + __builtin_offsetof(struct mh_state, rate_mode);
+  _Static_assert(__builtin_offsetof(struct mh_state, rate_mode) == __builtin_offsetof(struct mh_state, fg_on) + 4, "fg_on and rate_mode: one write");
+  if (s->stage != 5 || !s->fn_fliprate) return;
+  if (!g_tsc_mhz) { uint64_t a = rd_tsc(); usleep(200000); g_tsc_mhz = (rd_tsc() - a) / 200000.0; }
+  if (!access("/data/lpz/fsr_rate_stuck", F_OK)) {
+    remove("/data/lpz/fsr_rate_stuck");
+    if (s->fg_on && s->rate_mode == 1 && !g_menu_open) {
+      int32_t v[2] = {0, 0}, ms = 0;
+      kernel_proc_copyin(pid, v, at_fg, 4);                                    /* frame generation off: the routine sets 30 Hz */
+      for (; ms < 1000; ms += 10) { usleep(10000); kernel_proc_copyout(pid, at_rate, &v[1], 4); if (v[1] == 2) break; }
+      v[0] = 1; v[1] = 1; kernel_proc_copyin(pid, v, at_fg, 8);                /* on again, and "60 Hz is set" with it */
+      fprintf(f, "flip rate: test at t=%d: 30 Hz left in place with frame generation on (the routine set it after %d ms)\n", t, ms);
+      g_rate_ring = s->ring_i;
+    } else fprintf(f, "flip rate: test at t=%d: not now (frame generation %d, rate_mode %d, menu %d)\n", t, s->fg_on, s->rate_mode, g_menu_open);
+    return;
+  }
+  if (!s->fg_on || s->rate_mode != 1 || g_menu_open || s->ring_i < 64 || s->ring_i - g_rate_ring < 20) return;
+  int two; double ms = fsr_rate_pace(s, &two);
+  if (g_rate_check >= 0 && t >= g_rate_check) {                                /* three seconds after asking: did it help? */
+    g_rate_check = -1;
+    fprintf(f, "flip rate: t=%d: %.1f ms between submissions now (rc %#x): %s\n", t, ms, s->rc_rate, two ? "no effect" : "cured");
+    g_rate_row = two ? g_rate_row + 1 : 0;
+  }
+  if (!two || t - g_rate_t < (g_rate_row >= 3 ? 60 : 5)) return;
+  int32_t zero = 0; kernel_proc_copyin(pid, &zero, at_rate, 4);
+  g_rate_n++; g_rate_t = t; g_rate_check = t + 3; g_rate_ring = s->ring_i;
+  fprintf(f, "flip rate: t=%d: 16 submissions %.1f ms apart, two flips each, with frame generation on: a flip takes two refreshes; 60 Hz asked again (time %d)\n", t, ms, g_rate_n);
+}
+#endif
 int main(void) {
   mkdir("/data/lpz", 0777); mkdir("/data/lpz/mh", 0777);
   FILE *f = fopen("/data/lpz/mihawk.txt", "w"); if (!f) return 1;
@@ -1062,6 +1116,9 @@ int main(void) {
       }
       if (g_guard_on && t - g_guard_t >= 15 && s.stage == 5 && s.gen_frames + s.solo_frames > g_guard_frames + 300) { remove(MODE_GUARD); g_guard_on = 0; fprintf(f, "mode guard: mode %u ok\n", s.pipe_kind); }
       if (!g_guard_on && g_guard_t < 0) { g_guard_t = t; g_guard_frames = s.gen_frames + s.solo_frames; g_guard_on = 1; }
+#ifdef LPZ_FSR
+      fsr_rate_tick(pid, f, &s, t);                  /* 60 Hz asked again when a flip takes two refreshes (above) */
+#endif
       if (t == 30 && g_ib && s.gen_frames + s.solo_frames > 300) { remove("/data/lpz/ib_em_teste"); fprintf(f, "list by pointer: ok\n"); }
       if (!access("/data/lpz/capturar", F_OK)) { remove("/data/lpz/capturar"); capture(pid, f, &s); RD(); }
 #if defined(LPZ_FSR) && defined(FSR_HOOK_MEASURE)
