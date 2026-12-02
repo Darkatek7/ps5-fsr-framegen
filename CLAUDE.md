@@ -748,7 +748,9 @@ Still open before anything useful runs:
     rejected, the current sample alone paints it (`b2` at 10 s). **And `FSR_STILL` does not always reject:** at an
     intersection a faint copy of the plate sits below the bumper in some generated frames (`b1` at 24 s). Cause open;
     suspects are the rule's length ratio of 0.15 when the car slides a little on screen, its depth condition with a
-    long vehicle, and texels whose field entry is inpainted.
+    long vehicle, and texels whose field entry is inpainted. Two more recordings on water (`b4` a kayak, `b5` a motor
+    boat at speed): the same there, pale shards in the swim platform's colour in the water below the stern and the
+    dark area under the hull changing shape, in every generated frame. No capture of a water scene exists.
   - **ps5-mvfg v0.7 has an "FSR3" generator** (arctco's PR #128, opened 2026-12-01 04:45 UTC, 72 minutes after this
     repository was created; merged the same day). Nothing points to it being taken from here and the method differs:
     seventeen hand-written GLSL passes on ps5vk (a three-level flow at 480x270, a 1280x720 vector and dual-depth
