@@ -158,13 +158,18 @@ def judge(D, out=print):
         dg, dl = a2['gen'] - b['gen'], a2['gpu'][0] - b['gpu'][0]
         out('cpu: from before the rebuild to the capture: %d generated frames, %d lists stamped on the GPU' % (dg, dl))
     else:
+        idx = []
         out('cpu: no pair_cpu.txt')
     # verdicts
     reset = C is not None and C.get('rebuild') == 1 and C.get('last_rebuild') is not None and not C.get('keep_hist')
-    first = reset and rec is not None and h == 0 and rec['lh'] == (C['last_rebuild']['hist'] - 1) % nv
-    pred = 1 + C['last_rebuild']['hist'] % nv if reset else None
+    # the list before the reset had variant (H - 1) % 3 for the hist H read right before the publish, or H % 3 when one
+    # more list was emitted between that read and the publish; the age follows from the one that matches
+    H = C['last_rebuild']['hist'] if reset else 0
+    late = reset and rec is not None and rec['lh'] != (H - 1) % nv and rec['lh'] == H % nv
+    first = reset and rec is not None and h == 0 and (rec['lh'] == (H - 1) % nv or late)
+    pred = 1 + (H + late) % nv if reset else None
     v = {}
-    v['H5'] = ('CONFIRMED: the capture list is the first after the rebuild (variant 0 after %d) and its previous pyramid is %d lists old, as 1 + hist %% 3 = 1 + %d %% 3 predicts' % (rec['lh'], rec['age'], C['last_rebuild']['hist'])
+    v['H5'] = ('CONFIRMED: the capture list is the first after the rebuild (variant 0 after %d) and its previous pyramid is %d lists old, as 1 + hist %% 3 = 1 + %d %% 3 predicts%s' % (rec['lh'], rec['age'], H + late, ' (one list emitted between the read of hist and the publish)' if late else '')
                if first and rec['age'] == pred else
                'contradicted: the first list after the rebuild should pair %d lists apart, the capture list (variant %d after %d) pairs %d' % (pred, h, rec['lh'], rec['age'])
                if first else
@@ -182,12 +187,12 @@ def judge(D, out=print):
                'not seen: the ring\'s lists ran in turn') + ('' if cnt is None or cnt is False else
                '; generated frames %+d against GPU lists from before the rebuild to the capture (two reads a few ms apart: '
                '0 to 2 is no list lost or run twice)' % cnt)
-    if C:
+    if C and idx:
         v['H3'] = ('seen: the game flipped the same buffer twice in a row %d times' % rep if rep else
                    'not seen: the flips alternate the display buffer') + ('; the previous buffer is the previous list\'s frame' if pj in jp else
                    '; the previous buffer equals no pyramid' if not jp else '')
     else:
-        v['H3'] = 'undecided (no flip ring)'
+        v['H3'] = 'undecided (no flip ring: the routine records it only with sceVideoOutGetFlipStatus)'
     live_ok = all(RL[k] == R[k] for k in R if k in RL)
     v['H4'] = ('not seen: the luma made in the capture list from the current buffer is PYR[h], and the later dump agrees with the capture where both hold a list' if h in jc and live_ok and sl[0] >= n else
                'SEEN: %s' % ('PYR[h] is not the current frame\'s luma' if h not in jc else 'the later dump disagrees with the capture' if not live_ok else 'the later dump has an older list number'))

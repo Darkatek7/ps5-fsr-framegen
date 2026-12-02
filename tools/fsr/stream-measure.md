@@ -2738,11 +2738,12 @@ to 3 times the game's vectors ("Fewer false fires (g3)", "On the console (run 66
 `cap_once` in `lpz/source/mihawk/main.c` calls `fsr_up_watch` and then, since the upscaler is called in play, always
 `lsfg_rebuild`, whose `pipe_publish` writes `hist = 0` (every capture of run 65 logs `upload tables` / `upload lists`
 right before its dump). The `of` build never did: its pipe has no `need_ext` (sequence.py sets it only for the
-sequences that read the game's textures), and `lsfg_rebuild` publishes only with it. Run 57's log is not kept.
+sequences that read the game's textures; an `FSR_SEQ=of` build's `lsfg_pipe_ft.h` has it 0, checked), and
+`lsfg_rebuild` publishes only with it. Run 57's log is not kept.
 
 The copy's control area is dumped with every capture (image 40 of g2i and g3i): 32 CPU records of the last appends,
 each with LPZ's `hist` at the append, and `FSR_CP_CAPLIST`, the copy tag the capture list found. In **all 21 captures of
-runs 65 and 66 (and B1 to B3)** the copy the capture list read was appended at `hist` 0 (n - hist is constant over the
+runs 65 and 66** (eleven and ten, B1 to B3 among run 66's) the copy the capture list read was appended at `hist` 0 (n - hist is constant over the
 32 records, none has a step): the capture list was the first list after the reset. The age it pairs then follows from
 `hist` just before the reset, H, as 1 + H % 3, and H is the number of appends since the reset before (the previous
 capture's): in steady play one append, one list and one `hist` a game frame (the records show all three in step).
@@ -2770,7 +2771,8 @@ capture's): in steady play one append, one list and one `hist` a game frame (the
 
 Every capture predicted right is 1 (seven), every one predicted stale is above 1.3 where the flow can be judged, and
 the run-65 pair test of `luma_prev` ("Fewer false fires") found exactly 2, 4, 5, 6, 8, 9, 10, 11 stale. Run 66's
-"one or two of seven" is its gaps' remainders, five of six divisible by three (chance, as far as is known). The ages 2
+"one or two of seven" is its gaps' remainders: five of six divisible by three, a 2% chance within one run; over both
+runs 7 of 16 (5.3 expected). No mechanism that would favour multiples of three was found. The ages 2
 measured as 2.0 to 2.1, the ages 3 as 2.5 to 3.0 (the motion over three frames is not a straight line, or the search
 underestimates; not looked at).
 
@@ -2836,7 +2838,8 @@ and tests the previous sample against the real previous frame. `FSR_PREVZ=1` is 
   whole, linear. `tools/fsr/check-prevz.py` (and `check-fg.py` when the manifest has them): every moving kept texel p
   (2 kept texels a frame or more) carried by its vector to q = p + v agrees with the previous image when its nearest
   depth is within 3% and its vector within 1 + 0.2 |v| kept texels; the same at p + 2 v (one more frame's motion).
-  "Plausible": 2000 texels or more, 70% or more at p + v and 15 points more than at p + 2 v. Selftest, synthetic kept
+  "Plausible": 2000 texels or more, 70% or more at p + v and 15 points more than at p + 2 v. check-fg.py's hook ran on
+  a folder of synthetic kept images under p1's manifest (the right one plausible, an older one not). Selftest, synthetic kept
   images (a structured background panning 9 kept texels a frame, a nearer box moving the other way): the right
   previous frame 99.7% / 24.6%, one a frame older 24.8% / 99.5% ("agrees better one frame further"), zeros 0%.
 - Nothing of FSR's reads the kept images.
