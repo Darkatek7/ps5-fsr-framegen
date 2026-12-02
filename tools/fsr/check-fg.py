@@ -83,7 +83,8 @@ FSR_LIGHT=1 (the manifest's "light"): the stage 'light' is tools/fsr/light.comp,
 another order); fewer than 100 compared words: inconclusive. FSR_LIGHTZ=1 (the manifest's "lightz", 2026-12-02, before
 any console run of it): fi_disocclusion_mask's *_lightz variant writes FSR_HOLD's layout of gate bits into the light
 buffer's rows behind light.comp's (tools/fsr/ffx-lightz.patch); the stage 'lightz' judges those rows by rule "gate", the
-stage 'light' the rows before them, and the interp stage reads both (fi_interpolate*_lightz).
+stage 'light' the rows before them, and the interp stage reads both (fi_interpolate*_lightz). A capture of 'disocc' and
+'light' holds every item 'lightz' reads and writes, so 'lightz' is judged then even when FSR_CAP does not name it.
 A stage is inconclusive when it is not exercised: too little motion, too few determined texels, no inpainting.
 Also checked: the constant slots are fichain's for the manifest's game, the counters run, the picture's alpha is 1,
 and the second run of fi_interpolate in the capture section gives the frame's picture where fi_inpainting writes
@@ -771,7 +772,11 @@ def check(folder, manifest, log=print, hdr=False):
         gen.append(('the capture\'s second run of fi_interpolate reproduces the frame\'s', share >= LIMITS['rerun']))
     for what, good in gen:
         log(('   ok    ' if good else '   FAIL  ') + what); ok = ok and good
-    for stage in M['stages']:
+    stages = list(M['stages'])
+    if lightz and 'lightz' not in stages and 'disocc' in stages and 'light' in stages:
+        stages.insert(stages.index('light'), 'lightz')   # its items are disocc's inputs and the light buffer, all captured
+        log('FSR_LIGHTZ=1: stage lightz judged as well (a capture of disocc and light holds every item it reads and writes)')
+    for stage in stages:
         results[stage] = judge(rec, cap, stage, counters, log)
     v = flow_mode(cap, of, log)
     if v: results['flow'] = v
