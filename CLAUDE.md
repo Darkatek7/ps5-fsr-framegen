@@ -691,9 +691,9 @@ Still open before anything useful runs:
     road, not the shadow on it.
   - **The car's rear on the road** (`FSR_STILL=1`, g1, PC only; six SDR `in` captures while driving, run 62). Not
     `FSR_SIL` and not the constants: stock FSR and v0.1.0 have the copy as well, and the field of view or the flow
-    change it by under 1%. The mask's previous-frame test compares the road with itself: the reconstructed previous
-    depth at the sample is the road scattered from below with its current depth, in front of the car (4.00 against
-    4.40 m). `ffx-still.patch` rejects the previous frame where the current frame's dilated vector at the sample is
+    change it by under 1% (5% on a slow capture). The mask's previous-frame test compares the road with itself: the
+    reconstructed previous depth at the sample is the road scattered from below with its current depth, in front of
+    the car (4.00 against 4.40 m), and the car is farther than the road's estimate, so no depth constant helps. `ffx-still.patch` rejects the previous frame where the current frame's dilated vector at the sample is
     near zero against the texel's own and the thing there is not clearly farther; display pixels below the car off by
     more than 24 codes fall from 5004 to 67828 a capture to 57 to 5561 (the oracle's floor), the on-foot captures and
     the synthetic scenes are unchanged or nearly. Left: the car's lower rim drawn as road (stock), and the shadow,

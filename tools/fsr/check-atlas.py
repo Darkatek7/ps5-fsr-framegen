@@ -21,7 +21,8 @@ on the pyramid its own kind of pass made: original into original, atlas into atl
               pyramid): outputs bit for bit equal, and different from a run with an empty pyramid; also
               fi_disocclusion_mask_dm against fi_disocclusion_mask_atlas_dm (ffx-dm.patch, FSR_DM=1) when the build
               holds them (groups fidm, fiadm), and the same for fi_disocclusion_mask_dm_sil (ffx-sil.patch, FSR_SIL=1;
-              groups fisil, fiasil)
+              groups fisil, fiasil) and fi_disocclusion_mask_dm_still, _dm_sil_still (ffx-still.patch, FSR_STILL=1;
+              groups fistill, fiastill, fisilstill, fiasilstill)
   depends     4K only: per level, how many output texels change when that level of the pyramid is zeroed; each of
               levels 0..9 must change some (level 10 is 1x1 and on no reader's screen at these sizes)
 The second configuration is small and odd so that the atlas' layout formula meets its corner cases: heights that
@@ -271,19 +272,34 @@ def readers(tag, W, H, RW, RH, cbfi, field, gchain, gatlas, cchain, catlas, rng,
     ]
     if os.path.exists(os.path.join(ref.FSR_DIR, 'fi_disocclusion_mask_dm.json')):      # FSR_DM=1's pair (build.py fidm, fiadm)
         RUNS.append(('fi_disocclusion_mask_dm',) + RUNS[0][1:])
+    sil_in = still_in = None
     if os.path.exists(os.path.join(ref.FSR_DIR, 'fi_disocclusion_mask_dm_sil.json')):  # FSR_SIL=1's pair (build.py fisil, fiasil)
         holes = depth.copy(); holes[(rx[1] // 11 + rx[0] // 13) % 4 == 0] = 0     # estimate holes: the branch FSR_SIL adds
         sil_in = lambda: dict(RUNS[0][3](), r_reconstructed_depth_interpolated_frame=Img('r32ui', holes.view(np.uint32)))
         RUNS.append(('fi_disocclusion_mask_dm_sil', dispatch_r, 'game', sil_in, ['rw_disocclusion_mask']))
         RUNS.append(('fi_disocclusion_mask_dm', dispatch_r, 'game', sil_in, ['rw_disocclusion_mask']))
+    still_pairs = [(k + '_still', k) for k in ('fi_disocclusion_mask_dm', 'fi_disocclusion_mask_dm_sil')
+                   if os.path.exists(os.path.join(ref.FSR_DIR, k + '_still.json'))]    # FSR_STILL=1's (build.py fistill, ...)
+    if still_pairs:
+        dmv = np.zeros((RH, RW, 2), np.float16)                                    # the current frame's vectors: still in
+        dmv[(rx[1] // 29 + rx[0] // 17) % 3 == 0] = np.float16(0.05)                # two thirds, the branch ADDS rejections
+        still_in = lambda: dict(RUNS[0][3](), r_dilated_motion_vectors=Img('rg16f', dmv))
+        for k, base in still_pairs:
+            RUNS.append((k, dispatch_r, 'game', still_in, ['rw_disocclusion_mask']))
+            RUNS.append((base, dispatch_r, 'game', still_in, ['rw_disocclusion_mask']))
     sil_out = None
+    still_out = {}
     for name, groups, kind, inputs, outs in RUNS:
         chain, atlas = (gchain, gatlas) if kind == 'game' else (cchain, catlas)
         a = ref.run(name, groups, dict(inputs(), r_inpainting_pyramid=chain))
         b = ref.run(name.replace('fi_disocclusion_mask_dm', 'fi_disocclusion_mask_atlas_dm') if '_dm' in name else name + '_atlas', groups, dict(inputs(), r_inpainting_pyramid=atlas))
         eq = all(same(a[o].levels[0], b[o].levels[0]) for o in outs)
-        if name == 'fi_disocclusion_mask_dm_sil': sil_out = a[outs[0]].levels[0]
-        if name == 'fi_disocclusion_mask_dm' and inputs is not RUNS[0][3] and sil_out is not None:
+        if name == 'fi_disocclusion_mask_dm_sil' and inputs is sil_in: sil_out = a[outs[0]].levels[0]
+        if name.endswith('_still'): still_out[name[:-len('_still')]] = a[outs[0]].levels[0]
+        elif inputs is still_in and name in still_out:
+            nd = ndiff(still_out[name], a[outs[0]].levels[0])
+            check(nd > 0, 'readers: %s_still differs from %s where the current frame stands still in %d texels (its branch ran)' % (name, name, nd))
+        if name == 'fi_disocclusion_mask_dm' and inputs is sil_in and sil_out is not None:
             nd = ndiff(sil_out, a[outs[0]].levels[0])
             check(nd > 0, 'readers: fi_disocclusion_mask_dm_sil differs from _dm on estimate holes in %d texels (its branch ran)' % nd)
         empty = Img('rgba16f', size=(chain.w, chain.h), mips=chain.mips)

@@ -2027,19 +2027,25 @@ sharp copy of the plate and bumper some 140 display pixels below the car.
   same mask in the zone on five captures (on drive-4 `FSR_SIL` accepts the previous frame at 2689 texels more of the
   car's lower rim, where the current frame left no depth estimate; v0.1.0 rejects both frames there): v0.1.0 has the
   ghost too. The field of view as logged while driving (0.94 rad, vertical or horizontal, against the sequence's 0.73)
-  changes the zone's count by under 0.5%, the optical flow (full or off against lite) by under 1%. Near and far are the
-  on-foot values in the hook's log while driving.
-- **Traced** (drive-2, the road 4 m below the bumper): at p (render 1170, 1128) the field's half vector is 82.6 render
+  and the optical flow (full or off against lite) change the zone's count by at most 0.8% on drive-2 to -6 and by up to
+  5% on the slow drive-1 (5004 -> 5203 / 4872 with the field of view, 4945 / 4762 with the flow full / off); drive-6's
+  field of view was not run. Near and far are the on-foot values in the hook's log while driving.
+- **Traced** (drive-2, the road just below the bumper, about 4 m from the camera): at p (render 1170, 1128) the field's half vector is 82.6 render
   pixels up, the previous-frame sample at (1170, 1045) is on the car (current dilated depth 4.40 m, the car's own vector
   2.4 px). The mask compares the depth estimate at p, 4.00 m, with the reconstructed previous depth at the sample, also
   4.00 m: the road itself. `fi_reconstruct_and_dilate` scatters every current-frame pixel along its full vector with its
   current depth and keeps the nearest; the road comes towards the camera by the car's travel each frame, so the road
   pixels from below land in front of the car (4.00 against 4.40 m) and the car is not in that image there. So the test
   compares the road with itself and accepts the previous frame. The same holds at every probed texel (4.14 against
-  4.43 m, 3.81 against 4.39 m, 4.24 against 4.44 m). Even true depths would not separate them: the road just below a
-  bumper is within 0.1 to 0.2 m of the bumper, under the separation the test demands at 4 m (about 0.17 m). So it is
-  neither "the test is not made" (the patches change nothing there) nor only "the gap is under the threshold": the
-  depth the test uses for the previous frame is the moving surface's own.
+  4.43 m, 3.81 against 4.39 m, 4.24 against 4.44 m). Over the whole zone (texels with a depth estimate, drive-1 to -6):
+  the reconstructed previous depth at the sample is within 1% of the estimate at p in 69 to 88% of them, and the car
+  at the sample is FARTHER than the estimate in 58 to 86% (median ratio 1.01 to 1.10). The test only rejects a
+  previous-frame tap that is nearer than the estimate, so where the car is farther no separation constant and no
+  correct reconstruction of the road could reject it: the road's estimate at the interpolated frame is itself too near
+  (its current depth). Inferred, not measured: the road's true previous depth (about the car's travel farther) would
+  put it behind the car, by a margin near the separation the test demands at 4 m (about 0.17 m). So it is neither "the
+  test is not made" (the patches change nothing there) nor "the gap is under the threshold": the depths the test
+  compares are the moving surface's current ones, and the occluder is not nearer than those.
 
 ### The change
 
@@ -2095,16 +2101,28 @@ away from the car but a few texels of wires. Without `FSR_SIL`
 Regression, the same kernel against v0.2.0, display pixels changed by more than 4 (24) codes:
 
 - On foot, the SDR `in` captures of run 52 and run38-in6: strafe-l 20 (0), strafe-r 0, strafe-r2 2 (0), walk 95 (0),
-  walk2 0, walkturn 0, run 14 (1), turnslow 0, run38-in6 1736 (359). run38-in6's changes lie along the character's
-  forearm, where the background moves under it; the crops (`out/ghost/g_run38-in6_*`) show no visible difference
-  beyond a slightly cleaner edge. The rule fires there on 62844 texels where the depth test had mostly rejected the
-  previous frame already.
+  walk2 0, walkturn 0, run 14 (1), turnslow 0, run38-in6 1736 (359). The mask changes at 61, 0, 4, 51, 0, 0, 4, 0 and
+  892 render texels (the previous frame newly rejected, nothing newly accepted, the current frame's test untouched;
+  while driving 35431 to 65741). run38-in6's changes lie along the character's forearm, where the background moves
+  under it; the crops (`out/ghost/g_run38-in6_*`) show no visible difference beyond a slightly cleaner edge.
 - The synthetic third-person scenes of "The contour line" (tp.py, the released chain with sil2 against the same plus
-  `FSR_STILL`): identical in every pixel at 7, 20.7, 61.3 and 119.6 px, diagonal, walking, the near picket fence at 20.7
-  and 36.3 px, and the fence moving faster than (`CM=40`) and against (`CM=-40`) the background. The static
-  character's band is rejected by depth already there, so these scenes cannot show a gain; they show no loss.
-- The fast-turn scene (synth2) was not run: a pure camera turn has nothing that stands still on screen, so the rule
-  cannot fire (on the real captures it fired on 0 texels in turnslow and 29 in walkturn).
+  `FSR_STILL`): the same counts in every region (pixels off the true mid frame by more than 8 and 24 codes, mean error)
+  at 7, 20.7, 61.3 and 119.6 px, diagonal, walking, the near picket fence at 20.7 and 36.3 px, the fence moving at 20
+  over a background at 20 (`CM=40`) and against it (`CM=-40`), at 60 over 20 and at 30 over a still background (the
+  second pass's cases, its numbers reproduced). There the static character is 1.7 m and the background 4.2 m and more
+  away: the band is rejected by depth already, or the thing at the sample is far behind the moving surface, so the
+  rule does not change the mask; these scenes show no loss and cannot show a gain.
+- The same scene with the character 4.0 m away, just in front of the fence at 4.2 m (`D2=0.0125` in a scratch copy of
+  tp.py: the car's case, a still object barely nearer than the surface sliding under it): pixels off by more than 24
+  codes 99151 -> 87385 at 20.7 px and 428962 -> 406796 at 61.3 px, the silband 22021 -> 10185 and 56971 -> 34681,
+  the region "only one frame shows it" 2828 -> 31 and 23580 -> 8782, no region worse by more than 70 pixels. With the
+  character at 4.35 m, BEHIND the fence's depth but drawn in front of it (an inconsistent scene, run by mistake), the
+  character's own pixels get worse (29244 -> 64559): there the field entry over the character is the fence's (nearer by
+  depth) and the 1.25 slack lets the rule reject the character's previous frame. The slack is for the car, which is
+  farther than the road's (too near) estimate; content whose depth order contradicts its drawing order (decals,
+  overlays, transparent surfaces drawn over a nearer depth) could meet the same.
+- The fast-turn scene (synth2) was not run: a pure camera turn has nothing that stands still on screen. A camera that
+  stands while things move past was not run either.
 
 ### What is left below the car (not cured)
 
@@ -2124,7 +2142,10 @@ The car's shadow lies on the road and moves with the car; the game's vectors the
 frame's sample (p + h) draws the shadow edge half the road's motion too far up, the current frame's (p - h) half the
 motion too far down, and where both are accepted the 50/50 blend shows two half-dark edges: the doubled front edge the
 owner saw. With `FSR_STILL` the zone takes the current frame alone, so below the car the shadow is drawn once, displaced
-by half the motion (crops of drive-1, -2, -4). The optical flow does not change it: in a box from the car's bumper to 300
+by half the motion (crops of drive-1, -2, -4). In a box from the car's bumper to 300 display rows below the zone the
+mask with `FSR_STILL` takes both frames at 67 to 81% of the render texels, the current frame alone at 16 to 28%, the
+previous alone at 2 to 4%, neither at 0.1 to 1.2%: the shadow's pixels are written by the game-vector path, not by
+inpainting. The optical flow does not change it: in a box from the car's bumper to 300
 display rows below the zone, full against lite changes 0.01 to 0.12% of the pixels by more than 8 codes, off against lite
 0.05 to 0.56%; inpainting writes 0.3 to 1.5% of that box. **Inherent to the game-vector path** on this input: nothing
 in the vectors or the depth says that the shadow does not move with the road.
@@ -2143,10 +2164,15 @@ the flow does not change these pixels (above).
   scene has nothing still on screen: the variant line there says "not told apart").
 - `check-fg.py --selftest --hdr` of run62-drive-2 through g1m's manifest: the disocc stage equal in 100% of 549569 texels,
   and where `_dm_sil_still` and `_dm_sil` differ (55734 determined texels) the capture equals the former in 100.00% and
-  the latter in 0.00%.
+  the latter in 0.00%. The other direction (a capture of `_dm_sil` judged through g1m's manifest fails the line) follows
+  from those two numbers; it was not run.
 - `listlint.py` in every build; its `--selftest` on g1's lists catches every injected fault. On g1m's (a disocc capture
   with `FSR_PROF`) the selftest cannot place one of its faults (no capture pass of the kind it looks for); not
-  investigated, the build's own lint passed.
+  investigated, the build's own lint passed; the same selftest stops the same way on h10m's lists (rebuilt to its hash
+  061ee851...), so it predates this change.
+- `check-atlas.py`: the still kernels' atlas variants equal the mip-chain ones bit for bit (`_dm_still`,
+  `_dm_sil_still`), and each differs from the kernel without it where the current frame stands still (88020 texels at
+  4K), so the branch runs on lavapipe in the console's form too.
 - Without the option nothing changed: the v0.2.0 command gives 76679332b9b98868..., `tools/docker-build.sh` 097ef177...,
   a47e9215..., 2f2c94fc..., before and after.
 
@@ -2171,3 +2197,4 @@ must show: `out/fsrtest_g1_READY.txt`.
   (they also stand still on screen and would reject the previous frame behind them), motorbikes and boats.
 - The thresholds (0.15, 4 texels, 1.25) are set on these six captures; the "changed outside" counts are not judged
   pixel by pixel.
+- Content drawn in front of a nearer depth (see the inconsistent synthetic scene above).
