@@ -2508,3 +2508,128 @@ generated frames, one close.
 - **So g2 is not a candidate as it is**: it adds faults on foot, where v0.2.0 and g1 have none of that kind, for a
   cure nobody has seen on the console. g1 stays the build in the Payload Manager.
 - The close: the game shut down normally, the launcher sent boot3 again as always (both killed), the console answered.
+
+### Fewer false fires (g3)
+
+The console run of g2i (run 65, eleven HDR captures on foot at the deck house) showed the rule firing where nothing
+stands still: at the railing over the water (captures 1 and 2; in capture 2 a light smudge beside the posts), and at
+crates, a bollard and a shirt hem (captures 3, 5, 6, 9). Found on the PC with a numpy model of `shadow_decide`, which
+equals the console's decision on run65-2's determined blocks except five (below).
+
+**Cause 1, the larger: the previous frame's luma was another frame.** `shadow_decide` read the previous frame's levels
+from the optical flow's pyramid of the history variant before (sequence.py's `PYR[(h + 2) % 3]`). In every capture
+`luma_cur_*` is the current frame (made again from the captured frame: equal). `luma_prev_*` is the captured previous
+frame only in captures 1, 3 and 7. In the other eight it is an older frame: the game's vectors explain it best at 1.75
+to 2.75 times their length, while the captured previous display frame fits them at 1. FSR's own optical flow field in
+the same captures reads 2.0 to 2.7 times the game vectors in 5, 6, 8, 9 and 11 (1 times in 1, 3, 7): **FSR's optical
+flow pairs the same stale frames.** The binding is the one the `of` build used, whose run 57 showed "previous is
+previous" in 4 of 4 captures, so this is something at run time (which list runs for which game frame), not the
+sequence's text. The cause is open. A rule fed two frames the vectors do not connect sees "the vector does not explain
+the frames" everywhere there is texture, and fires on crates and hems.
+
+The change: `tools/fsr/shadow_luma.comp` makes levels 3 and 4 of the previous frame's luma from the previous display
+buffer in every list, with FSR's arithmetic (prepare luma's tf0 and the pyramid's floor of the mean). On lavapipe it
+equals FSR's own previous pyramid bit for bit, and the chain's output with it equals g2's on drive-2 bit for bit. One
+wave a group (8 x 4 level-3 texels, a barrier inside the wave, no `TG_SIZE`), three bindings. Its two R8 images are
+size-0 entries over `F2[0]`, level 0's second flow image, which no list uses (the levels live only inside one list); as
+images of their own they took the default HUD capture's build to 220.2 MiB. `listlint.py` accepts such an alias
+anywhere inside its image when the descriptor points at the alias's own address.
+
+**Cause 2: the railing.** With the right previous frame the railing of capture 2 still fires (105 blocks in the
+window's rows). The terms there: rgp (the forward check) is near 0, the vector explains that direction, while rgc is
+high; their mean rg passes, and e0 is near 0 on flat water between the posts. A shadow's bands can have the same
+one-sided signature, so rg cannot be tightened. What separates them is whether the content where the game samples land
+(q + h, q - h) stands still too: eh = max |Lp(q + h) - Lc(q + h)|, |Lc(q - h) - Lp(q - h)|. In the drives' shadow
+zones eh is 0.9 to 2.4 (medians) and eh / D 0.03 to 0.15. At the railing eh is 9.6 and eh / D 0.98: a post lands on
+the next post, which moved. The score gains a factor sat(1 - (eh - D / 2) / 8): full up to eh = D / 2, none at
+D / 2 + 8. A hard gate on eh alone (eh < max(4, 2 e0) + 4) lost too much of the shadow (drive-1 3.39, drive-2 12.01).
+The kernel equals the numpy model in every block on drive-2 and drive-4.
+
+### Acceptance (PC)
+
+Blocks fired (w > 0) in the window's block rows 101 to 116 of run 65. "Right previous" is g2's rule with the captured
+previous frame's levels, which is what g3's `shadow_luma` supplies:
+
+| capture | what fired on the console | console (g2) | g2, right previous | g3 |
+|---|---|---|---|---|
+| 1 | railing | 8 | 8 | 3 |
+| 2 | railing | 150 | 105 | 28 |
+| 3 | shirt hem | 6 | 6 | 6 (w 0.04 to 0.05) |
+| 5 | crates | 7 | 0 | 0 |
+| 6 | crates, bollard | 19 | 0 | 0 |
+| 9 | crates | 73 | 3 | 0 |
+
+Output pixels more than 16 codes from the same chain with the decision zeroed, the whole window (the console's own
+output against the PC's zeroed chain; the PC chain with g3's rule): capture 1 97175 / 0, 2 110536 / 1616, 3 63282 / 0,
+5 153200 / 0, 6 73018 / 0, 9 87097 / 0. In run65-2-crop's strip (x 176 to 656) 23783 / 28: the smudge is gone. The
+remaining railing fires of capture 2 lie at four places (block columns 7 to 8, 24 to 26, 38 to 40, 160 to 163), w up to
+0.71. Capture 1's three blocks (column 6, at the left edge) have w 0.04.
+
+The target was 80% fewer railing fires in captures 1 and 2: capture 2 has 81% fewer (150 to 28), capture 1 63% fewer
+(8 to 3), three weak blocks that change no pixel by more than 16 codes.
+
+Shadow zone mean of the six drives (run 62, SDR), and blocks fired in the zone / outside it:
+
+| drive | g2 | g3 | fired g2 | fired g3 | far >4 / >24, g2 | g3 |
+|---|---|---|---|---|---|---|
+| 1 | 1.59 | 1.90 | 545 / 459 | 544 / 405 | 10334 / 2725 | 6199 / 1987 |
+| 2 | 8.55 | 9.18 | 803 / 763 | 782 / 746 | 19452 / 19427 | 19452 / 19427 |
+| 3 | 6.38 | 6.38 | 739 / 582 | 739 / 578 | 346 / 284 | 345 / 283 |
+| 4 | 4.89 | 4.93 | 474 / 625 | 474 / 617 | 1942 / 1366 | 1933 / 1365 |
+| 5 | 2.28 | 2.28 | 569 / 642 | 569 / 638 | 2781 / 732 | 2758 / 706 |
+| 6 | 5.86 | 5.89 | 375 / 495 | 374 / 451 | 4769 / 1831 | 943 / 363 |
+
+All within 25% of g2
+(drive-1 +19%, drive-2 +7%). drive-6's far changes over 24 codes, the railing posts of the bridge, fall from 1831 to
+363.
+
+The synthetic third-person scenes (tp.py), mean error of the whole frame, g1 (`FSR_STILL`) / g2 / g3:
+
+- unchanged against g1: h7, h20, walk, nf20, nfp60, nfn40, nfp30v, near20; h120 4.19 / - / 4.19, d43 2.21 / - / 2.21;
+- h61 3.18 / 3.28 / 3.22 (the band beside the character over 24 codes 7869 / 11892 / 10388); near61 3.17 / - / 3.22;
+  nf36 2.85 / 3.05 / 2.98 ("only one frame shows it" over 24 codes 62303 / 76025 / 72988). g2's losses, smaller, not
+  gone: **this part of the target (no worse than g1) is not met**;
+- the shadow scenes, shadow region mean: sh20 2.88 / 2.61 / 2.81, sh61 7.51 / 6.83 / 6.82 (its rest 2.89 / 3.02 /
+  2.94), sh120 9.51 / 7.09 / 7.10, shv60 (vertical, 60 px) 6.28 / 2.80 / 2.86. A diagonal variant (42.4, 42.4)
+  10.01 / 8.97 / 9.32.
+
+On foot, far changes over 4 / 24 codes against g1: walk 1154 / 0 (g2 1218 / 0), strafe-l 0 / 0 (61 / 0), the other
+six run-52 captures 0 / 0 as before; run38-in6 11380 / 3421 (g2 30700 / 10776), its shadow-measure zone 21.48 (g2
+20.29, g1 51.39).
+
+### check-fg's shadow stage
+
+- A block counts as determined only when every dilated vector it and its 3 x 3 neighbours read lies in the capture
+  window; the count is printed (4560 in g2i's and g3i's windows).
+- New: the luma pairs. The captured `luma_prev_*` and `luma_cur_*` are compared with levels made from the captured
+  previous and current frames: equal, or within 1 for an 8-bit capture of a 10-bit frame. Below 99.9% the stage fails
+  ("shadow_decide read another frame"). On run 65 (g2i) it passes in captures 1, 3 and 7 and fails in the other eight.
+  A new fault `shadowp` (stale previous levels) fails the stage.
+- Run 65 judged again: the shadow stage ok in all eleven (rule 99.89% in capture 2, 100% elsewhere).
+- **The five blocks of capture 2** (block row 104 to 108, columns 26 to 27) that differ by 3 to 4 codes between console
+  and model: consistent with score shifts of +0.004 to +0.035 in their neighbours, all on D's ramp, i.e. D 0.02 to 0.14
+  units larger on the console. Not explained; the fetch's or log2's precision would be far smaller.
+
+### The HDR capture of `previous`
+
+A build whose `FSR_CAP` holds no frame item (e.g. `FSR_CAP=ofield`) made the first captured item, `previous`, the
+injector's capture image, which stays RGBA8 in HDR: the previous frame arrived in 8 bits and check-fg's field bounds
+read 85 to 94%. The fallback now takes the first captured item that is no RGBA8 frame (with `FSR_CAP=ofield`:
+`dilated_depth`), else a small image of its own. f1 + `FSR_CAP=ofield` builds, listlint ok, 196 MiB. Not run.
+
+### Builds g3 and g3i (2026-12-02, not run on the console)
+
+v0.2.0 plus `FSR_STILL=1 FSR_SHADOW=1`; g3i adds `FSR_CAP=shadow,interp FSR_WIN=2304x208 FSR_WINY=944 FSR_PROF=1`.
+Images 219.9 / 218.4 MiB, lists 2551 / 3587 words (g2 2505), listlint ok, its selftest catches all 14 faults on g3's
+lists. The defaults are unchanged (the v0.2.0 command, with `FSR_STILL=1`, `tools/docker-build.sh`). What each run
+must show: `out/fsrtest_g3_READY.txt`.
+
+### Not checked (g3)
+
+- The console: `shadow_luma` and the two alias entries (one at an offset inside its image) are new there; the cost of
+  `shadow_luma` (64 fetches a thread over 129600 threads, estimated a few hundredths of a millisecond).
+- Why the history variant's pyramid was older on the console, and so whether FSR's own optical flow pairs frames two
+  apart in every build since the flow came in. g3 removes that from the shadow rule only.
+- HDR thresholds: every acceptance number above is from SDR drives and synthetic scenes, the run-65 numbers from HDR
+  captures (whose previous frame was captured in 8 bits).
+- The new factor's numbers (D / 2, ramp 8) were set on run 65's capture 2 and the drives.
