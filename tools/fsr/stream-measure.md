@@ -2182,7 +2182,27 @@ One more texture fetch (the dilated vector at s) for every texel with a real fie
 where the vector tests pass (the zone and its edges): a few hundredths of a millisecond in a pass of 0.33 to 0.42 ms,
 not measured. No new image (219.7 MiB as h10), the list as long as h10's (2459 words).
 
-### Builds g1m and g1 (2026-12-02, not run on the console)
+### On the console (run 64, g1m, 2026-12-02; `out/keep/check-fg-run64-foot-*.txt`, `check-prof-run64-*.txt`)
+
+g1m in HDR for about 40 minutes of play, then again in SDR for six: the first log line holds `FSR_STILL=1`, the
+ladder passed, armed at t=54 and t=36, no failed check.
+
+- **The console runs the kernel.** Two captures at a fast turn on foot, both `disocc ok`. One tells the kernels
+  apart: where `_dm_sil_still` and `_dm_sil` differ (232 determined texels) the console equals `_dm_sil_still` in
+  100.00% and `_dm_sil` in 0.00%; the mask equals the PC's in 99.9999% of 702767 texels. The other has 31 such
+  texels ("not told apart").
+- **Cost:** the mask pass 0.364 ms standing and 0.456 ms turning, 0.03 to 0.04 ms over h10m's 0.333 and 0.417;
+  `fi_interpolate` 2.31 and 2.42; the sum of the passes 6.07 and 6.45 ms (6.11 and 6.46 in h10m).
+- **Endurance:** LPZ's menu three times, a pause of 20 s, the preset to "Balanced" and back to "FSR 3" (disarmed,
+  armed again), the game's map, a respawn, the console's control center: 175 of 206 ten-second lines all fresh, the
+  others in those interruptions and the start, fresh again by itself each time. The list 3.8 to 6.9 ms (median
+  6.0), the game 33.2 to 37.4 ms a frame.
+- **Not shown: the picture while driving.** The agent could not get a car onto a straight road through the virtual
+  controller in HDR or SDR (a car reversed into a canal, a failed carjack, cars stuck in a hedge), so there is no
+  driving capture, profile or recording of this build. The character died once and was arrested once on the way
+  (the game takes money for both). Driving tests need the owner at the controller.
+
+### Builds g1m and g1 (2026-12-02)
 
 v0.2.0 plus `FSR_STILL=1`: g1m with `FSR_CAP=disocc FSR_WIN=2304x320 FSR_WINY=944 FSR_PROF=1` (render rows 944 to 1263,
 where the car's rear is; 211.8 MiB, 3071 words), g1 with the default HUD capture (219.7 MiB, 2459 words). What each run

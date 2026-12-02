@@ -694,7 +694,11 @@ Still open before anything useful runs:
     more than 24 codes fall from 5004 to 67828 a capture to 57 to 5561 (the oracle's floor), the on-foot captures and
     the synthetic scenes are unchanged or nearly. Left: the car's lower rim drawn as road (stock), and the shadow,
     inherent (the vectors are the road's; the flow does not change it). Builds g1m and g1 for the console
-    (`out/fsrtest_g1_READY.txt`); stream-measure.md, "The car's rear on the road".
+    (`out/fsrtest_g1_READY.txt`); stream-measure.md, "The car's rear on the road". **On the console** (run 64,
+    g1m, HDR 40 minutes and SDR 6): the kernel runs (100% of 232 texels where it differs from the one before, on
+    foot), the mask pass costs 0.03 to 0.04 ms more (0.36 / 0.46 ms), menus, a pause and a preset change recovered,
+    no failed check. **The picture while driving is not judged on the console**: an agent cannot drive through the
+    virtual controller (two attempts, the character killed once and arrested once); driving needs the owner.
   - **v0.2.0 in SDR** (run 63, h10, two sessions of about 5 minutes): no HDR line, the ladder passed twice, armed
     at t=36, every line in play fresh, the list 5.6 to 6.1 ms, the game 33.3 to 34.0 ms a frame; three captures at a
     fast turn "HUD left alone", the border repaired; screenshots normal. The owner's "the ground mirrors completely"
