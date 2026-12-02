@@ -3291,3 +3291,57 @@ z1 is not a candidate. Next: a half vector continuous across the leaving edge, t
 sample (or a smooth hold), judged on whole frames down to the bottom of the screen, with a capture window that reaches
 it (`FSR_WINY=1008`). Scripts and crops of this run: `out/keep/run76-*.py`, `out/keep/png/run76-*` (not in the
 repository).
+
+## The edge the picture leaves through (FSR_EDGEFIELD=1)
+
+z1 ran on the console in run 76 and did not cure what the owner sees (`e2`). Two things are in that picture; this
+section is the first, the tear across the lower screen while driving.
+
+### Cause (stock FSR)
+
+`fi_game_motion_vector_field` writes a current pixel's half vector as a primary entry where it lands half way, p + v/2.
+While driving the picture leaves through the bottom edge: the band from the edge to |v/2| inside it is reached by no
+current pixel (its content is off screen now). The field holds only secondaries there, which carry about the
+co-located vector, so the half vector jumps where the primaries end (row A: render rows 1182 to 1227 on run 76's
+captures 1, 2, 4 and 6; 1179 to 1217 on run 62's six whole-frame drive captures) and both frames are sampled with a
+vector too short below it: a horizontal step in the road, a crack that breaks, the HUD-less scene doubled across it.
+`fi_interpolate` uses the field's vector whether it is primary or not, and the mask rejects nothing there.
+
+### The rule (`ffx-edgefield.patch`, on `fi_game_motion_vector_field`)
+
+A current pixel on a screen edge whose motion points out of the screen goes on outward as virtual pixels along its own
+motion (0.75 render pixels apart; along the motion, not the edge's normal: a first version along the normal left a
+corner of the band without entries when the motion is diagonal, as on drive-6 with a half vector of (-102, -70)). Each
+virtual pixel carries the edge pixel's half vector extrapolated by its gradient along that line (against the pixel 16
+render pixels inside, when that one is within 10% of its depth; the change at most half the vector) and writes primary
+entries where it lands, with the edge pixel's depth priority and low priority 0, so a real primary of the same depth
+wins. It stops where the landing point leaves the screen. The band is as wide as the motion makes it: no constant of a
+scene, a vehicle or a screen region (ps5-mvfg's #145 uses a band of 600 to 900 pixels; not adopted).
+
+### Numbers (PC, run 62's six SDR `in` captures while driving, the whole chain from the console's inputs)
+
+| capture | g1: render rows where over 200 columns' half vector jumps by > 8 px (worst row, columns) | edgefield | primaries in the last 60 rows, g1 / edgefield |
+|---|---|---|---|
+| drive-1 | 4 (1217, 814) | 0 (worst 119 columns) | 0 / 100% |
+| drive-2 | 4 (1194, 541) | 0 (94) | 0 / 100% |
+| drive-3 | 1 (1204, 2022) | 0 (98) | 0 / 100% |
+| drive-4 | 4 (1179, 720) | 0 (160) | 0 / 100% |
+| drive-5 | 2 (1213, 232) | 0 (84) | 0 / 100% |
+| drive-6 | 4 (1212, 1009) | 0 (98) | 0 / 100% |
+
+The output's rows with a vertical luma step more than 6 codes above both frames' (bottom 400 display rows): g1 0 / 1 /
+2 / 2 / 1 / 3, edgefield 0 / 0 / 1 / 0 / 0 / 1 (the one left on drive-3 and drive-6 is a road edge, there in g1 at the
+same row). Crops (prev / g1 / edgefield / cur, bottom 400 display rows at half size): `out/keep/png/z2a-run62-dN-bottom.png`
+(not in the repository).
+
+**It does not remove most of `e2`'s artefact.** The road is continuous now, but below the bumper the second thing
+stays: the shadow, which stands still on screen while the game's vectors move, is drawn displaced down by the half
+vector, and with the band's samples now taken with the full-length vector the previous frame copies the shadow down
+into the band (a dark strip below it, like `e2`). That is the next section's subject.
+
+### Builds (2026-12-02, not run on the console)
+
+z2a (`0c89bf00...`, g1 + `FSR_EDGEFIELD=1`) and z2am (`6a2d0370...`, + `FSR_CAP=pair,disocc,interp FSR_WIN=1152x288
+FSR_WINY=1008`, the window down to the render's last row): 219.7 / 215.4 MiB of images, 2459 / 3463 list words, listlint
+ok; the kernel 3692 bytes, 9 bindings (as stock), accepted. Cost: one more loop only in the edge pixels whose motion
+leaves the screen (one row or column of 2304 x 1296), up to |v/2| / 0.75 iterations of four atomics each; not measured.

@@ -1,0 +1,100 @@
+Changes to AMD FidelityFX SDK v2.4.0's FSR shader sources (MIT, see the SDK's docs/license.md), on top of
+ffx-glslang.patch (the other patches have no hunk in this file). tools/fsr/build.py applies this to the SDK only when the
+group "fief" is asked for (FSR_EDGEFIELD=1).
+
+fi_game_motion_vector_field at the edge the picture leaves through. Every current pixel writes its half vector as a
+primary entry where it lands half way, p + v/2. Where the picture leaves the screen (the bottom edge while driving, a
+side edge in a turn), the band from the edge to |v/2| inside it is reached by no current pixel: its content is off
+screen now. The field holds only secondaries there, which carry about the co-located vector, so the half vector jumps
+where the primaries end (by about 25 render pixels on run 76's captures, a tear across the lower screen) and both
+frames are sampled with a vector too short in the band. Here a pixel on that edge whose motion points out of the screen
+goes on outward as virtual pixels along its own motion, q = p - k 0.75 v/|v| (along the motion, not the edge's normal:
+with a diagonal motion the normal leaves a corner of the band without entries), each with the edge pixel's half vector
+extrapolated by its gradient along that line (taken against the pixel FFX_FRAMEINTERPOLATION_EDGE_FIELD_SPAN render
+pixels inside, if that one is of about the same depth; the change at most half the vector), and writes primary entries
+where they land, with the edge pixel's depth priority and low priority 0, so a real primary of the same depth wins. It
+stops where the landing point leaves the screen. No constant of a scene: the band is as wide as the motion makes it.
+Measured: stream-measure.md, "The edge the picture leaves through (FSR_EDGEFIELD=1)". Everything is behind
+FFX_FRAMEINTERPOLATION_EDGE_FIELD; without it the shader preprocesses to the same text. Only
+fi_game_motion_vector_field changes.
+
+diff --git a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_game_motion_vector_field.h b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_game_motion_vector_field.h
+index cda9bcf..9ec20e6 100644
+--- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_game_motion_vector_field.h
++++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_game_motion_vector_field.h
+@@ -23,6 +23,15 @@
+ #ifndef FFX_FRAMEINTERPOLATION_GAME_MOTION_VECTOR_FIELD_H
+ #define FFX_FRAMEINTERPOLATION_GAME_MOTION_VECTOR_FIELD_H
+ 
++#if defined(FFX_FRAMEINTERPOLATION_EDGE_FIELD) && FFX_FRAMEINTERPOLATION_EDGE_FIELD
++#ifndef FFX_FRAMEINTERPOLATION_EDGE_FIELD_SPAN
++#define FFX_FRAMEINTERPOLATION_EDGE_FIELD_SPAN 16   // render pixels inside the edge for the vector's gradient
++#endif
++#ifndef FFX_FRAMEINTERPOLATION_EDGE_FIELD_MAX
++#define FFX_FRAMEINTERPOLATION_EDGE_FIELD_MAX 1024  // virtual pixels at most, 0.75 render pixels apart
++#endif
++#endif
++
+ FfxUInt32 getPriorityFactorFromViewSpaceDepth(FfxFloat32 fViewSpaceDepthInMeters)
+ {
+     fViewSpaceDepthInMeters = ffxPow(fViewSpaceDepthInMeters, 0.33f);
+@@ -77,6 +86,59 @@ void computeGameFieldMvs(FfxInt32x2 iPxPos)
+         }
+     }
+ 
++#if defined(FFX_FRAMEINTERPOLATION_EDGE_FIELD) && FFX_FRAMEINTERPOLATION_EDGE_FIELD
++    // The band at the edge the picture leaves through: no current pixel lands there half way, so the field holds only
++    // secondaries (about the co-located vector) and the half vector jumps where the primaries end. A pixel on an edge
++    // the content moves out through goes on outward along its motion as virtual pixels q = p + t d (d the direction
++    // the content moves in, -v / |v|), each with the edge pixel's half vector extrapolated by its gradient along d
++    // (taken against the pixel FFX_FRAMEINTERPOLATION_EDGE_FIELD_SPAN back along d, if that one is of about the same
++    // depth; the change at most half the vector), and writes primaries where they land, q + h(q), with the edge
++    // pixel's depth priority and low priority 0 (a real primary of the same depth wins).
++    {
++        const FfxInt32x2 iRenderSize = RenderSize();
++        const FfxInt32x2 iPos = iPxPos + iDistortionPixelOffset;
++        const FfxFloat32x2 fHalfPx = fMotionVectorHalf * FfxFloat32x2(iRenderSize);
++        const FfxFloat32 fHalfLen = length(fHalfPx);
++        const FfxFloat32x2 fNormal = FfxFloat32x2((iPos.x == iRenderSize.x - 1) ? 1.0f : (iPos.x == 0) ? -1.0f : 0.0f,
++                                                  (iPos.y == iRenderSize.y - 1) ? 1.0f : (iPos.y == 0) ? -1.0f : 0.0f);
++        // on an edge, and the content moves out through it (by half a pixel or more along that edge's normal)
++        if (fHalfLen > 0.5f && -dot(fHalfPx, fNormal) >= 0.5f)
++        {
++            const FfxFloat32x2 fDir = -fHalfPx / fHalfLen;
++            const FfxInt32x2 iInner = iPos - FfxInt32x2(ffxRound(fDir * FfxFloat32(FFX_FRAMEINTERPOLATION_EDGE_FIELD_SPAN)));
++            const FfxFloat32 fInnerDepth = ConvertFromDeviceDepthToViewSpace(LoadDilatedDepth(iInner));
++            const FfxFloat32x2 fInnerHalfPx = LoadDilatedMotionVector(iInner) * 0.5f * FfxFloat32x2(iRenderSize);
++            const FfxBoolean bSameSurface = IsOnScreen(iInner, iRenderSize) && abs(fInnerDepth - fViewSpaceDepth) <= 0.1f * ffxMax(fInnerDepth, fViewSpaceDepth);
++            const FfxFloat32 fSpan = length(FfxFloat32x2(iPos - iInner));
++            const FfxFloat32x2 fGradPx = (bSameSurface && fSpan > 0.0f) ? (fHalfPx - fInnerHalfPx) / fSpan : FfxFloat32x2(0.0f, 0.0f);
++            const FfxFloat32 fMaxChange = 0.5f * fHalfLen;
++            const FfxFloat32x2 fEdgeCentre = FfxFloat32x2(iPos) + 0.5f;
++
++            for (FfxInt32 k = 1; k <= FFX_FRAMEINTERPOLATION_EDGE_FIELD_MAX; k++)
++            {
++                const FfxFloat32 t = FfxFloat32(k) * 0.75f;
++                FfxFloat32x2 fChange = fGradPx * t;
++                const FfxFloat32 fChangeLen = length(fChange);
++                fChange *= (fChangeLen > fMaxChange) ? fMaxChange / fChangeLen : 1.0f;
++                const FfxFloat32x2 fVirtualHalfPx = fHalfPx + fChange;
++                const FfxFloat32x2 fLandPx = fEdgeCentre + fDir * t + fVirtualHalfPx;
++                if (any(fLandPx < FfxFloat32x2(-1.0f, -1.0f)) || any(fLandPx > FfxFloat32x2(iRenderSize) + 1.0f))
++                    break;
++                const FfxUInt32x2 packedVirtual = PackVectorFieldEntries(true, uHighPriorityFactorPrimary, 0, fVirtualHalfPx / FfxFloat32x2(iRenderSize));
++                BilinearSamplingData bilinearVirtual = GetBilinearSamplingData(fLandPx / FfxFloat32x2(iRenderSize), iRenderSize);
++                for (FfxInt32 iSampleIndex = 0; iSampleIndex < 4; iSampleIndex++)
++                {
++                    const FfxInt32x2 iSamplePos = bilinearVirtual.iBasePos + bilinearVirtual.iOffsets[iSampleIndex];
++                    if (IsOnScreen(iSamplePos, iRenderSize))
++                    {
++                        UpdateGameMotionVectorField(iSamplePos, packedVirtual);
++                    }
++                }
++            }
++        }
++    }
++#endif
++
+     // Update secondary vectors
+     // Main purpose of secondary vectors is to improve quality of inpainted vectors
+     const FfxBoolean bWriteSecondaryVectors = length(fMotionVectorHalf * RenderSize()) > FFX_FRAMEINTERPOLATION_EPSILON;

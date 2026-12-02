@@ -852,6 +852,14 @@ Still open before anything useful runs:
     their border draws the outline (no pixel of the car copied); z1's weight is above 0.5 in 3% of that band. Next
     builds are judged on whole frames down to the screen bottom (`FSR_WINY=1008`). stream-measure.md, "z1 on the
     console, and the edge the picture leaves through (run 76)".
+  - **The edge the picture leaves through** (`FSR_EDGEFIELD=1`, z2a, PC only; run 76 showed z1 does not cure `e2`). Stock
+    `fi_game_motion_vector_field` leaves the band the picture leaves through (|v/2| deep) without primaries: the half
+    vector jumps at row A (render rows 1179 to 1227 on runs 62 and 76) and the band is sampled with about the co-located
+    vector, a tear across the road. `ffx-edgefield.patch` continues each edge pixel along its motion with its half vector
+    extrapolated by the gradient, as primaries of low priority; on run 62's six drive captures the field's jump is gone
+    (0 rows with over 200 jumping columns, g1 1 to 4) and the road is continuous. **Not a cure alone**: below the bumper
+    the still shadow is still drawn displaced, and copied down into the band. Builds z2a, z2am (`out/fsrtest_z2a_READY.txt`);
+    stream-measure.md, "The edge the picture leaves through (FSR_EDGEFIELD=1)".
   - **The capture of `previous` in HDR is fixed** (run 66): a capture without a frame item no longer makes the
     previous display frame capture image 0, which the injector keeps RGBA8. With it `interp` was judged strictly in
     HDR for the first time: equal in 99.40 to 99.65% of the window's pixels, within one code in 99.95 to 100%

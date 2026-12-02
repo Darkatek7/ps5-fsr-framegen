@@ -696,7 +696,10 @@ def check(folder, manifest, log=print, hdr=False):
     hold = bool(M.get('hold', 0))                          # FSR_HOLD=1: the mask's and the interpolation's *_hold (ffx-hold.patch)
     fgcap.STAGE = fgcap.stage_table(still, shadow, hold)   # whose mask stage also reads the dilated motion vectors
     shade = bool(M.get('shade', 0))                        # FSR_SHADE=1: fi_interpolate*_shade (ffx-shade.patch)
-    rec = fgcap.record(game, hdr=hdr, dm=dm, of=of, sil=sil, still=still, shadow=shadow, hold=hold, shade=shade)
+    edgefield = bool(M.get('edgefield', 0))                # FSR_EDGEFIELD=1: fi_game_motion_vector_field_edgefield (ffx-edgefield.patch)
+    rec = fgcap.record(game, hdr=hdr, dm=dm, of=of, sil=sil, still=still, shadow=shadow, hold=hold, shade=shade, edgefield=edgefield)
+    if edgefield: log('FSR_EDGEFIELD=1: fi_game_motion_vector_field is judged as fi_game_motion_vector_field_edgefield; gfield_model does not '
+                      'model the continuation past the leaving edge, so a field passes there only by its rule against lavapipe')
     if shade: log('FSR_SHADE=1: fi_interpolate is judged as %s' % [p['name'] for p in rec.recorded if p['label'] == 'fi_interpolate'][0])
     if hold: log('FSR_HOLD=1: stage hold is the gate bits of %s, and fi_interpolate is judged as %s'
                  % ([p['name'] for p in rec.recorded if p['label'] == 'fi_disocclusion_mask'][0],

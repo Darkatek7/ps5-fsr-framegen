@@ -51,6 +51,8 @@ fisilstillpz; FSR_PREVZ=2), whose previous-frame test reads it as the real previ
 prevz_test='a' or 'b': the *_prevza or *_prevzb kernel, with only the depth test or only the velocity test.
 shade=True (no hold, shadow or edge): fi_interpolate runs as fi_interpolate[_hud...]_shade (on the PC only fi_interpolate_shade exists, no HUD) (tools/fsr/ffx-shade.patch, build.py's
 group fishade; FSR_SHADE=1): a one-sided sample takes the shading of what stands still on screen at the pixel.
+edgefield=True: fi_game_motion_vector_field runs as fi_game_motion_vector_field_edgefield (tools/fsr/ffx-edgefield.patch,
+group fief; FSR_EDGEFIELD=1): primary entries continued past the edge the picture leaves through.
 border=True: before everything, tools/fsr/border_repair.comp (build.py's group hc) replaces the two frames' outermost two
 rows and columns by the third, in place (FSR_BORDER=repair of sequence.py, which runs it at the start of the console's
 list): every later pass reads the repaired frames. Labels 'border_repair (prev)' and 'border_repair (cur)'.
@@ -246,7 +248,7 @@ def uniform_members(name, index=0):
 class Chain:
     def __init__(self, prev, cur, vectors, depth, game=None, given=None, log=print, snapshots=True, search='model', hud=None, edge=False, dm=False,
                  border=False, of='full', hud_prev=None, sil=False, hud_fall=False, still=False, shadow=False, hold=False, prevz=None,
-                 prevz_test='', shade=False):
+                 prevz_test='', shade=False, edgefield=False):
         self.g = dict(GAME, **(game or {}))
         self.given, self.log, self.snapshots, self.search = dict(given or {}), log, snapshots, search
         for k, v in self.given.items():
@@ -278,6 +280,7 @@ class Chain:
         self.hold = hold                                                 # the per-pixel hold (ffx-hold.patch)
         assert not hold or (dm and sil and still and not shadow), 'the FSR_HOLD kernels are built on FSR_DM, FSR_SIL and FSR_STILL, without FSR_SHADOW'
         self.shade = shade                                               # fi_interpolate's shading of one-sided samples (ffx-shade.patch)
+        self.edgefield = edgefield                                       # the field continued past the leaving edge (ffx-edgefield.patch)
         assert not shade or not (hold or shadow or edge), 'the FSR_SHADE kernels are not built with the hold, the shadow or the edge (PC: fi_interpolate_shade, no HUD)'
         self.prevz = prevz is not None                                   # the mask reads the previous list's kept image (ffx-prevz.patch)
         assert not self.prevz or (dm and sil and not hold), 'the FSR_PREVZ=2 kernels are built on FSR_DM and FSR_SIL (with or without FSR_STILL), not FSR_HOLD'
@@ -500,11 +503,12 @@ class Chain:
                       {'r_dilated_motion_vectors': 'dilated_motion_vectors', 'r_dilated_depth': 'dilated_depth',
                        'r_current_interpolation_source': 'cur_color', 'r_input_distortion_field': 'distortion_field',
                        'rw_reconstructed_depth_interpolated_frame': 'reconstructed_depth_interpolated_frame', 'cb0': cb}, src=FI_CPP + ':1250')
-        self.dispatch('fi_game_motion_vector_field', (rgx, rgy),
+        self.dispatch('fi_game_motion_vector_field' + ('_edgefield' if self.edgefield else ''), (rgx, rgy),
                       {'r_dilated_motion_vectors': 'dilated_motion_vectors', 'r_dilated_depth': 'dilated_depth',
                        'r_previous_interpolation_source': 'prev_color', 'r_current_interpolation_source': 'cur_color',
                        'r_input_distortion_field': 'distortion_field', 'rw_game_motion_vector_field_x': 'game_motion_vector_field_x',
-                       'rw_game_motion_vector_field_y': 'game_motion_vector_field_y', 'cb0': cb}, src=FI_CPP + ':1251')
+                       'rw_game_motion_vector_field_y': 'game_motion_vector_field_y', 'cb0': cb}, label='fi_game_motion_vector_field',
+                      src=FI_CPP + ':1251')
         self.pyramid('fi_compute_game_vector_field_inpainting_pyramid', 'game',
                      {'r_game_motion_vector_field_x': 'game_motion_vector_field_x', 'r_game_motion_vector_field_y': 'game_motion_vector_field_y'},
                      FI_CPP + ':1193-1215, :1253')

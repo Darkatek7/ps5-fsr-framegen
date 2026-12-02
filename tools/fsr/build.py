@@ -4,7 +4,7 @@
 them LPZ's sequence builder would accept.
 
   tools/fsr/docker-build.sh            every pass
-  tools/fsr/docker-build.sh fi of      only these groups (fi, of, up; fia, fih, fihm, fie, fiae, fihme, fihe, fidm, fiadm, fisil, fiasil, fistill, fiastill, fisilstill, fiasilstill, fihp, fihmp, fihf, fihmf, fis, fihfs, fihmfs, fisilstillh, fiasilstillh, fiho, fihmfh, fihfh, fisilstill2, fiasilstill2, fisilstill2h, fiasilstill2h, fisilpz, fisilpza, fisilpzb, fisilstillpz, fisilstillpza, fisilstillpzb, fiasilpz, fiasilstillpz, fishade, fihfshade, hc only when named)
+  tools/fsr/docker-build.sh fi of      only these groups (fi, of, up; fia, fih, fihm, fie, fiae, fihme, fihe, fidm, fiadm, fisil, fiasil, fistill, fiastill, fisilstill, fiasilstill, fihp, fihmp, fihf, fihmf, fis, fihfs, fihmfs, fisilstillh, fiasilstillh, fiho, fihmfh, fihfh, fisilstill2, fiasilstill2, fisilstill2h, fiasilstill2h, fisilpz, fisilpza, fisilpzb, fisilstillpz, fisilstillpza, fisilstillpzb, fiasilpz, fiasilstillpz, fishade, fihfshade, fief, hc only when named)
   FSR_SDK_DIR, FSR_OUT_DIR    other directories than out/ffx-sdk, out/fsr (relative: to the repo); docker-build.sh
                               does not pass them on, so give them to its docker run with -e
 
@@ -188,6 +188,11 @@ GROUPS['fishade'] = dict(GROUPS['fi'], name='fi', suffix='_shade', patch=HUDPREV
                          defs=GROUPS['fi']['defs'] + SHADE, only=['pass'])
 GROUPS['fihfshade'] = dict(GROUPS['fihf'], suffix='_atlas_hudfall_shade', patch=GROUPS['fihf']['patch'] + ('ffx-shade.patch',),
                            defs=GROUPS['fihf']['defs'] + SHADE)
+# fi_game_motion_vector_field with primary entries continued past the edge the picture leaves through (ffx-edgefield.patch;
+# FSR_EDGEFIELD=1): fief, <pass>_edgefield, for the PC and the console alike (the pass has no atlas or HUD variant)
+EDGEFIELD = ['-DFFX_FRAMEINTERPOLATION_EDGE_FIELD=1']
+GROUPS['fief'] = dict(GROUPS['fi'], name='fi', suffix='_edgefield', patch='ffx-edgefield.patch', optional=True,
+                      defs=GROUPS['fi']['defs'] + EDGEFIELD, only=['game_motion_vector_field_pass'])
 GROUPS['hc'] = dict(glsl=True, optional=True)             # tools/fsr/*.comp
 RADV_ENV = dict(RADV_PERFTEST='cswave32', RADV_FORCE_FAMILY='navi21')
 

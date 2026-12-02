@@ -64,6 +64,10 @@
 #                 the frames agree at the pixel and the used sample moved, its colour is scaled by the frames' local ratio
 #                 here and there (the shade below a vehicle; stream-measure.md, "Below the vehicle on the console's
 #                 captures (run 75)"). One kernel, no image.
+#                 FSR_EDGEFIELD=1 runs fi_game_motion_vector_field as fi_game_motion_vector_field_edgefield
+#                 (tools/fsr/ffx-edgefield.patch): a pixel on the edge the picture leaves through continues its primary
+#                 entries along its motion, so the half vector stays continuous where no current pixel lands
+#                 (stream-measure.md, "The edge the picture leaves through"). One kernel, no image.
 #                 FSR_SHADOW=1 (with FSR_HUDFALL=1 and the optical flow) runs tools/fsr/shadow_luma.comp (the previous
 #                 frame's luma levels 3 and 4, from the previous display buffer, every list) and tools/fsr/shadow_decide.comp
 #                 before the interpolation, once per history variant (the current luma is the variant's own pyramid):
@@ -163,6 +167,9 @@ SHADE = os.environ.get('FSR_SHADE', '') not in ('', '0')  # FSR_SHADE=1: a one-s
 assert os.environ.get('FSR_SHADE', '') in ('', '0', '1'), 'FSR_SHADE: 1, 0 or nothing'
 assert not SHADE or (SEQ == 'fg' and HUDFALL and not HOLD and not SHADOW), \
     'FSR_SHADE=1 needs FSR_SEQ=fg and FSR_HUDFALL=1 (its console kernel is built on fi_interpolate_atlas_hudfall), not FSR_HOLD=1 or FSR_SHADOW=1'
+EDGEFIELD = os.environ.get('FSR_EDGEFIELD', '') not in ('', '0')  # FSR_EDGEFIELD=1: the field continued past the leaving edge
+assert os.environ.get('FSR_EDGEFIELD', '') in ('', '0', '1'), 'FSR_EDGEFIELD: 1, 0 or nothing'
+assert not EDGEFIELD or SEQ == 'fg', 'FSR_EDGEFIELD=1 needs FSR_SEQ=fg'
 passes.clear(); del images[3:]; CAP = []
 # formats LPZ has no use for; the numbers are the hardware's (GFX10_FORMAT_* in Mesa's gfx10-rsrc.json)
 FMT_R8UI = 5; BPP[FMT_R8UI] = 1                            # 8_UINT: FSR's luma
@@ -433,7 +440,8 @@ else:
         FMT = dict(rgba8=FMT_RGBA8, r8=FMT_R8, r8ui=FMT_R8UI, rg8=FMT_RG8, rg16f=FMT_RG16F, rgba16f=FMT_RGBA16F, r32f=FMT_R32F, r32ui=FMT_R32UI,
                    rg16i=FMT_RG16I, raw_mv=FMT_RGBA8, raw_depth=FMT_RGBA8)
         rec = fgcap.record(G, hud=bool(HUD), edge=EDGE, dm=DM, of=OF, sil=SIL, **({'still': STILLARG} if STILL else {}), **({'hold': True} if HOLD else {}), **({'hudprev': True} if HUDPREV else {}), **({'hudfall': True} if HUDFALL else {}),
-                           **({'shadow': True} if SHADOW else {}), **({'shade': True} if SHADE else {}))
+                           **({'shadow': True} if SHADOW else {}), **({'shade': True} if SHADE else {}),
+                           **({'edgefield': True} if EDGEFIELD else {}))
         # constants: cbOF per level and cbOF_SPD (the optical flow above reads slots 0..7), cbFI, the two
         # cbInpaintingPyramid, the counters. Every block packed by fichain; with fichain's defaults its cbOF are this
         # file's CB_OF, which the console has run.
@@ -638,6 +646,7 @@ else:
                 if STILL2: f.write('/* FSR_STILL=2: the still occluder told by the projection on the texel\'s motion (ffx-still2.patch) */\n#define FSR_SEQ_STILL 2\n')
                 if HOLD: f.write('/* FSR_HOLD=1: the per-pixel hold of still content under moving vectors (ffx-hold.patch) */\n#define FSR_SEQ_HOLD 1\n')
                 if SHADE: f.write('/* FSR_SHADE=1: a one-sided sample takes the shading of what stands still on screen (ffx-shade.patch) */\n#define FSR_SEQ_SHADE 1\n')
+                if EDGEFIELD: f.write('/* FSR_EDGEFIELD=1: the game vector field continued past the edge the picture leaves through (ffx-edgefield.patch) */\n#define FSR_SEQ_EDGEFIELD 1\n')
                 if EDGE: f.write('/* FSR_EDGE=1: fi_interpolate leaves the frames\' outermost %d rows and columns out */\n#define FSR_SEQ_EDGE %d\n' % (2, 2))
                 if BORDER: f.write('/* FSR_BORDER=repair: the game frames\' outermost 2 rows and columns replaced by the third */\n#define FSR_SEQ_BORDER 1\n')
                 if OF == 'lite': f.write('/* FSR_OF=lite: the optical flow without level 0\'s search and filter */\n#define FSR_SEQ_OF_LITE 1\n')
@@ -892,6 +901,7 @@ else:
         if SIL: INFO['sil'] = 1                          # FSR_SIL: fi_disocclusion_mask_atlas_dm_sil (absent without it)
         if STILL: INFO['still'] = 2 if STILL2 else 1     # FSR_STILL: fi_disocclusion_mask_atlas_dm[_sil]_still[2] (absent without it)
         if SHADE: INFO['shade'] = 1                      # FSR_SHADE: fi_interpolate_atlas_hudfall_shade (absent without it)
+        if EDGEFIELD: INFO['edgefield'] = 1              # FSR_EDGEFIELD: fi_game_motion_vector_field_edgefield (absent without it)
         if HOLD: INFO['hold'] = 1                        # FSR_HOLD: fi_disocclusion_mask_*_hold and fi_interpolate_atlas_hudfall_hold (absent without it)
         if SHADOW: INFO['shadow'] = 1                    # FSR_SHADOW: shadow_decide and fi_interpolate_atlas_hudfall_shadow (absent without it)
         INFO['dm'] = 1 if DM else 0                       # FSR_DM: fi_disocclusion_mask_atlas_dm (check-fg.py runs the _dm kernel)
