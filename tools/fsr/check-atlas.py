@@ -22,7 +22,9 @@ on the pyramid its own kind of pass made: original into original, atlas into atl
               fi_disocclusion_mask_dm against fi_disocclusion_mask_atlas_dm (ffx-dm.patch, FSR_DM=1) when the build
               holds them (groups fidm, fiadm), and the same for fi_disocclusion_mask_dm_sil (ffx-sil.patch, FSR_SIL=1;
               groups fisil, fiasil) and fi_disocclusion_mask_dm_still, _dm_sil_still (ffx-still.patch, FSR_STILL=1;
-              groups fistill, fiastill, fisilstill, fiasilstill)
+              groups fistill, fiastill, fisilstill, fiasilstill), and fi_interpolate_hudfall_shadow against
+              fi_interpolate_atlas_hudfall_shadow (ffx-shadow.patch, FSR_SHADOW=1; groups fihmfs, fihfs), whose decision
+              buffer here holds random weights and lumas, and which must differ from fi_interpolate_hudfall (its branch ran)
   depends     4K only: per level, how many output texels change when that level of the pyramid is zeroed; each of
               levels 0..9 must change some (level 10 is 1x1 and on no reader's screen at these sizes)
 The second configuration is small and odd so that the atlas' layout formula meets its corner cases: heights that
@@ -287,12 +289,33 @@ def readers(tag, W, H, RW, RH, cbfi, field, gchain, gatlas, cchain, catlas, rng,
         for k, base in still_pairs:
             RUNS.append((k, dispatch_r, 'game', still_in, ['rw_disocclusion_mask']))
             RUNS.append((base, dispatch_r, 'game', still_in, ['rw_disocclusion_mask']))
+    shadow_in = None
+    if all(os.path.exists(os.path.join(ref.FSR_DIR, k + '.json')) for k in
+           ('fi_interpolate_hudfall_shadow', 'fi_interpolate_atlas_hudfall_shadow', 'fi_interpolate_hudfall', 'fi_interpolate_atlas_hudfall')):
+        # FSR_SHADOW=1's pair (build.py fihmfs, fihfs): the HUD layer with a few covered texels, no previous HUD, and a
+        # decision buffer (one word a 16 x 16 block, rows of the grid's width rounded up to 64) of random weights, half 0
+        gw, gh = (W + 15) // 16, (H + 15) // 16
+        dec = rng.integers(0, 1 << 24, (gh, (gw + 63) & ~63), dtype=np.uint32)
+        dec[rng.random(dec.shape) < 0.5] &= np.uint32(0xffff00)
+        hud = np.zeros((H, W, 4), np.uint8); hud[::97, ::89] = 200                  # a few texels of HUD
+        shadow_in = lambda: dict(RUNS[1][3](), r_hud_layer=Img('rgba8', hud), r_hud_previous=Img('r8', size=(W // 2, H // 2)),
+                                 r_still_shadow=Buf(dec.tobytes()))
+        RUNS.append(('fi_interpolate_hudfall_shadow', dispatch_d, 'game', shadow_in, ['rw_output', 'rw_inpainting_mask']))
+        RUNS.append(('fi_interpolate_hudfall', dispatch_d, 'game', lambda: {k: v for k, v in shadow_in().items() if k != 'r_still_shadow'},
+                     ['rw_output', 'rw_inpainting_mask']))
+    shadow_out = None
     sil_out = None
     still_out = {}
     for name, groups, kind, inputs, outs in RUNS:
         chain, atlas = (gchain, gatlas) if kind == 'game' else (cchain, catlas)
         a = ref.run(name, groups, dict(inputs(), r_inpainting_pyramid=chain))
-        b = ref.run(name.replace('fi_disocclusion_mask_dm', 'fi_disocclusion_mask_atlas_dm') if '_dm' in name else name + '_atlas', groups, dict(inputs(), r_inpainting_pyramid=atlas))
+        an = name.replace('fi_disocclusion_mask_dm', 'fi_disocclusion_mask_atlas_dm') if '_dm' in name else \
+            'fi_interpolate_atlas' + name[len('fi_interpolate'):] if name.startswith('fi_interpolate_hudfall') else name + '_atlas'
+        b = ref.run(an, groups, dict(inputs(), r_inpainting_pyramid=atlas))
+        if name == 'fi_interpolate_hudfall_shadow': shadow_out = a
+        if name == 'fi_interpolate_hudfall' and shadow_out is not None:
+            nd = sum(ndiff(shadow_out[o].levels[0], a[o].levels[0]) for o in outs)
+            check(nd > 0, 'readers: fi_interpolate_hudfall_shadow differs from fi_interpolate_hudfall where the decision is above 0 in %d texels (its branch ran)' % nd)
         eq = all(same(a[o].levels[0], b[o].levels[0]) for o in outs)
         if name == 'fi_disocclusion_mask_dm_sil' and inputs is sil_in: sil_out = a[outs[0]].levels[0]
         if name.endswith('_still'): still_out[name[:-len('_still')]] = a[outs[0]].levels[0]
