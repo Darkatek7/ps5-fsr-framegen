@@ -878,6 +878,9 @@ int main(void) {
 #ifdef FSR_SEQ_EDGEFIELD                               /* named only when set, as FSR_INSET */
           ", FSR_EDGEFIELD=1"
 #endif
+#ifdef FSR_SEQ_LIGHT                                   /* named only when set, as FSR_INSET */
+          ", FSR_LIGHT=1"
+#endif
 #ifdef FSR_SEQ_SHADOW                                  /* named only when set, as FSR_INSET */
           ", FSR_SHADOW=1"
 #endif

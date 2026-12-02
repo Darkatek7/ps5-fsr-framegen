@@ -3345,3 +3345,71 @@ z2a (`0c89bf00...`, g1 + `FSR_EDGEFIELD=1`) and z2am (`6a2d0370...`, + `FSR_CAP=
 FSR_WINY=1008`, the window down to the render's last row): 219.7 / 215.4 MiB of images, 2459 / 3463 list words, listlint
 ok; the kernel 3692 bytes, 9 bindings (as stock), accepted. Cost: one more loop only in the edge pixels whose motion
 leaves the screen (one row or column of 2304 x 1296), up to |v/2| / 0.75 iterations of four atomics each; not measured.
+
+## The light of the place (FSR_LIGHT=1)
+
+The second thing in `e2`, and what is left with `FSR_EDGEFIELD`: below the vehicle the shadow stands still on screen
+while the game's vectors are the road's. Each game sample at p ± v/2 carries the light of another place: g1 draws the
+whole shadow displaced down by the half vector and leaves a sunlit band with the car's outline under the bumper (with
+`FSR_STILL` the current frame's sample alone paints it); with `FSR_EDGEFIELD` the band's previous-frame samples also copy
+the shadow down into it. Seen on all six of run 62's drive captures and in run 76's windows (HDR).
+
+### The rule (`light.comp`, `ffx-light.patch`, on `fi_interpolate_atlas_hudfall`)
+
+`light.comp` writes both frames' mean luma of every 16 x 16 display block (64 of its pixels, two 16-bit floats a word,
+138 KiB, in the unused flow image F2[0]); `fi_interpolate` reads it bilinearly (binding 11, a buffer: the table has no
+texture slot left, 16 bindings). Where the game's motion is 8 display pixels or more:
+- **still**: the mean over the path of the motion towards the painted samples (here, half and a whole half vector away,
+  on screen) of |ln| of the frames' light ratio, ramp 0.1 (still) to 0.25;
+- **margin**: |ln| of the light at the painted samples' places against each other (both painted), or of the one painted
+  sample against the light here, exceeds the still measure by 0.1 (nothing) to 0.3 (full).
+The weight is their product. There the sample whose light is nearer this pixel's is taken (both painted: blended towards
+it by the distances), by how much nearer relative to the contrast present; where none is near, the current frame's pixel.
+Where neither is painted and the weight is 0.5 or more, the current pixel and no inpainting. No constant of a vehicle,
+screen region or camera; the thresholds are on log ratios, so they hold for PQ as for sRGB (run 76's windows: the light's
+5th to 95th percentile |ln| contrast 0.9 to 1.1 in HDR, about 1.5 to 2 in SDR, both well above the margin). The idea of
+holding light that stands still on screen under moving vectors is ps5-mvfg's (arctco, PRs #128 and #145); the rule and
+code are this repository's own. #145's band at the leaving edge is not adopted.
+
+### What did not work, on the way
+
+- **Scaling the sample by the light ratio** (here / there, up to 4): the brightened shadow samples are noisy and blue (d3).
+- **Linear relative thresholds** on the light: moving asphalt changes a block's light by tens of percent: speckle.
+- **Stillness at the pixel alone, 8 x 8 blocks**: blocky where the dark shade's light is noisy; **strict** stillness
+  (0.08/0.2) cured foliage and brought speckle back under the car; stillness over 3 x 3 blocks: blocky too.
+- **Stillness at the worst point of the whole path**: holes, since the path to the previous sample crosses the car's own
+  edge, which slides a little on screen.
+- **Less inpainting by the weight** where neither sample is painted: a blurred copy of the plate in drive-4's band.
+
+### Numbers (PC, the whole chain from the console's inputs)
+
+Run 62's six SDR drive captures, bottom 400 display rows (`out/keep/png/z2-run62-dN-bottom.png`: prev / g1 /
+edgefield / edgefield + light / cur): the shadow stays where it is in all six, no sunlit band, no outline, no copy below;
+rows with a vertical luma step more than 6 codes above both frames' 0 in all six (g1 0 / 1 / 2 / 2 / 1 / 3). Left: in
+drive-4 a smeared strip where both samples are rejected (inpainting, as with `FSR_EDGEFIELD` alone) and dark specks below
+it; a lane dash through the shadow broken in drive-3 (one block).
+
+Run 76's windows (HDR, the console's field and mask, light from the captured frames; `z2-run76-capN.png`: prev / g1 /
+light / cur): the shadow below the bumper and beside the car stays in place, the displaced exhaust and bumper copy of g1
+is gone. The tear at row A stays there: the console's field had no `FSR_EDGEFIELD`.
+
+Synthetic chase scene (pzscene, the true mid frame), mean error: at 100 px a frame g1 1.18, edgefield 0.81, + light 0.60
+(shadow region 9.70 -> 3.19, ghost 6.53 -> 2.04, below 6.40 -> 2.97); at 30 px 0.52 / 0.51 / 0.46 (shadow 4.29 -> 1.76).
+
+Negatives (pixels changed by more than 24 codes, edgefield + light against edgefield alone; maps
+`z2-run69-*-changed.png`): run 69 sky-r2 55997 (frond pieces at a 140 px a frame turn, `z2-run69-sky-r2-palm.png`; the
+trunk is intact, `-trunk.png`), sky-r1 6255, sky-l1 20015, railing-1 3645, railing-2 14002 (no visible harm,
+`z2-run69-railing-2.png`), railing-still 0, beach-1 18394, run-1 240, water-1 7782. Synthetic, whole-frame mean error
+against the true mid frame, g1 / edgefield / + light: nf36 2.85 / 2.85 / 3.05 (z1 5.57); **h61 3.18 / 3.18 / 8.37, sh61
+3.29 / 3.29 / 7.85**: the fence in those scenes moves about one period (76 px) a frame at 61 px a frame, so its 16-pixel
+light stands still while the background in the gaps has other vectors, and the rule fills the gaps with slats
+(`z2-h61.png`). A stroboscopic case; the real railings of run 69 do not show it.
+
+### Builds (2026-12-02, not run on the console)
+
+z2 (`f7989669...`, g1 + `FSR_EDGEFIELD=1 FSR_LIGHT=1`) and z2m (`3947ed76...`, + `FSR_CAP=pair,disocc,light,interp
+FSR_WIN=1152x288 FSR_WINY=1008`): 219.7 / 215.6 MiB of images, 2505 / 3555 list words, listlint ok; light 332 bytes,
+3 bindings, six push dwords; fi_interpolate_atlas_hudfall_light 9692 bytes, 16 bindings. Cost not measured: light.comp
+reads half a texel per display pixel (shadow_luma, one texel per pixel of one frame, took 0.25 ms), fi_interpolate about
+ten bilinear reads of the light buffer per moving pixel; estimate +0.2 to 0.4 ms. Stage 'light' of check-fg.py compares
+the buffer (two 16-bit floats within two steps); interp is judged with the PC's fi_interpolate_light (no HUD).

@@ -4,7 +4,7 @@
 them LPZ's sequence builder would accept.
 
   tools/fsr/docker-build.sh            every pass
-  tools/fsr/docker-build.sh fi of      only these groups (fi, of, up; fia, fih, fihm, fie, fiae, fihme, fihe, fidm, fiadm, fisil, fiasil, fistill, fiastill, fisilstill, fiasilstill, fihp, fihmp, fihf, fihmf, fis, fihfs, fihmfs, fisilstillh, fiasilstillh, fiho, fihmfh, fihfh, fisilstill2, fiasilstill2, fisilstill2h, fiasilstill2h, fisilpz, fisilpza, fisilpzb, fisilstillpz, fisilstillpza, fisilstillpzb, fiasilpz, fiasilstillpz, fishade, fihfshade, fief, hc only when named)
+  tools/fsr/docker-build.sh fi of      only these groups (fi, of, up; fia, fih, fihm, fie, fiae, fihme, fihe, fidm, fiadm, fisil, fiasil, fistill, fiastill, fisilstill, fiasilstill, fihp, fihmp, fihf, fihmf, fis, fihfs, fihmfs, fisilstillh, fiasilstillh, fiho, fihmfh, fihfh, fisilstill2, fiasilstill2, fisilstill2h, fiasilstill2h, fisilpz, fisilpza, fisilpzb, fisilstillpz, fisilstillpza, fisilstillpzb, fiasilpz, fiasilstillpz, fishade, fihfshade, fief, filight, fihflight, hc only when named)
   FSR_SDK_DIR, FSR_OUT_DIR    other directories than out/ffx-sdk, out/fsr (relative: to the repo); docker-build.sh
                               does not pass them on, so give them to its docker run with -e
 
@@ -193,6 +193,13 @@ GROUPS['fihfshade'] = dict(GROUPS['fihf'], suffix='_atlas_hudfall_shade', patch=
 EDGEFIELD = ['-DFFX_FRAMEINTERPOLATION_EDGE_FIELD=1']
 GROUPS['fief'] = dict(GROUPS['fi'], name='fi', suffix='_edgefield', patch='ffx-edgefield.patch', optional=True,
                       defs=GROUPS['fi']['defs'] + EDGEFIELD, only=['game_motion_vector_field_pass'])
+# fi_interpolate giving a game sample the light of the pixel where the light stands still on screen (ffx-light.patch on top
+# of ffx-hudfall.patch; FSR_LIGHT=1): filight <pass>_light (PC, no HUD), fihflight <pass>_atlas_hudfall_light (console)
+LIGHT = ['-DFFX_FRAMEINTERPOLATION_LIGHT=1']
+GROUPS['filight'] = dict(GROUPS['fi'], name='fi', suffix='_light', patch=HUDPREV_PATCH + ('ffx-hudfall.patch', 'ffx-light.patch'), optional=True,
+                         defs=GROUPS['fi']['defs'] + LIGHT, only=['pass'])
+GROUPS['fihflight'] = dict(GROUPS['fihf'], suffix='_atlas_hudfall_light', patch=GROUPS['fihf']['patch'] + ('ffx-light.patch',),
+                           defs=GROUPS['fihf']['defs'] + LIGHT)
 GROUPS['hc'] = dict(glsl=True, optional=True)             # tools/fsr/*.comp
 RADV_ENV = dict(RADV_PERFTEST='cswave32', RADV_FORCE_FAMILY='navi21')
 

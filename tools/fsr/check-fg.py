@@ -113,10 +113,10 @@ RULES = dict(dilated_depth='exact', dilated_motion_vectors='f16', reconstructed_
              reconstructed_depth_interpolated_frame='exact', game_motion_vector_field_x='field', game_motion_vector_field_y='field',
              pyramid_game='f16', optical_flow_motion_vector_field_x='field', optical_flow_motion_vector_field_y='field',
              disocclusion_mask='unorm', interpolated='unorm', inpainting_mask='unorm', pyramid_color='f16', output='unorm',
-             still_shadow='shadow', hold_gate='gate')
+             still_shadow='shadow', hold_gate='gate', light='light')
 LIMITS = dict(exact=0.999, exact_reprojected=0.995, f16=0.99, f16_within4=0.999, field=0.99, unorm1=0.995, unorm2=0.999,
               rerun=0.9999, min_texels=1000, min_moving=200, dm_kernel=0.9, dm_min=100, shadow=0.995, shadow_min=100,
-              gate=0.995, gate_min=100)
+              gate=0.995, gate_min=100, light=0.99)
 FILLS = 3                                                  # runs of a stage whose inputs have unknown texels
 MARGIN = 2              # texels next to an undetermined one are not compared either: three fills do not catch every
                         # dependence on the unknown texels (in the self-tests a few masks' texels of 0.02% did differ)
@@ -233,6 +233,14 @@ def compare(rule, con, pc):
         s['equal'] = (con == pc).mean(); s['bits'] = (bits(con) == bits(pc)).mean()
         s['set'] = int(bits(con).sum())
         return s
+    if rule == 'light':                                    # FSR_LIGHT's words: two 16-bit float means, summed in another order
+        con, pc = con.reshape(-1).astype(np.uint32), pc.reshape(-1).astype(np.uint32)
+        ok = np.ones(len(con), bool)
+        for sh in (0, 16):
+            eq, _, d = f16_steps(((con >> sh) & 0xffff).astype(np.uint16), ((pc >> sh) & 0xffff).astype(np.uint16))
+            ok &= eq | (d <= 2)
+        s['equal'] = (con == pc).mean(); s['rule'] = ok.mean()
+        return s
     if rule == 'field':
         con, pc = con.reshape(-1).astype(np.uint32), pc.reshape(-1).astype(np.uint32)
         eq, tw, _ = f16_steps((con & 0xffff).astype(np.uint16), (pc & 0xffff).astype(np.uint16))
@@ -250,6 +258,7 @@ def holds(rule, s, name):
     if rule == 'field': return s['rule'] >= LIMITS['field']
     if rule == 'shadow': return s['rule'] >= LIMITS['shadow']
     if rule == 'gate': return s['equal'] >= LIMITS['gate']
+    if rule == 'light': return s['rule'] >= LIMITS['light']
     return s['within1'] >= LIMITS['unorm1'] and s['within2'] >= LIMITS['unorm2']
 
 
@@ -694,10 +703,13 @@ def check(folder, manifest, log=print, hdr=False):
     still = 2 if still == 2 else bool(still)
     shadow = bool(M.get('shadow', 0))                      # FSR_SHADOW=1: shadow_decide and fi_interpolate*_shadow (ffx-shadow.patch)
     hold = bool(M.get('hold', 0))                          # FSR_HOLD=1: the mask's and the interpolation's *_hold (ffx-hold.patch)
-    fgcap.STAGE = fgcap.stage_table(still, shadow, hold)   # whose mask stage also reads the dilated motion vectors
+    light = bool(M.get('light', 0))                        # FSR_LIGHT=1: light.comp and fi_interpolate*_light (ffx-light.patch)
+    fgcap.STAGE = fgcap.stage_table(still, shadow, hold, light)   # whose mask stage also reads the dilated motion vectors
     shade = bool(M.get('shade', 0))                        # FSR_SHADE=1: fi_interpolate*_shade (ffx-shade.patch)
     edgefield = bool(M.get('edgefield', 0))                # FSR_EDGEFIELD=1: fi_game_motion_vector_field_edgefield (ffx-edgefield.patch)
-    rec = fgcap.record(game, hdr=hdr, dm=dm, of=of, sil=sil, still=still, shadow=shadow, hold=hold, shade=shade, edgefield=edgefield)
+    rec = fgcap.record(game, hdr=hdr, dm=dm, of=of, sil=sil, still=still, shadow=shadow, hold=hold, shade=shade, edgefield=edgefield, light=light)
+    if light: log('FSR_LIGHT=1: stage light is light.comp\'s buffer, and fi_interpolate is judged as %s'
+                  % [p['name'] for p in rec.recorded if p['label'] == 'fi_interpolate'][0])
     if edgefield: log('FSR_EDGEFIELD=1: fi_game_motion_vector_field is judged as fi_game_motion_vector_field_edgefield; gfield_model does not '
                       'model the continuation past the leaving edge, so a field passes there only by its rule against lavapipe')
     if shade: log('FSR_SHADE=1: fi_interpolate is judged as %s' % [p['name'] for p in rec.recorded if p['label'] == 'fi_interpolate'][0])

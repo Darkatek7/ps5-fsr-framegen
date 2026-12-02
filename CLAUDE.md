@@ -860,6 +860,14 @@ Still open before anything useful runs:
     (0 rows with over 200 jumping columns, g1 1 to 4) and the road is continuous. **Not a cure alone**: below the bumper
     the still shadow is still drawn displaced, and copied down into the band. Builds z2a, z2am (`out/fsrtest_z2a_READY.txt`);
     stream-measure.md, "The edge the picture leaves through (FSR_EDGEFIELD=1)".
+  - **The light of the place** (`FSR_LIGHT=1`, z2 with `FSR_EDGEFIELD=1`, PC only). The rest of `e2`: the shadow stands
+    still on screen under the road's vectors, so each game sample carries another place's light (g1: the shadow drawn
+    displaced, a sunlit band with the car's outline). `light.comp` keeps both frames' light per 16 x 16 block;
+    `ffx-light.patch` takes the sample whose light matches the pixel's where the light is still along the motion's path
+    and the painted samples' light differs by a margin (log ratios, no constant). On run 62's six drives and run 76's HDR
+    windows the shadow stays in place; the chase scene's shadow error 9.7 -> 3.2. Costs: frond pieces at a very fast turn
+    (sky-r2), and the synthetic h61 / sh61 fence (moving one period a frame) 3.2 -> 8.4 / 7.8. Builds z2, z2m
+    (`out/fsrtest_z2_READY.txt`); idea after ps5-mvfg (arctco); stream-measure.md, "The light of the place (FSR_LIGHT=1)".
   - **The capture of `previous` in HDR is fixed** (run 66): a capture without a frame item no longer makes the
     previous display frame capture image 0, which the injector keeps RGBA8. With it `interp` was judged strictly in
     HDR for the first time: equal in 99.40 to 99.65% of the window's pixels, within one code in 99.95 to 100%

@@ -1,0 +1,211 @@
+Changes to AMD FidelityFX SDK v2.4.0's FSR shader sources (MIT, see the SDK's docs/license.md), on top of
+ffx-glslang.patch, ffx-atlas.patch, ffx-hud.patch, ffx-hudprev.patch and ffx-hudfall.patch, and it applies on top of
+every other patch of tools/fsr/ as well (each inert without its define). tools/fsr/build.py applies this to the SDK only
+when the group "filight" or "fihflight" is asked for (FSR_LIGHT=1). Not built into one kernel with FSR_SHADOW, FSR_HOLD
+or FSR_SHADE.
+
+fi_interpolate's game samples where the light stands still on screen. Below a vehicle in the chase camera its shadow
+stands still on screen while the game's vectors are the road's, so a sample taken at p + v/2 or p - v/2 carries the
+light of another place: sunlit road painted into the shadow (with FSR_STILL, in the vehicle's outline: the owner's
+"mirror"), or the shadow drawn half the road's motion away. tools/fsr/light.comp makes the low-frequency light of both
+frames (mean luma of 16 x 16 display pixels, read bilinearly; a buffer at binding 11, no texture slot is left). The light
+stands still at a pixel where both frames have the same light on the path of the motion towards the painted samples
+(here, half and a whole half vector away; the mean, so one point on a sliding edge does not decide) and where the light
+at the painted samples' places differs from each other (or, for one painted sample, from the light here) by a margin
+more than that. There the sample whose light is nearer this pixel's is taken, by how much nearer relative to the
+contrast present; where none is near, the current frame's own pixel. All weights come from the low-frequency light, so
+they change smoothly. Thresholds are on |ln| of light ratios, which carries across SDR and HDR (PQ) signals. No constant
+of a vehicle, a screen region or a camera. The idea of holding light that stands still on screen under moving vectors is
+ps5-mvfg's (arctco, PRs #128 and #145); the rule and the code here are this repository's own.
+Measured: stream-measure.md, "The light of the place (FSR_LIGHT=1)".
+Everything is behind FFX_FRAMEINTERPOLATION_BIND_SRV_LIGHT, which the pass defines only with FFX_FRAMEINTERPOLATION_LIGHT;
+without it the shaders preprocess to the same text. Only fi_interpolate changes.
+
+diff --git a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h
+index 1ee115a..86440c9 100644
+--- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h
++++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h
+@@ -98,4 +98,34 @@ InterpolationSourceColor SampleTextureBilinear(FfxBoolean isCurrent, FfxFloat32x
+ }
+ 
++#if defined(FFX_FRAMEINTERPOLATION_BIND_SRV_LIGHT)
++#ifndef FFX_FRAMEINTERPOLATION_LIGHT_MOTION
++#define FFX_FRAMEINTERPOLATION_LIGHT_MOTION 8.0f      // display pixels of motion (the whole vector) below which nothing changes
++#endif
++#ifndef FFX_FRAMEINTERPOLATION_LIGHT_STILL_FULL
++#define FFX_FRAMEINTERPOLATION_LIGHT_STILL_FULL 0.1f  // |ln| of the ratio of the frames' lights here: still at or below
++#endif
++#ifndef FFX_FRAMEINTERPOLATION_LIGHT_STILL_NONE
++#define FFX_FRAMEINTERPOLATION_LIGHT_STILL_NONE 0.25f // ... and not still at or above
++#endif
++#ifndef FFX_FRAMEINTERPOLATION_LIGHT_MARGIN_NONE
++#define FFX_FRAMEINTERPOLATION_LIGHT_MARGIN_NONE 0.1f // the light along the vector differs by this much more than in place: nothing
++#endif
++#ifndef FFX_FRAMEINTERPOLATION_LIGHT_MARGIN_FULL
++#define FFX_FRAMEINTERPOLATION_LIGHT_MARGIN_FULL 0.3f // ... and by this much more: the light stands still here, fully
++#endif
++#ifndef FFX_FRAMEINTERPOLATION_LIGHT_MARGIN_SCALE
++#define FFX_FRAMEINTERPOLATION_LIGHT_MARGIN_SCALE 1.0f // the margin counts from this many times the frames' difference in place
++#endif
++#ifndef FFX_FRAMEINTERPOLATION_LIGHT_PATH
++#define FFX_FRAMEINTERPOLATION_LIGHT_PATH 1
++#endif
++#define FFX_FRAMEINTERPOLATION_LIGHT_EPS 0.02f
++
++FfxFloat32 LightLog(FfxFloat32 a)
++{
++    return log(a + FFX_FRAMEINTERPOLATION_LIGHT_EPS);
++}
++#endif
++
+ void updateInPaintingWeight(inout FfxFloat32 fInPaintingWeight, FfxFloat32 fFactor)
+ {
+@@ -126,4 +156,61 @@ void computeInterpolatedColor(FfxUInt32x2 iPxPos, out FfxFloat32x3 fInterpolated
+     InterpolationSourceColor fCurrColorGame = SampleTextureBilinear(true, fUvInScreenSpace, -gameMv.fMotionVector * fUvLetterBoxScale, DisplaySize()); // Get color in current framebuffer, of color of interpolated pixel
+ 
++#if defined(FFX_FRAMEINTERPOLATION_BIND_SRV_LIGHT)
++    // The light of the place (ffx-light.patch), part one. The low-frequency light (block means of 16 x 16 display pixels,
++    // tools/fsr/light.comp) here in both frames and at the two samples' places, each in its own frame. The light stands
++    // still here where (1) both frames have the same light here (a shadow that stands still on screen, edge included;
++    // the light is a low-pass of 16 x 16 pixel blocks read bilinearly, so a road's moving texture changes it little) and (2) the light at the samples'
++    // places that are painted (both, or the one the mask keeps), which the game's vectors say is the same content, differs
++    // from each other (or, for one, from the light here) by a margin more than that (content that moves with
++    // its vectors has the same light along them, wherever it is: foliage, a moving fence; a shadow under moving vectors
++    // has not). Where a sample's place is off screen, the other one is compared with the light here. The idea of a hold
++    // for light that stands still on screen under moving vectors is ps5-mvfg's (arctco, PRs #128 and #145); the rule
++    // here is this repository's own.
++    FfxFloat32   fLightSel = 0.0f;
++    FfxFloat32x2 fLightDist = FfxFloat32x2(0.0f, 0.0f);   // |ln| of each sample place's light against the light here
++    FfxFloat32   fLightContrast = 0.0f;
++    {
++        const FfxFloat32x2 fHalfPx = gameMv.fMotionVector * fUvLetterBoxScale * FfxFloat32x2(DisplaySize());
++        if (2.0f * length(fHalfPx) >= FFX_FRAMEINTERPOLATION_LIGHT_MOTION && !(gameMv.bPosOutside && gameMv.bNegOutside))
++        {
++            const FfxFloat32x2 fHere = SampleLight(fUvInScreenSpace);
++            // what is painted: both samples where the mask keeps both, else the one it keeps
++            const FfxBoolean bPrevUsed = !gameMv.bPosOutside && fDisocclusionFactor.x > 0.0f;
++            const FfxBoolean bCurrUsed = !gameMv.bNegOutside && fDisocclusionFactor.y > 0.0f;
++            // still along the path of the motion towards each painted sample (half and a whole half vector away, where on
++            // screen): a shadow on a road that streams under it is; a chance match of light in foliage at a turn is not
++            FfxFloat32 fStillWorst = abs(LightLog(fHere.x) - LightLog(fHere.y));
++            FfxFloat32 fStillN = 1.0f;
++#if FFX_FRAMEINTERPOLATION_LIGHT_PATH
++            for (FfxInt32 k = -2; k <= 2; k++)
++            {
++                const FfxFloat32x2 fAt = fUvInScreenSpace + 0.5f * FfxFloat32(k) * gameMv.fMotionVector * fUvLetterBoxScale;
++                const FfxBoolean bSide = (k > 0) ? (bPrevUsed || !bCurrUsed) : (bCurrUsed || !bPrevUsed);
++                if (k != 0 && bSide && all(fAt >= 0.0f) && all(fAt <= 1.0f))
++                {
++                    const FfxFloat32x2 fL = SampleLight(fAt);
++                    fStillWorst += abs(LightLog(fL.x) - LightLog(fL.y));
++                    fStillN += 1.0f;
++                }
++            }
++#endif
++            fStillWorst /= fStillN;                  // the mean over the path: one point on a moving edge does not decide
++            const FfxFloat32 fLogHere = 0.5f * (LightLog(fHere.x) + LightLog(fHere.y));
++            const FfxFloat32 fLogPrev = LightLog(SampleLight(fUvInScreenSpace + gameMv.fMotionVector * fUvLetterBoxScale).x);
++            const FfxFloat32 fLogCurr = LightLog(SampleLight(fUvInScreenSpace - gameMv.fMotionVector * fUvLetterBoxScale).y);
++            fLightDist = FfxFloat32x2(abs(fLogPrev - fLogHere), abs(fLogCurr - fLogHere));
++            // (else whichever is on screen)
++            const FfxFloat32 fAlong = (bPrevUsed && bCurrUsed) ? abs(fLogPrev - fLogCurr) : bPrevUsed ? fLightDist.x : bCurrUsed ? fLightDist.y :
++                                      gameMv.bPosOutside ? fLightDist.y : gameMv.bNegOutside ? fLightDist.x : abs(fLogPrev - fLogCurr);
++            fLightContrast = ffxMax(gameMv.bPosOutside ? 0.0f : fLightDist.x, gameMv.bNegOutside ? 0.0f : fLightDist.y);
++            const FfxFloat32 fStill = ffxSaturate((FFX_FRAMEINTERPOLATION_LIGHT_STILL_NONE - fStillWorst) /
++                                                  (FFX_FRAMEINTERPOLATION_LIGHT_STILL_NONE - FFX_FRAMEINTERPOLATION_LIGHT_STILL_FULL));
++            const FfxFloat32 fMargin = ffxSaturate((fAlong - FFX_FRAMEINTERPOLATION_LIGHT_MARGIN_SCALE * fStillWorst - FFX_FRAMEINTERPOLATION_LIGHT_MARGIN_NONE) /
++                                                   (FFX_FRAMEINTERPOLATION_LIGHT_MARGIN_FULL - FFX_FRAMEINTERPOLATION_LIGHT_MARGIN_NONE));
++            fLightSel = fStill * fMargin;
++        }
++    }
++#endif
++
+     InterpolationSourceColor fPrevColorOF = SampleTextureBilinear(false, fUvInScreenSpace, +ofMv.fMotionVector * fUvLetterBoxScale, DisplaySize());
+     InterpolationSourceColor fCurrColorOF = SampleTextureBilinear(true, fUvInScreenSpace, -ofMv.fMotionVector * fUvLetterBoxScale, DisplaySize());
+@@ -177,4 +264,40 @@ void computeInterpolatedColor(FfxUInt32x2 iPxPos, out FfxFloat32x3 fInterpolated
+             fInPaintingWeight = 1.0f;
+         }
++#if defined(FFX_FRAMEINTERPOLATION_BIND_SRV_LIGHT)
++        // The light of the place, part two. Where the light stands still here, a sample from a place with other light paints
++        // that light here: the shadow drawn half the road's motion away, or sunlit road in it. Of the usable samples the one
++        // whose light is nearer this pixel's is taken, by how much nearer it is relative to the contrast present; where none
++        // is near, the frames' own pixels here (they agree in their light). The weights come from the low-frequency light
++        // alone, so they change smoothly.
++        if (fLightSel > 0.0f)
++        {
++            const FfxBoolean bP = fDisocclusionFactor.x > 0.0f && fPrevColorGame.fBilinearWeightSum > 0.0f;
++            const FfxBoolean bC = fDisocclusionFactor.y > 0.0f && fCurrColorGame.fBilinearWeightSum > 0.0f;
++            // the current frame's own pixel: its light is this pixel's, and one frame's texture does not double as the mean of two
++            const FfxFloat32x3 fHereColor = LoadCurrentBackbuffer(FfxInt32x2(iPxPos));
++            const FfxFloat32 fScale = ffxMax(fLightContrast, 1e-3f);
++            FfxFloat32x3 fLit = fHereColor;
++            FfxFloat32 fBest = 0.0f;
++            if (bP && bC)
++            {
++                const FfxFloat32 tLit = fLightDist.x / ffxMax(fLightDist.x + fLightDist.y, 1e-4f);   // towards the nearer light
++                fLit = ffxLerp(fPrevColorGame.fRaw, fCurrColorGame.fRaw, tLit);
++                fBest = ffxSaturate(1.0f - 2.0f * ffxMin(fLightDist.x, fLightDist.y) / fScale);
++            }
++            else if (bP)
++            {
++                fLit = fPrevColorGame.fRaw; fBest = ffxSaturate(1.0f - 2.0f * fLightDist.x / fScale);
++            }
++            else if (bC)
++            {
++                fLit = fCurrColorGame.fRaw; fBest = ffxSaturate(1.0f - 2.0f * fLightDist.y / fScale);
++            }
++            else if (fLightSel >= 0.5f)
++            {
++                fInPaintingWeight = 0.0f;           // nothing of the scene in either frame: this pixel's own light, not inpainted
++            }
++            fInterpolatedColor = ffxLerp(fInterpolatedColor, ffxLerp(fHereColor, fLit, fBest), fLightSel);
++        }
++#endif
+     }
+ 
+diff --git a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h
+index 383dfd2..229d33c 100644
+--- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h
++++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h
+@@ -368,4 +368,29 @@ SamplerState s_LinearClamp FFX_DECLARE_SAMPLER(0);
+ #endif
+ 
++#if defined(FFX_FRAMEINTERPOLATION_BIND_SRV_LIGHT)
++    // tools/fsr/light.comp's words, one a block of 16 x 16 display pixels, rows of the grid's width rounded up to 64 words:
++    // the previous frame's mean luma in the low half (a 16-bit float), the current frame's in the high half. A buffer,
++    // not a texture: one more texture would not fit the pass's descriptor table.
++    StructuredBuffer<FfxUInt32> r_light FFX_DECLARE_SRV(FFX_FRAMEINTERPOLATION_BIND_SRV_LIGHT);
++
++    FfxFloat32x2 LoadLight(FFX_PARAMETER_IN FfxInt32x2 iPos)
++    {
++        const FfxInt32x2 iGrid = (FfxInt32x2(DisplaySize()) + 15) / 16;
++        const FfxInt32x2 iAt   = clamp(iPos, FfxInt32x2(0, 0), iGrid - FfxInt32x2(1, 1));
++        const FfxUInt32  uWord = r_light[iAt.y * ((iGrid.x + 63) & ~63) + iAt.x];
++        return FfxFloat32x2(f16tof32(uWord & 0xffffu), f16tof32(uWord >> 16));
++    }
++
++    // (previous, current) bilinear at fUv (0..1 over the display), texel centres at 16 i + 8, clamped to the edge
++    FfxFloat32x2 SampleLight(FFX_PARAMETER_IN FfxFloat32x2 fUv)
++    {
++        const FfxFloat32x2 fPos = fUv * FfxFloat32x2(DisplaySize()) / 16.0f - 0.5f;
++        const FfxInt32x2   iPos = FfxInt32x2(floor(fPos));
++        const FfxFloat32x2 fA   = fPos - FfxFloat32x2(iPos);
++        return ffxLerp(ffxLerp(LoadLight(iPos), LoadLight(iPos + FfxInt32x2(1, 0)), fA.x),
++                       ffxLerp(LoadLight(iPos + FfxInt32x2(0, 1)), LoadLight(iPos + FfxInt32x2(1, 1)), fA.x), fA.y);
++    }
++#endif
++
+ #ifdef FFX_FRAMEINTERPOLATION_BIND_SRV_DILATED_DEPTH
+     Texture2D<FfxFloat32> r_dilated_depth FFX_DECLARE_SRV(FFX_FRAMEINTERPOLATION_BIND_SRV_DILATED_DEPTH);
+diff --git a/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_pass.hlsl b/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_pass.hlsl
+index 93025fa..96416d8 100644
+--- a/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_pass.hlsl
++++ b/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_pass.hlsl
+@@ -37,4 +37,7 @@
+ #endif
+ 
++#if defined(FFX_FRAMEINTERPOLATION_LIGHT)
++#define FFX_FRAMEINTERPOLATION_BIND_SRV_LIGHT                                   11
++#endif
+ #define FFX_FRAMEINTERPOLATION_BIND_UAV_OUTPUT                                  0
+ #define FFX_FRAMEINTERPOLATION_BIND_UAV_INPAINTING_MASK                         1

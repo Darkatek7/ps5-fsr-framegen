@@ -53,6 +53,9 @@ shade=True (no hold, shadow or edge): fi_interpolate runs as fi_interpolate[_hud
 group fishade; FSR_SHADE=1): a one-sided sample takes the shading of what stands still on screen at the pixel.
 edgefield=True: fi_game_motion_vector_field runs as fi_game_motion_vector_field_edgefield (tools/fsr/ffx-edgefield.patch,
 group fief; FSR_EDGEFIELD=1): primary entries continued past the edge the picture leaves through.
+light=True (no hold, shadow, edge or shade): tools/fsr/light.comp (group hc, label 'light') makes both frames' light, and
+fi_interpolate runs as fi_interpolate[_hud...]_light (on the PC only fi_interpolate_light exists, no HUD) (ffx-light.patch,
+groups filight and fihflight; FSR_LIGHT=1): a game sample takes the pixel's light where the light stands still on screen.
 border=True: before everything, tools/fsr/border_repair.comp (build.py's group hc) replaces the two frames' outermost two
 rows and columns by the third, in place (FSR_BORDER=repair of sequence.py, which runs it at the start of the console's
 list): every later pass reads the repaired frames. Labels 'border_repair (prev)' and 'border_repair (cur)'.
@@ -248,7 +251,7 @@ def uniform_members(name, index=0):
 class Chain:
     def __init__(self, prev, cur, vectors, depth, game=None, given=None, log=print, snapshots=True, search='model', hud=None, edge=False, dm=False,
                  border=False, of='full', hud_prev=None, sil=False, hud_fall=False, still=False, shadow=False, hold=False, prevz=None,
-                 prevz_test='', shade=False, edgefield=False):
+                 prevz_test='', shade=False, edgefield=False, light=False):
         self.g = dict(GAME, **(game or {}))
         self.given, self.log, self.snapshots, self.search = dict(given or {}), log, snapshots, search
         for k, v in self.given.items():
@@ -281,6 +284,8 @@ class Chain:
         assert not hold or (dm and sil and still and not shadow), 'the FSR_HOLD kernels are built on FSR_DM, FSR_SIL and FSR_STILL, without FSR_SHADOW'
         self.shade = shade                                               # fi_interpolate's shading of one-sided samples (ffx-shade.patch)
         self.edgefield = edgefield                                       # the field continued past the leaving edge (ffx-edgefield.patch)
+        self.light = light                                               # samples take the light of the place (ffx-light.patch, light.comp)
+        assert not light or not (hold or shadow or edge or shade), 'the FSR_LIGHT kernels are not built with the hold, the shadow, the edge or the shade'
         assert not shade or not (hold or shadow or edge), 'the FSR_SHADE kernels are not built with the hold, the shadow or the edge (PC: fi_interpolate_shade, no HUD)'
         self.prevz = prevz is not None                                   # the mask reads the previous list's kept image (ffx-prevz.patch)
         assert not self.prevz or (dm and sil and not hold), 'the FSR_PREVZ=2 kernels are built on FSR_DM and FSR_SIL (with or without FSR_STILL), not FSR_HOLD'
@@ -554,7 +559,15 @@ class Chain:
                           'shadow_decide', 'tools/fsr/shadow_decide.comp (FSR_SHADOW=1)', push=[rw, rh, dw, dh, sgw, sgh])
             sb = {'r_still_shadow': 'still_shadow'}
         if self.hold: sb = {'r_hold_gate': 'hold_gate'}
-        self.dispatch('fi_interpolate' + hud + hp + ('_edge' if self.edge else '') + ('_shadow' if self.shadow else '') + ('_hold' if self.hold else '') + ('_shade' if self.shade else ''), (dgx, dgy),
+        if self.light:
+            # FSR_LIGHT=1: the low-frequency light of both frames, one word a block of 16 x 16 display pixels (two 16-bit
+            # floats, previous and current mean luma), rows of the grid's width rounded up to 64 words (tools/fsr/light.comp)
+            lgw, lgh = cd(dw, 16), cd(dh, 16)
+            self.res['light'] = ref.Buf(bytes(4 * ((lgw + 63) & ~63) * lgh))
+            self.dispatch('light', (cd(lgw, 8), cd(lgh, 4)), {'prev_color': 'prev_color', 'cur_color': 'cur_color', 'rw_light': 'light'},
+                          'light', 'tools/fsr/light.comp (FSR_LIGHT=1)', push=[dw, dh, lgw, lgh, (lgw + 63) & ~63, 2])
+            sb = {'r_light': 'light'}
+        self.dispatch('fi_interpolate' + hud + hp + ('_edge' if self.edge else '') + ('_shadow' if self.shadow else '') + ('_hold' if self.hold else '') + ('_shade' if self.shade else '') + ('_light' if self.light else ''), (dgx, dgy),
                       dict({'r_game_motion_vector_field_x': 'game_motion_vector_field_x', 'r_game_motion_vector_field_y': 'game_motion_vector_field_y',
                             'r_optical_flow_motion_vector_field_x': 'optical_flow_motion_vector_field_x',
                             'r_optical_flow_motion_vector_field_y': 'optical_flow_motion_vector_field_y',
