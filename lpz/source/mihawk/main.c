@@ -953,6 +953,9 @@ int main(void) {
 #ifdef FSR_SEQ_HUDFALL                                 /* named only when set, as FSR_DM */
           ", FSR_HUDFALL=1"
 #endif
+#ifdef FSR_SEQ_OVCLEAN                                 /* named only when set, as FSR_DM */
+          ", FSR_OVCLEAN=1"
+#endif
 #if defined(FSR_SEQ_PREVZ) && FSR_SEQ_PREVZ == 6         /* named only when set, as FSR_DM */
           ", FSR_PREVZ=6"
 #elif defined(FSR_SEQ_PREVZ) && FSR_SEQ_PREVZ == 5

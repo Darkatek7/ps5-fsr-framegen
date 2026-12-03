@@ -20,6 +20,15 @@ image; keep_hud() below computes it from a layer): fi_interpolate then runs as f
 build.py's group fihmp), which also leaves out the previous frame's taps on that frame's own HUD.
 hud_fall=True (with hud_prev=): fi_interpolate runs as fi_interpolate_hudfall (ffx-hudfall.patch, build.py's group fihmf):
 the current frame's pixel, not inpainted, where one frame's sample lies on the HUD and the other's off screen.
+ovclean=True (with hud_prev=; FSR_OVCLEAN=1): the previous frame is the frame as shown, with LPZ's counter box and menu
+panel drawn into it (the console's list no longer restores it), and hud_prev carries ov_mark.comp's marks where they are
+(191 of 255, between 0.6 and 0.9; hud_keep's HUD is 255): the caller's, the console's list runs ov_mark before FSR's
+passes. light runs as light_ov and pxl_mean as pxl_mean[_rgb]_ov, which read the previous frame inside the two rectangles
+(OV_RECTS, at 4K) from ov_saves=(save_ov, save_mn), the clean pixels mklsfg.py's tail saved under them (frames' format, of
+the rectangles' sizes; zeros when not given); fi_game_motion_vector_field (with stillfield=True) and
+fi_optical_flow_vector_field run as their *_ov variants (ffx-ovclean.patch), which filter the previous frame from those
+saves where a tap lies on a mark; pxl_apply runs as pxl_apply[_band]_hud_ov, which leaves pixels alone whose
+previous-frame sample lies on a mark.
 edge=True: fi_interpolate runs as its *_edge variant (tools/fsr/ffx-edge.patch, build.py's groups fie and fihme), which
 leaves the frames' outermost two rows and columns out of its samples.
 dm=True: fi_disocclusion_mask runs as its *_dm variant (tools/fsr/ffx-dm.patch, build.py's group fidm), whose off-screen
@@ -90,6 +99,7 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import ref
+from build import OV_RECTS                                       # FSR_OVCLEAN=1: LPZ's counter box and menu panel at 4K
 
 F32 = np.float32
 FLT_EPSILON = float(np.finfo(np.float32).eps)
@@ -257,7 +267,7 @@ class Chain:
     def __init__(self, prev, cur, vectors, depth, game=None, given=None, log=print, snapshots=True, search='model', hud=None, edge=False, dm=False,
                  border=False, of='full', hud_prev=None, sil=False, hud_fall=False, still=False, shadow=False, hold=False, prevz=None,
                  prevz_test='', shade=False, edgefield=False, light=False, lightz=False, slide=False, stillfield=False,
-                 pxlight=False, pxband=False):
+                 pxlight=False, pxband=False, ovclean=False, ov_saves=None):
         self.g = dict(GAME, **(game or {}))
         self.given, self.log, self.snapshots, self.search = dict(given or {}), log, snapshots, search
         for k, v in self.given.items():
@@ -324,6 +334,14 @@ class Chain:
             I('hud_prev', 'r8', hud_prev)
         self.hud_fall = hud_fall                                         # fi_interpolate_hudfall (ffx-hudfall.patch)
         assert not hud_fall or self.hud_prev, 'hud_fall is built on the hud_prev kernel'
+        self.ovclean = ovclean                                           # LPZ's box in the previous frame, marked in hud_prev (ov_mark.comp)
+        assert not ovclean or self.hud_prev, 'ovclean: the marks are in hud_prev (with hud= and hud_prev=)'
+        assert not ovclean or stillfield, 'ovclean: the game vector field\'s *_ov kernel is built on FSR_STILLFIELD\'s (build.py\'s fiefsov)'
+        assert ov_saves is None or ovclean, 'ov_saves: with ovclean=True'
+        if ovclean:                                                      # the clean pixels under the rectangles (SAVE_OV, SAVE_MN)
+            for name, (x, y, w, h), v in zip(('save_ov', 'save_mn'), OV_RECTS, ov_saves or (None, None)):
+                assert v is None or (v.dtype == prev.dtype and v.shape[:2] == (h, w)), (name, None if v is None else v.shape)
+                I(name, cf, v) if v is not None else I(name, cf, size=(w, h))
         # cbFI and the two cbInpaintingPyramid blocks
         self.cb_fi_rows = fi_constants(self.g)
         fi_cb = uniform_members('fi_interpolate')
@@ -532,20 +550,24 @@ class Chain:
                       {'r_dilated_motion_vectors': 'dilated_motion_vectors', 'r_dilated_depth': 'dilated_depth',
                        'r_current_interpolation_source': 'cur_color', 'r_input_distortion_field': 'distortion_field',
                        'rw_reconstructed_depth_interpolated_frame': 'reconstructed_depth_interpolated_frame', 'cb0': cb}, src=FI_CPP + ':1250')
-        self.dispatch('fi_game_motion_vector_field' + ('_edgefield' + ('_stillfield' if self.stillfield else '') if self.edgefield else ''), (rgx, rgy),
+        # FSR_OVCLEAN=1: both field passes as their *_ov variants (ffx-ovclean.patch), the previous frame from the saves where
+        # a filter tap lies on a mark
+        ov = '_ov' if self.ovclean else ''
+        self.dispatch('fi_game_motion_vector_field' + ('_edgefield' + ('_stillfield' if self.stillfield else '') if self.edgefield else '') + ov, (rgx, rgy),
                       {'r_dilated_motion_vectors': 'dilated_motion_vectors', 'r_dilated_depth': 'dilated_depth',
                        'r_previous_interpolation_source': 'prev_color', 'r_current_interpolation_source': 'cur_color',
                        'r_input_distortion_field': 'distortion_field', 'rw_game_motion_vector_field_x': 'game_motion_vector_field_x',
-                       'rw_game_motion_vector_field_y': 'game_motion_vector_field_y', 'cb0': cb}, label='fi_game_motion_vector_field',
-                      src=FI_CPP + ':1251')
+                       'rw_game_motion_vector_field_y': 'game_motion_vector_field_y', 'cb0': cb, **self.ov_field_binds()},
+                      label='fi_game_motion_vector_field', src=FI_CPP + ':1251')
         self.pyramid('fi_compute_game_vector_field_inpainting_pyramid', 'game',
                      {'r_game_motion_vector_field_x': 'game_motion_vector_field_x', 'r_game_motion_vector_field_y': 'game_motion_vector_field_y'},
                      FI_CPP + ':1193-1215, :1253')
-        if self.of != 'off': self.dispatch('fi_optical_flow_vector_field', (ogx, ogy),
+        if self.of != 'off': self.dispatch('fi_optical_flow_vector_field' + ov, (ogx, ogy),
                       {'r_optical_flow': 'optical_flow', 'r_optical_flow_confidence': 'confidence', 'r_dilated_depth': 'dilated_depth',
                        'r_previous_interpolation_source': 'prev_color', 'r_current_interpolation_source': 'cur_color',
                        'rw_optical_flow_motion_vector_field_x': 'optical_flow_motion_vector_field_x',
-                       'rw_optical_flow_motion_vector_field_y': 'optical_flow_motion_vector_field_y', 'cb0': cb}, src=FI_CPP + ':1255')
+                       'rw_optical_flow_motion_vector_field_y': 'optical_flow_motion_vector_field_y', 'cb0': cb, **self.ov_field_binds()},
+                      label='fi_optical_flow_vector_field', src=FI_CPP + ':1255')
         if self.hold:
             # FSR_HOLD=1: the gate's depth part, one bit per render texel, two words per group of 8 x 8
             self.res['hold_gate'] = ref.Buf(bytes(4 * hold_gate_words(rw, rh)))
@@ -592,7 +614,9 @@ class Chain:
             # floats, previous and current mean luma), rows of the grid's width rounded up to 64 words (tools/fsr/light.comp)
             lgw, lgh = cd(dw, 16), cd(dh, 16)
             if not self.lightz: self.res['light'] = ref.Buf(bytes(4 * light_words(dw, dh, rw, rh, False)))   # with it: made before the mask
-            self.dispatch('light', (lgw, lgh), {'prev_color': 'prev_color', 'cur_color': 'cur_color', 'rw_light': 'light'},
+            # FSR_OVCLEAN=1 (ovclean=True): light_ov, the previous frame inside LPZ's rectangles from the saves under them
+            self.dispatch('light' + ('_ov' if self.ovclean else ''), (lgw, lgh),
+                          dict({'prev_color': 'prev_color', 'cur_color': 'cur_color', 'rw_light': 'light'}, **self.ov_binds()),
                           'light', 'tools/fsr/light.comp (FSR_LIGHT=1)', push=[dw, dh, lgw, lgh, (lgw + 63) & ~63, 2])
             sb = {'r_light': 'light'}
         self.dispatch('fi_interpolate' + hud + hp + ('_edge' if self.edge else '') + ('_shadow' if self.shadow else '') + ('_hold' if self.hold else '') + ('_shade' if self.shade else '') + ('_lightz' + ('_slide' if self.slide else '') if self.lightz else '_light' if self.light else ''), (dgx, dgy),
@@ -617,13 +641,26 @@ class Chain:
             # block) and pxl_apply_band (the band rule where one sample lies off screen)
             mw, mh = dw // 4, dh // 4
             self.img('pxl_mean', 'rgba16f' if self.pxband else 'rg16f', size=(2 * mw if self.pxband else mw, mh))
-            self.dispatch('pxl_mean_rgb' if self.pxband else 'pxl_mean', (cd(mw, 8), cd(mh, 8)), {'prev_color': 'prev_color', 'cur_color': 'cur_color', 'rw_pxl_mean': 'pxl_mean'},
+            # FSR_OVCLEAN=1 (ovclean=True): pxl_mean[_rgb]_ov, the previous frame inside LPZ's rectangles from the saves;
+            # pxl_apply_hud_ov (pxl_apply_band_hud_ov), which also reads the kept HUD coverage and leaves pixels alone whose
+            # previous-frame sample lies on LPZ's box (ov_mark.comp's marks in hud_prev)
+            self.dispatch(('pxl_mean_rgb' if self.pxband else 'pxl_mean') + ('_ov' if self.ovclean else ''), (cd(mw, 8), cd(mh, 8)),
+                          dict({'prev_color': 'prev_color', 'cur_color': 'cur_color', 'rw_pxl_mean': 'pxl_mean'}, **self.ov_binds()),
                           'pxl_mean', 'tools/fsr/pxl_mean.comp (FSR_PXLIGHT=1)', push=[dw, dh, mw, mh, 4, 0])
-            self.dispatch('pxl_apply' + ('_band' if self.pxband else '') + hud, (cd(dw, 8), cd(dh, 8)),
+            self.dispatch('pxl_apply' + ('_band' if self.pxband else '') + hud + ('_ov' if self.ovclean else ''), (cd(dw, 8), cd(dh, 8)),
                           dict({'prev_color': 'prev_color', 'cur_color': 'cur_color', 'game_motion_vector_field_x': 'game_motion_vector_field_x',
                                 'game_motion_vector_field_y': 'game_motion_vector_field_y', 'disocclusion_mask': 'disocclusion_mask',
-                                'pxl_mean': 'pxl_mean', 'rw_output': 'output'}, **({'hud_layer': 'hud_layer'} if self.hud else {})),
+                                'pxl_mean': 'pxl_mean', 'rw_output': 'output'}, **({'hud_layer': 'hud_layer'} if self.hud else {}),
+                               **({'hud_prev': 'hud_prev'} if self.ovclean else {})),
                           'pxl_apply', 'tools/fsr/pxl_apply.comp (FSR_PXLIGHT=1)', push=[dw, dh, rw, rh, mw, mh])
+
+    def ov_binds(self):
+        """FSR_OVCLEAN=1: the saves' bindings of light_ov and pxl_mean[_rgb]_ov (none without the option)"""
+        return {'save_ov': 'save_ov', 'save_mn': 'save_mn'} if self.ovclean else {}
+
+    def ov_field_binds(self):
+        """FSR_OVCLEAN=1: the marks' and the saves' bindings of the two field passes' *_ov variants (ffx-ovclean.patch)"""
+        return {'r_ov_marks': 'hud_prev', 'r_ov_save_a': 'save_ov', 'r_ov_save_b': 'save_mn'} if self.ovclean else {}
 
     def pyramid(self, kernel, key, reads, src, label=None):
         """One SPD pass into the inpainting pyramid. The SDK has one pyramid resource for both (FI .cpp:413): the game

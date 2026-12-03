@@ -94,6 +94,20 @@
 #                 stands still on screen or moves with a vehicle while the ground moves with the game's vectors), the pixel
 #                 takes the blend of the two weighted by the side it is on, told per pixel by the frames' light ratio along
 #                 the whole vector (stream-measure.md, "The light of the place, per pixel (FSR_PXLIGHT=1)").
+#                 FSR_OVCLEAN=1 (with FSR_HUDPREV=1 FSR_EDGEFIELD=1 FSR_STILLFIELD=1; not with FSR_HOLD=1, FSR_SHADOW=1 or
+#                 FSR_SHADE=1): the previous frame, which is on screen while the list runs, is not written under LPZ's
+#                 boxes: no restore of the pixels under the counter and menu at the list's start and no second drawing
+#                 of them at its end (mklsfg.py's PREV_OVERLAY), so the box no longer vanishes or tears for the list's 6
+#                 to 7 ms. tools/fsr/ov_mark.comp (two passes, one per box,
+#                 before FSR's passes) marks in the kept HUD coverage where the frame differs from the clean pixels saved
+#                 under the boxes; fi_interpolate_*_hudprev leaves the previous frame's taps there out, pxl_apply runs as
+#                 pxl_apply[_band]_hud_ov, which leaves pixels alone whose previous-frame sample lies there, and light and
+#                 pxl_mean as light_ov and pxl_mean[_rgb]_ov, which read the previous frame inside the boxes' rectangles
+#                 from those saves, and fi_game_motion_vector_field and fi_optical_flow_vector_field as
+#                 fi_game_motion_vector_field_edgefield_stillfield_ov and fi_optical_flow_vector_field_ov
+#                 (tools/fsr/ffx-ovclean.patch), which filter the previous frame from the saves where a tap lies on a mark,
+#                 so their decisions are the restore's (stream-measure.md, "The counter box without a restore"). Two passes
+#                 more, five kernels swapped, no image.
 #                 FSR_SHADOW=1 (with FSR_HUDFALL=1 and the optical flow) runs tools/fsr/shadow_luma.comp (the previous
 #                 frame's luma levels 3 and 4, from the previous display buffer, every list) and tools/fsr/shadow_decide.comp
 #                 before the interpolation, once per history variant (the current luma is the variant's own pyramid):
@@ -227,6 +241,13 @@ assert not GATE or CLEAR, 'FSR_GATE=1 needs FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy
 CUT = os.environ.get('FSR_CUT', '') not in ('', '0')      # FSR_CUT=1: the gate shows the current frame at a camera cut too
 assert os.environ.get('FSR_CUT', '') in ('', '0', '1'), 'FSR_CUT: 1, 0 or nothing'
 assert not CUT or GATE, 'FSR_CUT=1 needs FSR_GATE=1'
+OVCLEAN = os.environ.get('FSR_OVCLEAN', '') not in ('', '0')  # FSR_OVCLEAN=1: the previous frame on screen not written (ov_mark.comp)
+assert os.environ.get('FSR_OVCLEAN', '') in ('', '0', '1'), 'FSR_OVCLEAN: 1, 0 or nothing'
+assert not OVCLEAN or HUDPREV, 'FSR_OVCLEAN=1 needs FSR_HUDPREV=1 (the kept HUD coverage the box is marked in, read by fi_interpolate_*_hudprev)'
+assert not OVCLEAN or STILLFIELD, \
+    'FSR_OVCLEAN=1 needs FSR_EDGEFIELD=1 FSR_STILLFIELD=1 (the game vector field\'s *_ov kernel is built on fi_game_motion_vector_field_edgefield_stillfield)'
+assert not OVCLEAN or not (HOLD or SHADOW or SHADE), \
+    'FSR_OVCLEAN=1 is not built with FSR_HOLD=1, FSR_SHADOW=1 or FSR_SHADE=1 (their fi_interpolate reads the previous frame\'s own pixels, unchecked against the box)'
 passes.clear(); del images[3:]; CAP = []
 # formats LPZ has no use for; the numbers are the hardware's (GFX10_FORMAT_* in Mesa's gfx10-rsrc.json)
 FMT_R8UI = 5; BPP[FMT_R8UI] = 1                            # 8_UINT: FSR's luma
@@ -264,7 +285,17 @@ def block(name, values):                                   # a constant buffer o
 LEVELS = 7
 CB_OF = lambda level=0, tf=0, lo=0.0, hi=1000.0: struct.pack('<iiIIIIff', W, H, level, LEVELS, 100, tf, lo, hi).ljust(48, b'\0')
 
-PB(0, 0, OVX, OVY, OVW_, OVH_, SAVE_OV, GAME_PREV); PB(0, 0, MNX, MNY, MNW_, MNH_, SAVE_MN, GAME_PREV)   # previous frame clean again
+if not OVCLEAN:
+    PB(0, 0, OVX, OVY, OVW_, OVH_, SAVE_OV, GAME_PREV); PB(0, 0, MNX, MNY, MNW_, MNH_, SAVE_MN, GAME_PREV)   # previous frame clean again
+else:
+    # FSR_OVCLEAN=1: the previous frame is on screen while this list runs (the game's frame k is shown while the frame
+    # between k and k + 1 is made). Without the option the two copies put the clean pixels back under LPZ's counter and
+    # menu, and mklsfg.py's tail draws both again at the end: for the 6 to 7 ms of FSR's list the box is gone from the frame
+    # on screen, and a refresh that scans its rows meanwhile shows no box or half of one. So neither happens here (mklsfg's
+    # PREV_OVERLAY), and FSR's passes see the frame as shown: ov_mark.comp (below, in the FG branch) marks where it differs
+    # from the saved pixels in the kept HUD coverage, which the HUD-aware passes leave out (stream-measure.md, "The counter
+    # box without a restore").
+    PREV_OVERLAY = False
 BORDER_PASSES = []
 if BORDER:
     # FSR_BORDER=repair: before anything reads the frames, both game display buffers get their outer two rows and columns
@@ -506,7 +537,8 @@ else:
                            **({'shadow': True} if SHADOW else {}), **({'shade': True} if SHADE else {}),
                            **({'edgefield': True} if EDGEFIELD else {}), **({'light': True} if LIGHT else {}), **({'lightz': True} if LIGHTZ else {}),
                            **({'slide': True} if SLIDE else {}), **({'stillfield': True} if STILLFIELD else {}), **({'pxlight': True} if PXLIGHT else {}),
-                           **({'prevzh': PREVZH} if PREVZH else {}), **({'pxband': True} if PXBAND else {}))
+                           **({'prevzh': PREVZH} if PREVZH else {}), **({'pxband': True} if PXBAND else {}),
+                           **({'ovclean': True} if OVCLEAN else {}))
         # constants: cbOF per level and cbOF_SPD (the optical flow above reads slots 0..7), cbFI, the two
         # cbInpaintingPyramid, the counters. Every block packed by fichain; with fichain's defaults its cbOF are this
         # file's CB_OF, which the console has run.
@@ -562,6 +594,30 @@ else:
             HW2, HH2 = W // 2, H // 2
             RES['hud_prev'] = HUD_KEPT = named(IMG(2048, HH2, FMT_R8, lin=True), 'hud_previous', HW2, HH2, x=0, y=0, step=2,
                                                space='display', kind='r8', resource=-22)
+        OV_PASSES = []
+        if OVCLEAN:
+            # FSR_OVCLEAN=1: LPZ's counter box and menu panel stay in the previous frame (no restore above), and ov_mark.comp
+            # marks, one pass a rectangle, where that frame differs from the clean pixels mklsfg.py's tail saved under them
+            # (SAVE_OV, SAVE_MN: images 1 and 2, as the tail and the restore address them) in the kept HUD coverage that
+            # hud_keep wrote at the end of the list before, before any FSR pass reads it. Both frames through a descriptor of
+            # the display's format (the save images are RGBA8 images of the sequence, so 2:10:10:10 in HDR: lsfg_build.h).
+            oj = json.load(open(os.path.join(FSR_DIR, 'ov_mark.json')))
+            assert not oj['rejected'] and oj['push_bytes'] == 24 and [b['kind'] for b in oj['bindings']] == ['texture', 'texture', 'image'], \
+                (oj['rejected'], oj['push_bytes'])
+            EXTRA['fsr_ov_mark'] = (6, [b['vk'] for b in oj['bindings']])
+            assert (images[SAVE_OV]['w'], images[SAVE_OV]['h'], images[SAVE_MN]['w'], images[SAVE_MN]['h']) == (OVW_, OVH_, MNW_, MNH_)
+            # light_ov and pxl_mean[_rgb]_ov read the previous frame inside the rectangles from the saves: fichain's 'save_ov',
+            # 'save_mn'; their rectangles are compiled in (tools/fsr/build.py's OV_RECTS, fichain's), so they must be these
+            assert fichain.OV_RECTS == ((OVX, OVY, OVW_, OVH_), (MNX, MNY, MNW_, MNH_)), (fichain.OV_RECTS, 'mklsfg.py: OVX.., MNX..')
+            # and they take one rectangle's save for a whole tile of 32 x 32 display pixels (pxl_mean's group; light's block is
+            # 16 x 16): no tile may touch both
+            ta, tb = [(x // 32, y // 32, (x + w - 1) // 32, (y + h - 1) // 32) for x, y, w, h in fichain.OV_RECTS]
+            assert ta[2] < tb[0] or tb[2] < ta[0] or ta[3] < tb[1] or tb[3] < ta[1], 'a 32 x 32 tile touches both of LPZ\'s boxes'
+            RES['save_ov'], RES['save_mn'] = SAVE_OV, SAVE_MN
+            for rx, ry, rw_, rh_, save in ((OVX, OVY, OVW_, OVH_, SAVE_OV), (MNX, MNY, MNW_, MNH_, SAVE_MN)):
+                OV_PASSES.append(len(passes))
+                passes.append(dict(k=K('fsr_ov_mark'), gx=cd(((rx + rw_ - 1) >> 1) - (rx >> 1) + 1, 8), gy=cd(((ry + rh_ - 1) >> 1) - (ry >> 1) + 1, 8),
+                                   binds=[T(GAME_PREV), T(save), S(HUD_KEPT)], mode=2, push=[rx, ry, rw_, rh_, HW2, HH2]))
         if SHADOW:
             # FSR_SHADOW=1: shadow_decide's words, a buffer to both kernels (fichain's ref.Buf 'still_shadow'), here a linear
             # R32UI image read raw (LPZ's 'B' binding of an image: its address and size), whose rows are the grid's rows
@@ -695,17 +751,18 @@ else:
             return passes[-1]
         def light_pass(e):
             """FSR_LIGHT=1: both frames' light from the display buffers (light.comp), in every list (mode 2), after the border
-            repair, before fi_interpolate reads it."""
-            j = json.load(open(os.path.join(FSR_DIR, 'light.json')))
+            repair, before fi_interpolate reads it. FSR_OVCLEAN=1: light_ov, which also reads the saves under LPZ's boxes."""
+            j = json.load(open(os.path.join(FSR_DIR, e['name'] + '.json')))
             assert not j['rejected'] and j['push_bytes'] == 24, (j['rejected'], j['push_bytes'])   # six push dwords, as hud_window
-            EXTRA['fsr_light'] = (6, [b['vk'] for b in j['bindings']])
+            EXTRA['fsr_' + e['name']] = (6, [b['vk'] for b in j['bindings']])
             assert e['push'] == [W, H, LGW, cd(H, 16), LPW, 2], e['push']   # its rows (FSR_LIGHTZ's gate rows follow them)
             b_ = []
             for b in j['bindings']:
                 r = e['binds'][b['name']]
-                if b['kind'] == 'texture': assert r in ('prev_color', 'cur_color'); b_.append(T(GAME_PREV if r == 'prev_color' else GAME_CUR))
+                if b['kind'] == 'texture': assert r in ('prev_color', 'cur_color', 'save_ov', 'save_mn'); b_.append(T(RES[r]))
                 else: assert b['kind'] == 'buffer' and r == 'light'; b_.append(('B', LIGHT_BUF))
-            passes.append(dict(k=K('fsr_light'), gx=e['groups'][0], gy=e['groups'][1], binds=b_, mode=2, push=list(e['push'])))
+            assert len(b_) == len(e['binds'])
+            passes.append(dict(k=K('fsr_' + e['name']), gx=e['groups'][0], gy=e['groups'][1], binds=b_, mode=2, push=list(e['push'])))
             return passes[-1]
         def own_pass(e):
             """A kernel of this directory with six push dwords (FSR_PXLIGHT=1's pxl_mean, pxl_apply), in every list (mode 2):
@@ -732,7 +789,7 @@ else:
                 pending.append(e['resource']); continue
             clears(pending)
             BY_LABEL[e['label']] = (e, shadow_passes(e) if e['name'] == 'shadow_decide' else shadow_luma(e) if e['name'] == 'shadow_luma'
-                                    else light_pass(e) if e['name'] == 'light' else own_pass(e) if e['name'].startswith('pxl_') else console(e))
+                                    else light_pass(e) if e['name'] in ('light', 'light_ov') else own_pass(e) if e['name'].startswith('pxl_') else console(e))
         assert not pending
         CHAIN = [dict(kernel=kernels[q['k']]['sid'], groups=[q['gx'], q['gy']]) for q in passes if q['mode'] == 2]
         COPYINFO = None
@@ -782,6 +839,7 @@ else:
                 if HUDPREV: f.write('/* FSR_HUDPREV=1: the previous frame\'s HUD coverage kept (hud_keep.comp, ffx-hudprev.patch) */\n#define FSR_SEQ_HUDPREV 1\n')
                 if HUDFALL: f.write('/* FSR_HUDFALL=1: the current pixel where one frame is on the HUD, the other off screen (ffx-hudfall.patch) */\n#define FSR_SEQ_HUDFALL 1\n')
                 if SHADOW: f.write('/* FSR_SHADOW=1: still content under moving vectors decided per block (shadow_decide.comp, ffx-shadow.patch) */\n#define FSR_SEQ_SHADOW 1\n')
+                if OVCLEAN: f.write('/* FSR_OVCLEAN=1: the previous frame on screen not written; LPZ\'s box marked in the kept HUD coverage (ov_mark.comp) */\n#define FSR_SEQ_OVCLEAN 1\n')
             COPYINFO = dict(images=CP_IMG, control=CP_CTL, passes=CP_PASS, size=[RW, RH])
             if FEED: COPYINFO.update(feed=True, alias=CP_ALIAS, fed='game_vectors', flip=None if PREVZH else 'flip_vectors')
         GATE_PASS = None
@@ -1089,6 +1147,8 @@ else:
         if HUDPREV: INFO['hud']['previous'] = dict(image='hud_previous', block=2, size=[HW2, HH2], keep_pass=HUDKEEP_PASS, pairs='hud_previous_pairs',
                                                    bits='byte (x, y): kept texel (4x + i, y) this frame bit 2i, as read bit 2i + 1')   # absent without it
         if HUDFALL: INFO['hud']['fallback'] = 1          # FSR_HUDFALL: fi_interpolate_atlas_hudfall (absent without it)
+        if OVCLEAN: INFO['ovclean'] = dict(passes=OV_PASSES, mark=191, rects=[[OVX, OVY, OVW_, OVH_], [MNX, MNY, MNW_, MNH_]],   # FSR_OVCLEAN (absent without it)
+                                           kernels=[p['name'] for p in rec.recorded if p['label'] in ('fi_game_motion_vector_field', 'fi_optical_flow_vector_field', 'light', 'pxl_mean', 'pxl_apply')])
         if SCREENCAP: INFO['hud']['screen'] = dict(step=STEP, size=[SW, SH])   # only then: other manifests stay as they were
         if SCREENCAP: INFO['capture'] = 'screen'
         if PREVZ: INFO['prevz'] = dict(size=[KW, KH], block=2, passes=PREVZ_PASSES, fmt='rgba16f: vector uv (x, y), nearest depth, farthest depth',

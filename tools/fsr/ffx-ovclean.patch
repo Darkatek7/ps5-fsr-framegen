@@ -1,0 +1,113 @@
+Changes to AMD FidelityFX SDK v2.4.0's FSR shader sources (MIT, see the SDK's docs/license.md), on top of
+ffx-glslang.patch. tools/fsr/build.py applies this to the SDK only for the groups "fiefsov" and "fiov" (FSR_OVCLEAN=1);
+it applies with and without ffx-edgefield.patch and ffx-stillfield.patch, which touch other files.
+
+The previous frame without LPZ's counter box and menu panel, for fi_game_motion_vector_field and
+fi_optical_flow_vector_field. With FSR_OVCLEAN=1 the list no longer restores the previous display frame under LPZ's two
+rectangles before FSR reads it (the restore and the redraw at the end of the list made the box flicker and tear); the
+frame keeps the box. tools/fsr/ov_mark.comp marks, in the kept HUD coverage, where that frame differs from the clean
+pixels saved under the rectangles. fi_interpolate leaves such taps out as it does the previous frame's HUD
+(ffx-hudprev.patch), light.comp and pxl_mean.comp read the saves there, and this patch does the same for the one read of
+the previous frame in the two field passes, SamplePreviousBackbuffer (the luma ratio of an entry's priority, and
+ffx-stillfield.patch's colour test): without it an entry scattered from inside a rectangle carried the box up to half the
+motion outside it. Everything is behind FFX_FRAMEINTERPOLATION_OV_CLEAN, which gives each pass three more textures:
+r_ov_marks (the kept coverage), r_ov_save_a and r_ov_save_b (the saves), and needs the rectangles at the display size as
+FFX_FRAMEINTERPOLATION_OV_A and _B (int4: x, y, width, height). Without it the shaders preprocess to the same text.
+- SamplePreviousBackbuffer: where a tap of the bilinear filter lies on a marked texel (the rectangles tested first, by
+  arithmetic, so no fetch away from them), the filter is computed in the shader from the clean texels: inside a rectangle
+  the save, elsewhere the frame. Everywhere else it is the texture filter as before, so with no marks (the box off) the
+  passes compute what they computed without the option.
+
+diff --git a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h
+index 6d4d246..f971a40 100644
+--- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h
++++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h
+@@ -280,8 +280,56 @@ SamplerState s_LinearClamp FFX_DECLARE_SAMPLER(0);
+     {
+         return r_previous_interpolation_source[iPxPos].rgb;
+     }
++#if defined(FFX_FRAMEINTERPOLATION_BIND_SRV_OV_MARKS)
++    // FSR_OVCLEAN=1 (tools/fsr/ffx-ovclean.patch): the previous frame is the frame as it was shown, with LPZ's counter box
++    // and menu panel drawn into it inside the rectangles FFX_FRAMEINTERPOLATION_OV_A and _B (x, y, width, height at the
++    // display size). r_ov_marks is the kept HUD coverage at half the display size, in which tools/fsr/ov_mark.comp marked
++    // (0.75; the game's HUD is 1) where that frame differs from the clean pixels saved under the rectangles before the box
++    // was drawn, r_ov_save_a and r_ov_save_b.
++    Texture2D<FfxFloat32> r_ov_marks FFX_DECLARE_SRV(FFX_FRAMEINTERPOLATION_BIND_SRV_OV_MARKS);
++    Texture2D<FfxFloat32x4> r_ov_save_a FFX_DECLARE_SRV(FFX_FRAMEINTERPOLATION_BIND_SRV_OV_SAVE_A);
++    Texture2D<FfxFloat32x4> r_ov_save_b FFX_DECLARE_SRV(FFX_FRAMEINTERPOLATION_BIND_SRV_OV_SAVE_B);
++
++    FfxBoolean OvInRect(FfxInt32x2 iPos, FfxInt32x4 iRect)
++    {
++        return all(iPos >= iRect.xy) && all(iPos < iRect.xy + iRect.zw);
++    }
++    FfxBoolean OvMarked(FfxInt32x2 iPos)
++    {
++        const FfxFloat32 fMark = r_ov_marks[iPos >> 1];
++        return fMark > 0.6f && fMark < 0.9f;
++    }
++    // a texel of the previous frame as it was before the box was drawn: the save inside a rectangle, the frame elsewhere
++    FfxFloat32x3 OvCleanPreviousTexel(FfxInt32x2 iPos)
++    {
++        if (OvInRect(iPos, FFX_FRAMEINTERPOLATION_OV_A)) return r_ov_save_a[iPos - FFX_FRAMEINTERPOLATION_OV_A.xy].rgb;
++        if (OvInRect(iPos, FFX_FRAMEINTERPOLATION_OV_B)) return r_ov_save_b[iPos - FFX_FRAMEINTERPOLATION_OV_B.xy].rgb;
++        return r_previous_interpolation_source[iPos].rgb;
++    }
++#endif // #if defined(FFX_FRAMEINTERPOLATION_BIND_SRV_OV_MARKS)
+     FfxFloat32x3 SamplePreviousBackbuffer(FFX_PARAMETER_IN FfxFloat32x2 fUv)
+     {
++#if defined(FFX_FRAMEINTERPOLATION_BIND_SRV_OV_MARKS)
++        // The bilinear filter's four taps (texel centres at i + 0.5, clamped to the frame as s_LinearClamp is). Only where
++        // one of them lies on a marked texel, that is where the box changed the frame, the filter is computed here from the
++        // clean texels; everywhere else (no box drawn, or away from the rectangles, tested first without a fetch) it is the
++        // texture filter as before, so without marks the pass computes what it computed without the option.
++        const FfxInt32x2 iSize = DisplaySize();
++        const FfxFloat32x2 fPos = fUv * FfxFloat32x2(iSize) - 0.5f;
++        const FfxInt32x2 i0 = FfxInt32x2(floor(fPos));
++        const FfxInt32x4 a = FFX_FRAMEINTERPOLATION_OV_A, b = FFX_FRAMEINTERPOLATION_OV_B;
++        if ((all(i0 + 1 >= a.xy) && all(i0 < a.xy + a.zw)) || (all(i0 + 1 >= b.xy) && all(i0 < b.xy + b.zw)))
++        {
++            const FfxInt32x2 t00 = clamp(i0, FfxInt32x2(0, 0), iSize - 1), t11 = clamp(i0 + 1, FfxInt32x2(0, 0), iSize - 1);
++            const FfxInt32x2 t10 = FfxInt32x2(t11.x, t00.y), t01 = FfxInt32x2(t00.x, t11.y);
++            if (OvMarked(t00) || OvMarked(t10) || OvMarked(t01) || OvMarked(t11))
++            {
++                const FfxFloat32x2 f = fPos - FfxFloat32x2(i0);
++                return lerp(lerp(OvCleanPreviousTexel(t00), OvCleanPreviousTexel(t10), f.x),
++                            lerp(OvCleanPreviousTexel(t01), OvCleanPreviousTexel(t11), f.x), f.y);
++            }
++        }
++#endif
+         return r_previous_interpolation_source.SampleLevel(s_LinearClamp, fUv, 0).xyz;
+     }
+ #endif
+diff --git a/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_game_motion_vector_field_pass.hlsl b/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_game_motion_vector_field_pass.hlsl
+index 92e2216..44770e4 100644
+--- a/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_game_motion_vector_field_pass.hlsl
++++ b/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_game_motion_vector_field_pass.hlsl
+@@ -25,6 +25,11 @@
+ #define FFX_FRAMEINTERPOLATION_BIND_SRV_PREVIOUS_INTERPOLATION_SOURCE           2
+ #define FFX_FRAMEINTERPOLATION_BIND_SRV_CURRENT_INTERPOLATION_SOURCE            3
+ #define FFX_FRAMEINTERPOLATION_BIND_SRV_DISTORTION_FIELD                        4
++#if defined(FFX_FRAMEINTERPOLATION_OV_CLEAN) && FFX_FRAMEINTERPOLATION_OV_CLEAN
++#define FFX_FRAMEINTERPOLATION_BIND_SRV_OV_MARKS                                5
++#define FFX_FRAMEINTERPOLATION_BIND_SRV_OV_SAVE_A                               6
++#define FFX_FRAMEINTERPOLATION_BIND_SRV_OV_SAVE_B                               7
++#endif
+ 
+ #define FFX_FRAMEINTERPOLATION_BIND_UAV_GAME_MOTION_VECTOR_FIELD_X              0
+ #define FFX_FRAMEINTERPOLATION_BIND_UAV_GAME_MOTION_VECTOR_FIELD_Y              1
+diff --git a/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_optical_flow_vector_field_pass.hlsl b/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_optical_flow_vector_field_pass.hlsl
+index f029c7e..80ae40f 100644
+--- a/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_optical_flow_vector_field_pass.hlsl
++++ b/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_optical_flow_vector_field_pass.hlsl
+@@ -25,6 +25,11 @@
+ #define FFX_FRAMEINTERPOLATION_BIND_SRV_DILATED_DEPTH                           2
+ #define FFX_FRAMEINTERPOLATION_BIND_SRV_PREVIOUS_INTERPOLATION_SOURCE           3
+ #define FFX_FRAMEINTERPOLATION_BIND_SRV_CURRENT_INTERPOLATION_SOURCE            4
++#if defined(FFX_FRAMEINTERPOLATION_OV_CLEAN) && FFX_FRAMEINTERPOLATION_OV_CLEAN
++#define FFX_FRAMEINTERPOLATION_BIND_SRV_OV_MARKS                                5
++#define FFX_FRAMEINTERPOLATION_BIND_SRV_OV_SAVE_A                               6
++#define FFX_FRAMEINTERPOLATION_BIND_SRV_OV_SAVE_B                               7
++#endif
+ 
+ #define FFX_FRAMEINTERPOLATION_BIND_UAV_OPTICAL_FLOW_MOTION_VECTOR_FIELD_X      0
+ #define FFX_FRAMEINTERPOLATION_BIND_UAV_OPTICAL_FLOW_MOTION_VECTOR_FIELD_Y      1

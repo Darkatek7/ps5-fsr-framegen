@@ -8,7 +8,7 @@
 // texture would not fit fi_interpolate's descriptor table. One group of 32 threads (one wave, no TG_SIZE) a block: each
 // thread fetches two of the 64 texels of each frame, the sums meet in LDS. (One thread a block, with the 64 texels one
 // after another, took 2.1 ms on the console: run 78.)
-// Built by tools/fsr/build.py (group "hc") into out/fsr/light.*.
+// Built by tools/fsr/build.py (group "hc") into out/fsr/light.*; with LIGHT_OV into out/fsr/light_ov.* (FSR_OVCLEAN=1).
 #extension GL_EXT_samplerless_texture_functions : require
 layout(local_size_x = 32) in;
 layout(binding = 0) uniform texture2D prev_color;
@@ -17,6 +17,17 @@ layout(binding = 2, std430) writeonly buffer Light { uint light[]; } rw_light;
 // six push dwords (hud_window.comp says why six, every one used): display size, the grid's size, its row pitch in words,
 // the step between the texels taken (2)
 layout(push_constant) uniform Params { int dw, dh, gw, gh, pitch, step; } pc;
+#ifdef LIGHT_OV
+// FSR_OVCLEAN=1 (light_ov): the previous frame keeps LPZ's counter box and menu panel (no restore of
+// the frame on screen). Inside their rectangles OV_A and OV_B (tools/fsr/build.py's OV_RECTS, which tools/fsr/sequence.py
+// checks against mklsfg.py's OVX.. and MNX..) its pixels are read from the clean copies the list before saved under them
+// (SAVE_OV, SAVE_MN), so the light there is the clean frame's, as with the restore; a stale copy only misleads this
+// decision. Only a block that touches a rectangle takes that path (a branch the whole group takes alike); every other
+// one runs the plain code below, fetches and sums as without the option. The same sums in the same order either way.
+layout(binding = 3) uniform texture2D save_ov;
+layout(binding = 4) uniform texture2D save_mn;
+bool ov_meets(ivec4 r, ivec2 a0, ivec2 a1) { return all(lessThan(a0, r.xy + r.zw)) && all(greaterThan(a1, r.xy)); }
+#endif
 
 shared vec2 part[32];
 
@@ -25,6 +36,22 @@ void main() {
 	uint l = gl_LocalInvocationID.x;
 	vec2 sum = vec2(0.0);
 	// the 64 texels (the step is 2): x + (y & 2) / 2 and y + 1 for x and y multiples of the step below 16, two a thread
+#ifdef LIGHT_OV
+	// a block touches at most one rectangle (tools/fsr/sequence.py checks); there the frame and the save are both fetched and
+	// the save's texel taken inside the rectangle
+#define OV_SUM(SAVE, R) \
+	for (uint k = l; k < 64u; k += 32u) { \
+		int y = int(k / 8u) * pc.step, x = int(k % 8u) * pc.step; \
+		ivec2 p = min(t * 16 + ivec2(x + (y & 2) / 2, y + 1), ivec2(pc.dw - 1, pc.dh - 1)); \
+		vec3 a = texelFetch(prev_color, p, 0).rgb, s = texelFetch(SAVE, clamp(p - R.xy, ivec2(0), R.zw - 1), 0).rgb; \
+		vec3 b = texelFetch(cur_color, p, 0).rgb; \
+		a = all(greaterThanEqual(p, R.xy)) && all(lessThan(p, R.xy + R.zw)) ? s : a; \
+		sum += vec2(dot(a, vec3(0.2126, 0.7152, 0.0722)), dot(b, vec3(0.2126, 0.7152, 0.0722))); \
+	}
+	if (ov_meets(OV_A, t * 16, t * 16 + 16)) OV_SUM(save_ov, OV_A)
+	else if (ov_meets(OV_B, t * 16, t * 16 + 16)) OV_SUM(save_mn, OV_B)
+	else
+#endif
 	for (uint k = l; k < 64u; k += 32u) {
 		int y = int(k / 8u) * pc.step, x = int(k % 8u) * pc.step;
 		ivec2 p = min(t * 16 + ivec2(x + (y & 2) / 2, y + 1), ivec2(pc.dw - 1, pc.dh - 1));

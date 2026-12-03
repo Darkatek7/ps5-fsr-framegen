@@ -1,0 +1,44 @@
+#version 450
+// SPDX-License-Identifier: GPL-3.0-or-later
+// LPZ's counter box and menu panel in the previous frame, marked in the kept HUD coverage (FSR_OVCLEAN=1 of
+// tools/fsr/sequence.py; tools/fsr/stream-measure.md, "The counter box without a restore").
+// LPZ draws its FPS counter and its menu into every real frame at the end of the list (lpz/source/lsfg/mklsfg.py's tail:
+// the clean pixels under them saved into SAVE_OV and SAVE_MN first, then overlay.comp and menu.comp blend onto the frame).
+// The next list runs while that frame is on screen as the previous one. Upstream copies the saved pixels back into it at
+// the list's start so the generator reads a clean frame, and draws the box again at the end: with FSR's list of 6 to 7
+// ms the box is missing for every refresh that scans its rows in between (the owner's recording: 17 to 25% of the
+// frames without it, once torn). With FSR_OVCLEAN the frame on screen is not written there; instead this pass compares it,
+// inside one rectangle, with the clean pixels saved under it, and where any display pixel of a 2 x 2 block differs it
+// marks texel q of the kept coverage (hud_keep.comp's image, written at the end of the list before for exactly this
+// frame): fi_interpolate_*_hudprev then leaves the previous frame's taps there out, as it does on the game's own HUD of
+// that frame, pxl_apply_*_ov (pxl_apply.comp, PXL_OV) leaves pixels alone whose previous-frame sample lies there, and the
+// passes that read the previous frame only to decide (light_ov, pxl_mean[_rgb]_ov, and the two field passes' *_ov variants
+// of tools/fsr/ffx-ovclean.patch where a filter tap lies on a mark) read it there from the saves.
+// Where the counter is off and the menu closed the frames are equal and nothing is written: the list is then FSR's as
+// without the option. A stale save (the first list, a flip without a list) marks more, and the decisions read its pixels
+// for one list; the box itself is still never read. The mark is MARK, above fi_interpolate's 0.5 and below hud_keep's
+// 1.0, so pxl_apply and the field passes tell it apart from the game's HUD. Built by tools/fsr/build.py (group "hc") into
+// out/fsr/ov_mark.*.
+#extension GL_EXT_samplerless_texture_functions : require
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform texture2D prev_color;   // the previous frame as shown: the display buffer's own descriptor
+layout(binding = 1) uniform texture2D clean;        // the pixels under the rectangle before LPZ drew: texel (0, 0) = (rx, ry)
+layout(binding = 2, r8) uniform writeonly image2D kept;   // the kept HUD coverage, half the display's size
+// six push dwords, every one used (hud_window.comp says why six): the rectangle in display pixels and the kept image's size
+layout(push_constant) uniform Params { int rx, ry, rw, rh, kw, kh; } pc;
+const float MARK = 0.75;                             // stored as 191 of 255
+void main() {
+	const ivec2 r0 = ivec2(pc.rx, pc.ry), r1 = r0 + ivec2(pc.rw, pc.rh);   // the rectangle, its end exclusive
+	const ivec2 q = (r0 >> 1) + ivec2(gl_GlobalInvocationID.xy);
+	if (any(greaterThan(q, (r1 - 1) >> 1)) || q.x >= pc.kw || q.y >= pc.kh) return;
+	bool hit = false;
+	for (int j = 0; j < 2; j++)
+		for (int i = 0; i < 2; i++) {
+			const ivec2 p = 2 * q + ivec2(i, j);
+			if (any(lessThan(p, r0)) || any(greaterThanEqual(p, r1))) continue;
+			// both through a descriptor of the display's format (the save image is one in HDR too, lsfg_build.h): equal
+			// words load as equal values
+			if (texelFetch(prev_color, p, 0) != texelFetch(clean, p - r0, 0)) hit = true;
+		}
+	if (hit) imageStore(kept, q, vec4(MARK, 0.0, 0.0, 0.0));
+}

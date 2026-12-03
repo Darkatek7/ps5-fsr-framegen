@@ -10,6 +10,8 @@
 // that differs in colour and hardly in luma (a tail lamp's glow on the road). An RGBA16F image twice as wide: texel (2 m.x,
 // m.y) the previous frame's (ln(mean r + EPS), ln(mean g + EPS), ln(mean b + EPS), ln(mean luma + EPS)), texel (2 m.x + 1,
 // m.y) the current frame's. The luma value is the one the plain kernel stores, so pxl_apply's step rule is unchanged.
+// PXL_OV (FSR_OVCLEAN=1, pxl_mean_ov and pxl_mean_rgb_ov): the previous frame inside LPZ's two rectangles from the clean
+// copies saved under them (below).
 #extension GL_EXT_samplerless_texture_functions : require
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(binding = 0) uniform texture2D prev_color;
@@ -20,6 +22,17 @@ layout(binding = 2, rgba16f) uniform writeonly image2D rw_pxl_mean;
 layout(binding = 2, rg16f) uniform writeonly image2D rw_pxl_mean;
 #endif
 layout(push_constant) uniform Params { int dw, dh, mw, mh, blk, unused_guard; } pc;
+#ifdef PXL_OV
+// FSR_OVCLEAN=1 (pxl_mean_ov, pxl_mean_rgb_ov): the previous frame keeps LPZ's counter box and menu panel (no restore of
+// the frame on screen). Inside their rectangles OV_A and OV_B (tools/fsr/build.py's OV_RECTS, which tools/fsr/sequence.py
+// checks against mklsfg.py's OVX.. and MNX..) its pixels are read from the clean copies the list before saved under them
+// (SAVE_OV, SAVE_MN), so the light there is the clean frame's, as with the restore; a stale copy only misleads this
+// decision. Only a group's tile that touches a rectangle takes that path (a branch the whole group takes alike); every other
+// one runs the plain code below, fetches and sums as without the option. The same sums in the same order either way.
+layout(binding = 3) uniform texture2D save_ov;
+layout(binding = 4) uniform texture2D save_mn;
+bool ov_meets(ivec4 r, ivec2 a0, ivec2 a1) { return all(lessThan(a0, r.xy + r.zw)) && all(greaterThan(a1, r.xy)); }
+#endif
 
 const float EPS = 0.02;
 const int BLK = 4;   // a compile-time block: the 32 fetches unrolled and issued together (a loop over pc.blk waited on each
@@ -31,6 +44,22 @@ void main() {
 	ivec2 m = ivec2(gl_GlobalInvocationID.xy);
 	if (m.x >= pc.mw || m.y >= pc.mh || pc.unused_guard != 0 || pc.blk != BLK) return;
 	vec3 cp[BLK * BLK], cc[BLK * BLK];
+#ifdef PXL_OV
+	// a tile touches at most one rectangle (they lie far apart: tools/fsr/sequence.py checks); there the frame and the save
+	// are both fetched, every fetch issued together as below, and the save's texel taken inside the rectangle
+	const ivec2 g0 = ivec2(gl_WorkGroupID.xy) * (8 * BLK), g1 = g0 + 8 * BLK;
+#define OV_FETCH(SAVE, R) \
+	for (int j = 0; j < BLK; j++) \
+		for (int i = 0; i < BLK; i++) { \
+			ivec2 t = min(m * BLK + ivec2(i, j), ivec2(pc.dw - 1, pc.dh - 1)); \
+			vec3 a = texelFetch(prev_color, t, 0).rgb, s = texelFetch(SAVE, clamp(t - R.xy, ivec2(0), R.zw - 1), 0).rgb; \
+			cp[j * BLK + i] = all(greaterThanEqual(t, R.xy)) && all(lessThan(t, R.xy + R.zw)) ? s : a; \
+			cc[j * BLK + i] = texelFetch(cur_color, t, 0).rgb; \
+		}
+	if (ov_meets(OV_A, g0, g1)) OV_FETCH(save_ov, OV_A)
+	else if (ov_meets(OV_B, g0, g1)) OV_FETCH(save_mn, OV_B)
+	else
+#endif
 	for (int j = 0; j < BLK; j++)
 		for (int i = 0; i < BLK; i++) {
 			ivec2 t = min(m * BLK + ivec2(i, j), ivec2(pc.dw - 1, pc.dh - 1));

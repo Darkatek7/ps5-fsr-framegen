@@ -4486,3 +4486,135 @@ capture of the texture as read at the flip (`flip_vectors`) is left out.
   10.6 codes mean error without a shadow, int17 the same: the band rule does not act there). Run 90's night captures (the
   plate lamp's glow below the bumper) show it single, no capture covers the screen above the band at night while driving, and
   the h3 clip's most red frames (12.1 s) are a passing vehicle's lamps.
+
+## The counter box without a restore (FSR_OVCLEAN=1)
+
+LPZ's FPS counter (and its menu, when open) flickers with FSR's frame generation: in the owner's recording 17 to 25% of the
+frames show no box, once a torn one. The cause is LPZ's own list. Its tail saves the clean pixels under the two rectangles
+of the current frame (`SAVE_OV`, `SAVE_MN`), then draws the counter and the menu onto that frame. The next list runs while
+that frame is on screen as the previous one (`GAME_PREV`). It first copies the saves back into it (the restore, so that the
+generator reads a clean frame) and draws the box again only at its end. The FSR list takes 6 to 7 ms, so every refresh that
+scans the rectangles' rows in between shows the frame without the box, or half of it.
+
+### Two designs
+
+- **A, taken: no restore.** LPZ's rectangles in the frame on screen are no longer written. (int16's border repair still
+  rewrites that frame's outer two rows and columns, with the values the repair one list before gave them.) FSR reads the
+  frame with the box in it, and every pass that reads the previous frame is made to leave the box out. That takes two passes more, five kernels swapped and one SDK patch, and no
+  image.
+- **B, not taken: a clean copy.** The tail would copy the whole current frame before drawing the box, and FSR would read the
+  copy. That is exact and simple, but a 4K RGBA8 image is 31.9 MiB. Under the 256 MiB cut the images may take 220 MiB, and
+  int16's take 198.2 (21.75 MiB of headroom). So B needs a 288 MiB cut, which has never run on the console: 256 is the
+  largest proven, and a build with a 480 MiB cut once took the console down at a close (that cut or the SDK's
+  whole-page fault, never told apart). B also costs a full-screen copy every list in
+  place of two small ones.
+
+### How A works
+
+- `mklsfg.py`: `PREV_OVERLAY` (default `True`, the upstream list) leaves out the second drawing of counter and menu on
+  `GAME_PREV`. `sequence.py` sets it to `False` with `FSR_OVCLEAN=1` and leaves out the restore at the list's start.
+- `ov_mark.comp`, two passes (one per rectangle) before FSR's passes. Where any display pixel of a 2 x 2 block inside the
+  rectangle differs from its save (both read through a descriptor of the display's format), the pass writes 0.75 (191) into
+  the kept HUD coverage (`HUD_KEPT`, `FSR_HUDPREV`'s image). The list before wrote that image for exactly this frame. The
+  game's HUD there is 1.0, so a reader can tell the two apart. With the counter off and the menu closed nothing is marked.
+- The readers of the previous frame:
+  - `fi_interpolate_*_hudprev` leaves out the previous frame's taps on a mark, as it does on that frame's HUD (above 0.5;
+    no change).
+  - `pxl_apply[_band]_hud_ov` (`pxl_apply.comp`, `PXL_OV`) leaves a pixel alone whose previous-frame sample (its bilinear
+    footprint) touches a mark, 0.6 < v < 0.9.
+  - `light_ov`, `pxl_mean_ov` and `pxl_mean_rgb_ov` read the previous frame inside the rectangles from the saves. Only a
+    block or tile that touches a rectangle takes that path, a branch the whole group takes alike; everywhere else they run
+    the plain code. The sums are the same, in the same order.
+  - `fi_game_motion_vector_field_edgefield_stillfield_ov` and `fi_optical_flow_vector_field_ov` (`ffx-ovclean.patch`, build
+    groups `fiefsov` and `fiov`). Their one read of the previous frame, `SamplePreviousBackbuffer` (an entry's luma priority,
+    `FSR_STILLFIELD`'s colour test), computes the bilinear filter in the shader from clean texels (inside a rectangle the save,
+    elsewhere the frame), but only where one of its four taps lies on a mark. The rectangles are tested first, by arithmetic.
+    Everywhere else it is the texture filter as before. Registers as before: 48 and 64 VGPRs.
+- The rectangles are compiled in (`build.py`'s `OV_RECTS`, because `light` and `pxl_mean` use all six push dwords).
+  `sequence.py` asserts that they equal `mklsfg.py`'s `OVX, OVY, OVW_, OVH_` and `MNX, MNY, MNW_, MNH_`, and that no 32 x 32
+  tile touches both.
+- `FSR_OVCLEAN=1` needs `FSR_HUDPREV=1` (the marks' image) and `FSR_EDGEFIELD=1 FSR_STILLFIELD=1` (the field kernel is built
+  for int16's variant only). It is not built with `FSR_HOLD`, `FSR_SHADOW` or `FSR_SHADE`, whose `fi_interpolate` reads the
+  previous frame's own pixels unchecked against the marks.
+
+### The proof on the PC (`check-ovclean.py --selftest`, lavapipe, 3 minutes)
+
+The whole of int16 at 4K: synthetic textured scenes moving 48 to 240 display pixels a frame, the game's HUD layer (a static
+frame and a moving icon), the counter as `overlay.comp` draws it and the menu as `menu.comp` draws it. Six cases:
+
+1. left
+2. right and down
+3. menu and counter with a nearer object under the menu
+4. an object standing still on screen across the counter
+5. the same object across the counter's right edge, with the scene moving right
+6. a fast turn with int17's band rule (`FSR_PXBAND`)
+
+Each case runs `oracle` (clean previous frame, the option off), `neg` (the box left in, no restore, no marks), `ov` (the
+option), `twin` (the clean frame with `ov`'s marks and saves) and `nobox` (the clean frame, no marks, the option on).
+
+- `neg` shows the box outside the rectangles in every case: 2698 / 2686 / 21177 / 2651 / 712 / 5458 pixels off by more than
+  16 of 255.
+- **`ov` equals `twin` at every pass, bit for bit, in all six cases.** That is 29 snapshots of 15 passes (digests), the
+  generated frame included; only the border repair of the previous frame, which writes that frame itself, is left out of
+  the comparison. So no pixel of the box is read anywhere.
+- `light_ov` and `pxl_mean_ov` on the boxed frame are `light` and `pxl_mean` on the clean frame, bit for bit.
+- `nobox` equals `oracle` bit for bit in all six cases: without a box the option changes nothing.
+- **The cost**, `ov` against `oracle`, is the previous frame's taps on the box left out (the current frame alone there) and
+  the shader's own filter where a tap is marked. It is never more than twice the half vector plus 4 pixels from a rectangle:
+
+  | case | pixels over 16 | inside the rectangles | largest | differ at all |
+  |---|---|---|---|---|
+  | 1 | 0 | 0 | 1 | 139 |
+  | 2 | 0 | 0 | 1 | 374 |
+  | 3 | 5488 | 3814 | 181 | 113605 |
+  | 4 | 20 | 20 | 33 | 202 |
+  | 5 | 2060 | 2060 | 163 | 2581 |
+  | 6 | 13294 | 7949 | 190 | 13440 |
+
+- **Stale saves** (case 1, the current frame's pixels as saves, so both rectangles are marked whole): every pass equals
+  `twin` with those saves pasted into the clean frame, so the box is still never read. The picture differs from `oracle` in
+  593574 pixels, 586477 of them inside the rectangles, all within 52 pixels of one.
+- `pxl_apply` without its guard leaves 782 pixels over 16 in all cases: the guard is needed.
+- The proof is 8-bit only. The 10-bit path in HDR is untested on the PC: the saves as 2:10:10:10 and `ov_mark`'s
+  comparison through the display's format.
+- What the field passes carried before `ffx-ovclean.patch` (an earlier run of the proof, with twin's result of each
+  deciding pass given to `ov` in turn to name the carrier): `fi_game_motion_vector_field` read the box for an entry's
+  priority and `FSR_STILLFIELD`'s test, and wrote the entry half the motion away. In case 4, 237 pixels differed from `twin`
+  (largest 169); in case 5, 796 (largest 122), 62 of them outside the rectangle. With twin's field given to `ov`, both went
+  to 0. `fi_optical_flow_vector_field` has the same read and is patched the same way.
+
+### The build (int16 + `FSR_OVCLEAN=1`, ov2)
+
+- Without the option every build is byte for byte what it was. int16 (its defines with `FSR_CAP=pair`) is 5ac37d81... on
+  this tree and on 4ed8702, the manifest is equal, all 101 kernels are equal (two new ones beside them), and the normal
+  build is f5df9d52.
+- ov2: lists 2394 words against int16's 2453 (the restore's two copies and the two redraws gone, two `ov_mark` passes
+  added), 113 passes against 115, images 198.2 MiB, the sequence 202 MiB, the cut 256 MiB. listlint and its selftest (20
+  faults) pass, and `access.py` sees the new reads.
+- With `FSR_PXBAND=1` (ov2b): the sequence is 208 MiB.
+- ov2m, the capture sibling (`FSR_CAP=pair,gfield,ofield,light,pxlmean,pxl FSR_WIN=1152x160 FSR_WINY=880`): 3300 words, the
+  sequence 218 MiB. The window, display (960, 1456) to (2880, 1744), lies over the menu rectangle's lower 168 rows. There
+  `light_ov` and `pxl_mean_ov` read the saves, so a capture judges that a save equals the frame when nothing is drawn.
+- Code: 101204 bytes against 92756.
+- GPU time is not measured. `ov_mark` reads the two rectangles once (the restore copied them), and the field passes add a
+  rectangle test per sample away from the boxes.
+- `check-fg.py` judges an ov2m capture with the kernels without the option. These compute the same where nothing is marked,
+  so take captures with the counter off and the menu closed.
+
+### On the console (not run)
+
+- The first log line names `FSR_OVCLEAN=1`, and "LSFG lists:" says 2394 words.
+- Record at 60 Hz with the counter on (the console's recorder). The box should be in every frame, untorn. Do the same with
+  the menu open, then step through the menu.
+- Both HDR and SDR.
+- No failed check: the copy's ladder and every ten-second line in play all fresh.
+- "GPU our list" against int16's, standing and turning.
+- Captures with ov2m: counter off, menu closed, `check-fg.py --hdr`. `light` and `pxlmean` must pass inside the menu
+  rectangle too.
+- With the counter off and the menu closed, the dumped `hud_previous` must hold no 191. If it does, a save and the frame
+  differ when nothing is drawn (the copy's round trip, HDR's format), and the previous frame's taps are dropped under both
+  rectangles in every list.
+- The log's skipped lists, `skip(space= bad= idx= wait=)` in the per-second line, and the stumbles of the 30-second report:
+  the list after each is one with stale saves, which the proof says stays local.
+- The owner looks at the screen's left band at a fast turn with `FSR_PXBAND=1` (ov2b), where the previous frame's sample
+  lies under the counter.
