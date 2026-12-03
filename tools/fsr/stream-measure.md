@@ -4716,10 +4716,18 @@ subject has negative controls, kernels with one threshold or test changed, which
   threshold at 0.024, the kept coverage's at 0.75, the layer's last column and row left out) differ in 4617, 22619, 5509
   and 158 pixels.
 
-lavapipe runs the variants with a mip chain, as fichain does (the atlas kernels differ only in the pyramid's address,
-`check-atlas.py`). What this cannot show is that RADV's code rounds the same in both kernels; the new kernels evaluate
-the old expressions unchanged, only moved behind branches or into another pass, so ACO compiles the same arithmetic. The
-console's captures (below) are that test.
+lavapipe runs the variants with a mip chain, as fichain does; the atlas kernel the console runs
+(`fi_interpolate_atlas_hudfall_lightz_slide_hc`) has not run anywhere yet (`check-atlas.py` has no pair for it, nor for
+int18's own atlas kernel): perf1n's capture is its first test, as it was for int18's. What this cannot show either is that
+RADV's code rounds the same in both kernels; the new kernels evaluate the old expressions unchanged, only moved behind
+branches or into another pass, so ACO compiles the same arithmetic. The console's captures (below) are that test.
+
+The proof runs fichain's order; the console runs the injector's lists (`lsfg_pipe_ft.h`), checked by hand for perf1,
+perf1m and perf1n: `hud_coarse` after `ov_mark` (its box marks are in the kept coverage) and before the mask, the gate's
+pass and `hud_keep`; `pxl_band_hud_ov` right behind `pxl_apply_rgb_hud_ov` and before `gate_copy_cut` (at a camera cut the
+current frame, bit for bit); no other pass binds the memory of the coarse words (F2[0]) but the mask, `light_ov`,
+`fi_interpolate` and, in perf1n, the capture's copy of the light rows and its second run of `fi_interpolate`; the capture
+sections run `_hc` (perf1n) and both pxl passes (perf1m) again.
 
 ### Looked at, not changed
 
@@ -4730,6 +4738,9 @@ console's captures (below) are that test.
   MB, so at 0.2 ms they run at 300 to 370 GB/s, near the memory's limit; their registers do not decide. One pass for both
   would read the frames once, but light's 16 x 16 sums and pxl_mean's 4 x 4 means are rounded in another order then: not
   bit for bit.
+- `fi_interpolate`'s light rule (FSR_LIGHT, FSR_LIGHTZ, FSR_SLIDE): its reads of the light buffer sit behind its own tests
+  already (the motion over its threshold and not both samples off screen, then FSR's choice of samples; made exact in z3).
+  In a turn those tests hold at most pixels, and no cheaper test that is exact was found; looked at at that level only.
 - The clears (0.21 ms): each zeroes an image that FSR's scatter passes then write with atomics (FSR's own order,
   `ffx_frameinterpolation.cpp`), and the copy image's clear is what keeps stale vectors out. All needed as they are.
 
@@ -4765,7 +4776,9 @@ The first log line names `FSR_PXSPLIT=1`, `FSR_HUDCOARSE=1` and `FSR_OF=lite2` (
 `check-fg.py` on a capture of these: `interp` is judged with the kernel without HUD tests (as for every build with the HUD
 layer, it needs a window without HUD), `pxl` runs both of FSR_PXSPLIT's passes. Shown on the PC with the chain of perf1n's
 and perf1m's own manifests on run 62's drive-1 (a capture written as the injector writes one): `interp` 100% equal,
-`pxlmean` and `pxl` ok, and a block of 4 codes in `interpolated` or `pxlout` fails that stage and only that.
+`pxlmean` ok, `pxl` ok at 99.997% equal and at most 5 codes (the same with the old single pass in the chain: the check's
+unknown inputs at the window's edge), and a block of 4 codes in `interpolated` or `pxlout` fails that stage and only
+that.
 
 ### On the console (left to do)
 
@@ -4777,7 +4790,9 @@ and perf1m's own manifests on run 62's drive-1 (a capture written as the injecto
 - perf1p: the passes' own times (`check-prof.py`): `hud_coarse`, `fi_interpolate_*_hc`, `pxl_apply_rgb_hud_ov`,
   `pxl_band_hud_ov`.
 - perf1n and perf1m captures at a fast turn and while driving (`check-fg.py`: `interp`, `pxlmean`, `pxl` ok), with no HUD
-  element in the window (bottom centre).
+  element in the window (bottom centre). They exercise the path without HUD tests only; the coarse words are in no
+  capture.
+- perf1h is the only build that tests `hud_coarse`'s bits on the console, by the picture at the HUD.
 - perf1h: HUD captures at a fast turn (`check-hud.py`: the HUD left alone, as in c5) and screenshots of the minimap and the
   money display; the counter box whole (FSR_OVCLEAN's marks go through `hud_coarse`'s bit 1).
 - perf1l2 only if the owner wants the half millisecond at the price above.
