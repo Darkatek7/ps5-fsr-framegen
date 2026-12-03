@@ -219,7 +219,6 @@ PXLIGHT = os.environ.get('FSR_PXLIGHT', '') not in ('', '0')  # FSR_PXLIGHT=1: t
 PXBAND = os.environ.get('FSR_PXBAND', '') not in ('', '0')    # FSR_PXBAND=1: and its band rule where one sample lies off screen
 assert os.environ.get('FSR_PXBAND', '') in ('', '0', '1'), 'FSR_PXBAND: 1, 0 or nothing'
 assert not PXBAND or PXLIGHT, 'FSR_PXBAND=1 needs FSR_PXLIGHT=1 (pxl_apply_band is pxl_apply with the band rule)'
-fgcap.set_pxband(PXBAND)
 assert os.environ.get('FSR_PXLIGHT', '') in ('', '0', '1'), 'FSR_PXLIGHT: 1, 0 or nothing'
 assert not PXLIGHT or SEQ == 'fg', 'FSR_PXLIGHT=1 needs FSR_SEQ=fg'
 GATE = os.environ.get('FSR_GATE', '') not in ('', '0')    # FSR_GATE=1: no fresh copy, the current frame (gate_copy.comp)
@@ -491,6 +490,7 @@ else:
         import sys
         sys.path.insert(0, os.path.dirname(os.path.abspath(FSRT)))
         import fichain, fgcap
+        fgcap.set_pxband(PXBAND)                     # pxl_mean's format and size in fgcap's tables
         assert os.path.realpath(fichain.ref.FSR_DIR) == os.path.realpath(FSR_DIR), (fichain.ref.FSR_DIR, FSR_DIR)
         GSET = {k: tuple(v) if isinstance(v, list) else v for k, v in json.loads(os.environ.get('FSR_GAME') or '{}').items()}
         G = dict(fichain.GAME, **GSET)
