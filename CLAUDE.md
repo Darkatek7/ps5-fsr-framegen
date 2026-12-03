@@ -1024,7 +1024,12 @@ Still open before anything useful runs:
     14412, the turn 46610 -> 30284), on foot equal. int10m ran in run 92 (HDR, on foot: every stage ok, the console ran
     the guarded kernel, the list 6.8 ms). Not judged while driving yet. stream-measure.md, "At night in HDR, and the
     plain-blend guard (int10, runs 91 and 92)". int10 and int10m are built (`out/lpz_framegen_fsrtest_int10.elf`,
-    `..._int10m.elf`).
+    `..._int10m.elf`). **int11** (88775c9): `pxl_mean` with a compile-time block, the list 6.76 -> 6.2 ms (it took 0.64 to
+    0.73 ms; per pass with `FSR_PROF=1` in int10mp, run 92: `fi_interpolate` 2.1 / 2.7 ms standing / turning, the list
+    7.0 / 8.0). **int12** (21591e4): the guards by what FSR's picture is (a close single-step fit, FSR's picture on its
+    samples' segment, never pulled from a sample FSR took on the rule's own side): turn 30284 -> 25202, truck 14412 ->
+    10583 pixels over 8 codes, on foot equal or better, the night band still gone; int12m ran in run 92 (on foot, the
+    kernel equal to the PC's). stream-measure.md, "The guards by what FSR's picture is (int12, run 92)".
   - **The light rule gated by depth** (`FSR_LIGHTZ=1`, z4, 2026-12-02, PC only; stream-measure.md, "The light rule gated
     by depth (FSR_LIGHTZ=1, z4)"). z3's open case: one frame rejected beside an occluder, the light here still by
     coincidence, and the rule paints the occluder. fi_disocclusion_mask writes one bit per render texel (the current depth

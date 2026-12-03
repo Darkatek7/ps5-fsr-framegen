@@ -4219,7 +4219,7 @@ On run 90's nine HDR captures below the car (int8m's inputs, the rule run on the
 rule misfires at night: below the plate the lamp's glow on the road is a smooth light gradient, not a step, and the
 single-step model reads it as one and brightens a band about as wide as the plate (capture 3). Measure on window captures,
 where no true frame exists: places where both frames agree within 8 codes over 9 x 9 pixels, and among them the pixels the
-rule moves more than 16 codes away from the current frame while FSR's picture was within ("made off"). int9's rule: 2 to
+rule moves more than 16 codes away from the current frame while FSR's picture was within ("made off"). int9's rule: 0 to
 1253 a capture (capture 3 1253, captures 1 and 4 447 and 232).
 
 The guard: the rule mixes in only where FSR's picture is the plain blend of its two samples, w *= clamp(1 - max_c|O - (P +
@@ -4238,7 +4238,8 @@ true mid frame (pixels over 8 / over 24 codes):
 | bike140 | 8126 / 1956 | 3610 / 1598 | 3398 / 1649 |
 | h61, nf36, sh61, h25 (on foot) | 595811, 595839, 597905, 178097 | | 595643, 595934, 597446, 177781 |
 
-The truck and the turn keep less of int9's gain (there FSR's own rules had chosen a sample and int9 overruled them, mostly
+(int9's column is the earlier model's; the port's own int9 gives 23815 / 10064 / 10411 / 4438 / 3989.) The truck and the
+turn keep less of int9's gain (there FSR's own rules had chosen a sample and int9 overruled them, mostly
 for the better on these scenes); safety at night wins. The kernel on lavapipe gives 6434 where the port gives 6432 (car140).
 Tried on the same set and dropped: a bound on the raw ratios b/a and c/a (no effect), the samples' own luma ratio as the
 step (no effect), a fade towards places where the rule cannot act (no effect), and a one-sided form where FSR keeps one
@@ -4251,3 +4252,49 @@ away under another light. The rule does not touch them.
 On the console (run 92, int10m, HDR, on foot at the deck house at night): armed at t=36, the list 6.8 ms (mean of 98
 frames), one capture while turning with every stage ok (`pxl` 100% equal to int10's kernel, 99.996% to int9's: the console
 ran the guarded kernel).
+
+G swept on the same set (pixels over 8 codes; night: made off on captures 3 / 1): 0.5 car 6432, turn 30284, truck 14412,
+night 70 / 244; 0.75 5842, 25121, 9179, 125 / 290; 1.0 5672, 22502, 5587, 522 / 325. At 0.75 capture 3 already shows a faint
+band below the plate again: the price of the night fix was the guard's form, not one value of it.
+
+### Per pass, and pxl_mean made cheap (int10mp, int11, run 92)
+
+int10mp is int10m with `FSR_PROF=1` (on foot at the deck at night, lean barriers, so per-pass figures are a group's where
+no barrier ends a pass). Lists 6.96 ms standing (the idle camera), 8.02 ms turning: `fi_interpolate` 2.11 / 2.66,
+`pxl_mean` 0.64 / 0.73, the mask 0.53 / 0.49, the game vector field 0.46 / 0.81, inpainting 0.32 / 0.43, `pxl_apply`
+0.28 / 0.27, the game field's pyramid 0.28 / 0.26, reconstruct and dilate 0.25 / 0.24, the colour pyramid 0.22 / 0.23, the
+optical flow 1.09 / 1.12 a list (level 1's search 0.53 in a third of them), `light` 0.17, clears 0.20. `pxl_mean` looped
+over its block size from the push constants and waited on each of its 32 fetches in turn; with the block a compile-time 4
+the fetches are unrolled and in flight together (112 VGPRs, the same sums in the same order: on run 92's capture the new
+kernel equals the console's old one as the old kernel does). int11m at the same place: the list 6.2 ms against int10m's
+6.76 (`GPU our list`, means of about 320 frames).
+
+### The guards by what FSR's picture is (int12, run 92)
+
+Where int10's guard costs: on the turn scene's pixels that int9's unguarded rule got right and int10 does not, FSR's
+picture was a blend a little off centre (|O - (P + C) / 2| at 0.2 to 0.34 of the samples' difference, so the guard took
+half the weight), and behind the truck FSR had taken the sample of the wrong side. On capture 3's night band FSR had taken
+the current sample (1248 of 1253 pixels) and the rule, agreeing on the side (tC 0.83 to 0.92), pulled it 13% towards the
+bright previous sample, with b / a 0.77 and c / a 0.03: a smooth light only roughly fits one step. `pxl_apply` now:
+(1) the single-step fit within KC: w factor clamp(1 - |t1 + t2 - 1| / 0.5) in place of (1 - |t1 + t2 - 1|); (2) FSR's
+picture on the segment between its two samples, within 0.5 of their difference (in place of near its middle); (3) where
+FSR's picture lies beyond 0.7 of the way to one sample and tC is on that sample's side, the weight goes to 0 (smoothly,
+by 2 * 4 (t_O - 0.5)(tC - 0.5)). Pixels over 8 / over 24 codes off the true mid frame, int10 -> int12:
+
+| scene | int10 | int12 |
+|---|---|---|
+| car140tl (a turn) | 30284 / 5338 | 25202 / 4155 |
+| car140 | 6432 / 2217 | 5744 / 2138 |
+| car140cm | 7739 / 2597 | 6468 / 2195 |
+| truck140 | 14412 / 648 | 10583 / 221 |
+| bike140 | 3398 / 1649 | 3215 / 1607 |
+| h61, sh61, nf36, h25 | 595643, 597446, 595934, 177781 | 595509, 589438, 595854, 177802 |
+
+Night (made off on captures 3 / 1 / 4): 70 / 244 / 231 -> 70 / 344 / 232; capture 1's extra pixels are moved 13 codes
+(median) in int8's own dark patch, no band, the mean error against the current frame where both frames agree 3.82 either
+way. The day captures of runs 75 and 76: made off equal (0 to 8); on z1m-1 the shadow's doubled edge is single and even.
+KC = 0.25 made it blotchy there (the fit toggling with the ground's texture), and the first form of (3) (any O on the
+rule's side of the middle) lost the turn and the truck (44056, 33335). The kernel on lavapipe 5745 where the port gives
+5744 (car140). On the console (int12m, HDR, at the deck at night): armed at t=36, the list 6.2 to 6.4 ms, one capture
+while turning with `pxl` equal to int12's kernel in 99.997% (int11's 99.03%), the other stages ok (`gfield` inconclusive
+by the window's margin, as in run 91).
