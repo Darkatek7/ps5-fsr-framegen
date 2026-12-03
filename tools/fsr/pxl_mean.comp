@@ -14,19 +14,23 @@ layout(binding = 2, rg16f) uniform writeonly image2D rw_pxl_mean;
 layout(push_constant) uniform Params { int dw, dh, mw, mh, blk, unused_guard; } pc;
 
 const float EPS = 0.02;
+const int BLK = 4;   // a compile-time block: the 32 fetches unrolled and issued together (a loop over pc.blk waited on each
+                     // fetch in turn, 0.64 ms on the console in run 92); pc.blk must say the same
 
 float luma(vec3 c) { return 0.25 * c.r + 0.5 * c.g + 0.25 * c.b; }
 
 void main() {
 	ivec2 m = ivec2(gl_GlobalInvocationID.xy);
-	if (m.x >= pc.mw || m.y >= pc.mh || pc.unused_guard != 0) return;
-	float sp = 0.0, sc = 0.0;
-	for (int j = 0; j < pc.blk; j++)
-		for (int i = 0; i < pc.blk; i++) {
-			ivec2 t = min(m * pc.blk + ivec2(i, j), ivec2(pc.dw - 1, pc.dh - 1));
-			sp += luma(texelFetch(prev_color, t, 0).rgb);
-			sc += luma(texelFetch(cur_color, t, 0).rgb);
+	if (m.x >= pc.mw || m.y >= pc.mh || pc.unused_guard != 0 || pc.blk != BLK) return;
+	vec3 cp[BLK * BLK], cc[BLK * BLK];
+	for (int j = 0; j < BLK; j++)
+		for (int i = 0; i < BLK; i++) {
+			ivec2 t = min(m * BLK + ivec2(i, j), ivec2(pc.dw - 1, pc.dh - 1));
+			cp[j * BLK + i] = texelFetch(prev_color, t, 0).rgb;
+			cc[j * BLK + i] = texelFetch(cur_color, t, 0).rgb;
 		}
-	float n = float(pc.blk * pc.blk);
+	float sp = 0.0, sc = 0.0;
+	for (int k = 0; k < BLK * BLK; k++) { sp += luma(cp[k]); sc += luma(cc[k]); }   // the same order of sums as before
+	float n = float(BLK * BLK);
 	imageStore(rw_pxl_mean, m, vec4(log(sp / n + EPS), log(sc / n + EPS), 0.0, 0.0));
 }
