@@ -21,6 +21,9 @@
 #include "../gameguard.h"   /* is the game closing? (LPZ-Framegen 6ce95b6) */
 #include "../logkeep.h"     /* the previous session's log (LPZ-Framegen 3336d4c) */
 #include "quiet.h"          /* the wait before boot3 is sent again (LPZ-Framegen d79bc97) */
+#ifdef LPZ_FSR
+#include "gone.h"           /* and the old game gone from the kernel too (FSR build) */
+#endif
 typedef struct { uint32_t app_id; uint64_t u1; uint32_t app_type; char title_id[10]; char u2[0x3c]; } app_info_t;
 int sceKernelGetAppInfo(pid_t pid, app_info_t *info);
 int sceNotificationSend(int userId, bool isLogged, const char *payload);
@@ -111,7 +114,25 @@ int main(void) {
     }
     if (qw.seen) {
       const char *was = last > 0 ? STATE[lpz_game_state(last)] : "not known (it was open when the launcher started)";
+#ifdef LPZ_FSR
+      if (last > 0) was = lpz_pid_present(last) == 0 ? "gone" : lpz_game_leaving(last) ? "exiting" : STATE[lpz_game_state(last)];
+#endif
       snprintf(line, sizeof line, "cycle %d: no game for %d s in a row (t=%ld s; the game before, pid %d: %s)", ciclo, qw.quiet, now_s(), last, was); logf2(line);
+#ifdef LPZ_FSR
+      if (last > 0) {                               /* the old process gone from the kernel too, then 5 s more (gone.h) */
+        int after = -1, t = 0, again = 0;
+        for (; t < LPZ_GONE_MAX_S; t++, sleep(1)) {
+          if (find_game() > 0) { again = 1; break; }
+          if (lpz_pid_present(last) == 0) { after = t; break; }
+        }
+        for (int m = 0; !again && after >= 0 && m < LPZ_GONE_MARGIN_S; m++, t++) { sleep(1); if (find_game() > 0) again = 1; }
+        if (again) snprintf(line, sizeof line, "cycle %d: a game started while the one before (pid %d) was still leaving the kernel: no boot3 now (t=%ld s)", ciclo, last, now_s());
+        else if (after < 0) snprintf(line, sizeof line, "cycle %d: the game before, pid %d, still in the kernel after %d s: boot3 sent all the same (t=%ld s)", ciclo, last, t, now_s());
+        else snprintf(line, sizeof line, "cycle %d: the game before, pid %d, gone from the kernel %d s later; %d s waited (t=%ld s)", ciclo, last, after, t, now_s());
+        logf2(line);
+        if (again) continue;                        /* back to the quiet wait: that game runs without frame generation */
+      }
+#endif
     }
     int r = launch(elf_boot3, elf_boot3_end);
     snprintf(line, sizeof line, "cycle %d: boot3 launched rc=%d (t=%ld s)", ciclo, r, now_s()); logf2(line);
