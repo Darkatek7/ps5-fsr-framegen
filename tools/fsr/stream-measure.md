@@ -4042,14 +4042,18 @@ vehicle.
 
 The 36 vehicle scenes, int7 against int7 + `FSR_STILLFIELD` (all / below / shadow, the mean over nine scenes):
 
-| shape | int7 | + stillfield |
-|---|---|---|
-| car | 24074 / 5675 / 1693 | 12369 / 4940 / 1693 |
-| motorbike | 11133 / 2463 / 3931 | 8837 / 2259 / 3930 |
-| truck | 43949 / 8610 / 4594 | 34589 / 7712 / 4594 |
-| hull | 34414 / 8376 / 4064 | 15176 / 6849 / 4064 |
+| shape | int7 | + stillfield | the vehicle itself (char), int7 -> stillfield |
+|---|---|---|---|
+| car | 24074 / 5675 / 1693 | 12370 / 4941 / 1693 | 17068 -> 6098 |
+| motorbike | 11134 / 2463 / 3931 | 8838 / 2259 / 3930 | 4805 -> 2712 |
+| truck | 43950 / 8610 / 4595 | 34590 / 7712 / 4594 | 30823 -> 22361 |
+| hull | 34414 / 8376 / 4064 | 15176 / 6850 / 4064 | 22840 -> 5129 |
 
-Better in every one of the 36 scenes, worse in none. The car at 140 px with a 6 px slide: the rim 23598 -> 4932 pixels beyond
+The whole frame and the vehicle itself are better in every one of the 36 scenes (pixels over 24 codes and the mean
+error). Not every region: with the sideways slide (4 x -3 px) the area away from the shadow is worse by up to 298 pixels
+over 24 codes (truck; motorbike 290, car 80, hull 41) and the vehicle's outline by up to 158 (motorbike and truck at
+140 px), against thousands gained on the vehicle; in the scenes without that slide a region is worse by at most 4 pixels. (int7's numbers were run again
+for the vehicle region and equal the first run's in every region.) The car at 140 px with a 6 px slide: the rim 23598 -> 4932 pixels beyond
 24 codes (mean 31.1 -> 5.1), the whole frame 32745 -> 10243 (`out/keep/png/run89-c140s6-sf.png`: mid / int7 / stillfield /
 cur). With the vehicle nearer than the road (0.014, car and hull at 140 px): identical to int7. A pole 1.5 m before the
 still character (1.67 m), moving 1.3 times the fence's 61 px either way (`out/keep/run89/tpp.py`): the pole over the
@@ -4067,3 +4071,37 @@ A dry run of int8m's check on run 88's capture 8 (int7m's capture section is int
 
 Left: the lane dash broken at the shadow's lower edge (the light rule's block light), the band below the vehicle and the
 shadow's lower edge (each about a tenth of what the rim was).
+
+### The rule in HDR, and telling the two field kernels apart
+
+Neither test of the gfield stage can tell int8's field kernel from int7's: the rule against lavapipe and gfield_model
+both allow per-cell differences of a few percent (lavapipe's filter moves the low priorities), and the rule changes a few
+thousand cells at most; gfield_model, which models stock FSR, would even count those cells against a console that ran
+the rule. `check-fg.py`'s `field_variant` (with `FSR_VARIANT_DUMP` for a look) runs the kernel without the build's last
+option on the same inputs and, in the determined cells where the two hold different entries (a primary entry against
+none, or vectors more than 2 render pixels apart), asks which of the two the console agrees with (the primary bit, and
+the vector within one render pixel; the low priority is left out). Those cells are taken out of gfield_model when the
+manifest's kernel has the option.
+
+Run 75's and 76's twelve HDR captures while the owner drove the pickup in sun (`out/keep/cap/run75-g4brm-*`,
+`run76-z1m-*`; their consoles ran stock FSR's field kernel) were judged with a manifest naming FSR_EDGEFIELD and
+FSR_STILLFIELD (`out/keep/run89/fv/`, not in the repository): the two kernels differ in 334 to 8003 determined cells in
+ten of the twelve (0 in two), at render rows 978 to 1165, and the console agrees with the kernel without the rule in 100%
+of them and with the rule's in 0%: "the console ran the other one", as it should. With the console's field replaced in
+those cells by the PC's FSR_STILLFIELD output (run 76 capture 6, run 75 capture 2) it reads 100% and 0% the other way.
+That the console's own entries agree with the PC's kernel in 100% of those cells says the criterion does not see the
+filters' difference there. The check's self-test passes as before.
+
+So the rule fires in HDR while driving, on PQ-coded frames with the 0.06 colour step (`out/keep/png/run89-sf-run76-*.png`,
+`run89-sf-run75-*.png`, `run89-sf-montage.png`: the current frame's window and the cells tinted): on the exhausts in nine
+captures, in four of them on the bumper's lower edge and the plate's too, along a flank in three, and in run 75's capture 6
+(a bridge) only along the car's left flank (428 cells, the road's vector either way, 61 against 59 render pixels). Where it fires, the field holds a half vector of 0.4 to 3.6 render pixels (median, the
+car's) in place of the road's 50 to 93. The picture that gives in HDR is not computed: the PC chain would need int8's
+other kernels on captures of builds without them. On foot (run 88's int7m captures 3 and 8, with int8m's manifest) the
+two kernels differ in no determined cell.
+
+A window must hold the rim with room above it: a cell is determined only if every block that can land there is in the
+window, so its top |v|/2 rows (50 to 90 render rows while driving) are not judged. int8m's first build had its window at
+render row 1008 (as int7m's, for the band at the screen's bottom); the rim lay at rows 978 to 1165 in runs 75 and 76, so
+int8m is built again with `FSR_WINY=944` (as runs 75 and 76), which still reaches row 1232, below the band of
+FSR_EDGEFIELD at rows 1179 to 1227.

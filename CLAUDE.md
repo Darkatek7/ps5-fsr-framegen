@@ -103,7 +103,7 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   (`fgcap.py`), `FSR_CAP`/`FSR_WIN` choose the captured stages and window (`FSR_WINY`: the window's top render row), and `check-fg.py <folder> <manifest>`
   judges a capture stage by stage (`--selftest`: every injected fault fails its own stage; `FSR_VARIANT_DIR=<another
   build's kernel folder>` also tells which of two builds' `fi_interpolate` the console ran, `FSR_VARIANT_DUMP=<dir>` saves
-  both pictures). `FSR_HOOK=measure`
+  both pictures; the game vector field's kernel is told from the one without its last option by `field_variant`). `FSR_HOOK=measure`
   builds the experimental upscaler hook and injector diagnostics for recording the game's command buffer.
   The first measuring build read constants from execute-only game code and crashed. The revised hook keeps
   those constants in instructions and has passed a host execute-only test. `FSR_HOOK=marker` appends GPU markers
@@ -990,11 +990,16 @@ Still open before anything useful runs:
     inside the vehicle: its bottom, half the road's motion high, drawn as road (fi_game_motion_vector_field scatters the
     road from under the car half way into its outline with its current depth, nearer than the car's rear). The patch
     writes no primary where the current frame shows a thing standing still and not clearly farther, if the written
-    surface came out from behind it (the previous frame's colour at its vector differs). Better in all 36 scenes (pixels
-    over 24 codes: car 24074 -> 12369, motorbike 11133 -> 8837, truck 43949 -> 34589, hull 34414 -> 15176), equal with the
+    surface came out from behind it (the previous frame's colour at its vector differs). The whole frame better in all 36
+    scenes (pixels over 24 codes: car 24074 -> 12370, motorbike 11134 -> 8838, truck 43950 -> 34590, hull 34414 -> 15176;
+    with a sideways slide the area beside the vehicle up to 298 pixels worse), equal with the
     vehicle nearer than the road, a pole passing in front of the character not cut, the on-foot scenes and captures equal;
-    on run 62's drive-4 the plate's lower half and the bumper's edge are whole again. int8 (`out/fsrtest_int8_READY.txt`)
-    is built and not run on the console. Left: a lane dash broken at the shadow's lower edge (block light cannot tell moving
+    on run 62's drive-4 the plate's lower half and the bumper's edge are whole again. In HDR (runs 75 and 76's drive
+    captures, the field kernel run on the PC) it fires in ten of twelve, on the exhausts, the bumper's and plate's lower
+    edge, keeping the car's half vector (0.4 to 3.6 render px) where the road's (50 to 93) was. `check-fg.py`'s
+    `field_variant` tells the two field kernels apart on such a capture (the consoles of runs 75 and 76: 100% the kernel
+    without the rule). int8 and int8m (window at render row 944) (`out/fsrtest_int8_READY.txt`) are built and not run on
+    the console. Left: a lane dash broken at the shadow's lower edge (block light cannot tell moving
     paint from standing light), the band below the vehicle and the shadow's lower edge.
   - **The light rule gated by depth** (`FSR_LIGHTZ=1`, z4, 2026-12-02, PC only; stream-measure.md, "The light rule gated
     by depth (FSR_LIGHTZ=1, z4)"). z3's open case: one frame rejected beside an occluder, the light here still by

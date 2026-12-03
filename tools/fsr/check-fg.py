@@ -56,6 +56,17 @@ The disocclusion mask has a second test, mask_variant (added with FSR_DM=1, 2026
 stock fi_disocclusion_mask and its half-vector variant (ffx-dm.patch) differ only in a strip near the edges at fast
 motion, far too few texels for the unorm rule, so the other variant runs on the same inputs and, where the two differ
 in at least 100 determined texels, the console must equal the manifest's kernel in 90% of them.
+The game vector field has a kernel variant test too, field_variant (2026-12-03, written for FSR_STILLFIELD=1 before any
+console run of it): its kernel without its last option (FSR_STILLFIELD's against FSR_EDGEFIELD's, FSR_EDGEFIELD's
+against stock; stock against FSR_EDGEFIELD's) runs on the same inputs, and where the two hold different entries in at
+least 100 determined cells (a primary entry against none, or both primary with vectors over 2 render pixels apart) the
+console must agree with the manifest's kernel (the primary bit, and the vector within one render pixel) in 90% of
+them; the low priority, which the filters move, is not compared. When the manifest's kernel is the one with the option,
+those cells are left out of gfield_model, which models neither option. On run 75's and 76's HDR captures while driving
+(stock kernel on the console; judged with FSR_EDGEFIELD=1 FSR_STILLFIELD=1 in the manifest) the two kernels differ in
+334 to 8003 cells in ten of twelve, and the console agrees with the kernel without FSR_STILLFIELD in 100% of them and
+with FSR_STILLFIELD's in 0%; with those cells replaced by the PC's FSR_STILLFIELD output (two captures) the other way
+round.
 FSR_OF (the manifest's "of", 2026-12-01, before any console run of it): with "lite" the optical flow FSR reads is level
 1's scale output, level 1's vectors doubled, so every component of the captured flow must be even ("flow"; a full flow
 has odd ones wherever level 0's search moved a block by an odd offset). The ofield stage is judged as before, from the
@@ -434,15 +445,18 @@ def judge(rec, cap, stage, counters, log):
         verdict = ofield_bounds(cap, log, verdict, notes)
     if stage == 'gfield':                                  # either its rule against lavapipe or the model with the console's filter
         nx, ny = d['outputs']
-        share, n, empty = gfield_test(cap, masks[nx] & masks[ny], cap.items[nx].a[..., 0].astype(np.uint32),
-                                      cap.items[ny].a[..., 0].astype(np.uint32))
-        log('   gfield_model (%s filter): %d cells the inputs determine (%d of them without a primary entry), %.4f%% agree (limit %.0f%%)'
-            % (FILTER, n, empty, 100 * share, 100 * LIMITS['field']))
+        kernel_ok, option = field_variant(rec, cap, counters, masks[nx] & masks[ny], r0, log)
+        det = masks[nx] & masks[ny] & (~option if option is not None else True)   # what the option changes is field_variant's
+        share, n, empty = gfield_test(cap, det, cap.items[nx].a[..., 0].astype(np.uint32), cap.items[ny].a[..., 0].astype(np.uint32))
+        log('   gfield_model (%s filter): %d cells the inputs determine (%d of them without a primary entry), %.4f%% agree (limit %.0f%%)%s'
+            % (FILTER, n, empty, 100 * share, 100 * LIMITS['field'],
+               '; the %d cells where the recorded kernel\'s option changes the field left out' % option.sum() if option is not None else ''))
         if n < LIMITS['min_texels']: notes.append('gfield_model: %d cells compared' % n)
         elif share >= LIMITS['field']:
             if HDR and verdict != 'ok':
                 notes.append('the field passes only by gfield_model, whose console filter was fitted to an 8-bit capture: not validated on 10-bit frames')
             verdict = 'ok'
+        if kernel_ok is False: verdict = 'FAIL'
 
     if verdict == 'ok' and notes: verdict = 'inconclusive'
     for t in notes: log('   NOTE  ' + t)
@@ -617,6 +631,56 @@ def interp_variant(rec, cap, counters, m, mine, log, verdict):
     return verdict if ok else 'FAIL'
 
 
+def field_variant(rec, cap, counters, m, mine, log):
+    """Which of two game vector field kernels the console ran: the recorded one without its last option (FSR_STILLFIELD=1
+    against FSR_EDGEFIELD=1's kernel, FSR_EDGEFIELD=1 against stock) or, for stock, the edgefield kernel. Neither rule
+    against lavapipe nor gfield_model can tell them apart: they differ in a few hundred cells (a vehicle's rim, the band
+    the picture leaves through), and lavapipe's filter already moves 26 to 30% of the low priorities. So the other
+    kernel runs on the same inputs, and in the determined cells where the two hold different entries (one a primary
+    entry and the other not, or both primary with vectors more than 2 render pixels apart) the console must agree with
+    the recorded kernel (the primary bit the same and, for a primary entry, its vector within 1 render pixel) in
+    dm_kernel of them. Only the primary bit and the vector are compared: the low priority comes from the filtered frames.
+    Fewer than dm_min such cells: not told apart (said, not a failure). Without the other kernel in the build: skipped.
+    Returns (True, False or None: told apart and right, wrong, or not told apart; the cells where the two differ when the
+    recorded kernel is the one with the option, else None: gfield_model models neither option, so those cells are this
+    test's alone)."""
+    e = [p for p in rec.recorded if p['label'] == fgcap.STAGE['gfield']['label']][0]
+    name = e['name']
+    optioned = name.endswith(('_stillfield', '_edgefield'))
+    other = (name[:-len('_stillfield')] if name.endswith('_stillfield') else name[:-len('_edgefield')] if name.endswith('_edgefield')
+             else name + '_edgefield')
+    if not os.path.exists(os.path.join(ref.FSR_DIR, other + '.json')):
+        log('   kernel variant: %s is not in %s, not compared' % (other, ref.FSR_DIR)); return None, None
+    theirs = run_stage(rec, 'gfield', cap, counters, 0, other)[0]
+    nx, ny = fgcap.STAGE['gfield']['outputs']
+    RW, RH = cap.M['render']
+    flat = lambda x: x.reshape(x.shape[:2] + (-1,))[..., 0].astype(np.uint32)
+    def entry(fx, fy):
+        prim = fx >= 0x80000000
+        v = lambda f, s: (f & 0xffff).astype(np.uint16).view(np.float16).astype(np.float32) * np.float32(s)
+        return prim, np.stack([v(fx, RW), v(fy, RH)], -1)
+    pc, vc = entry(flat(cap.items[nx].a), flat(cap.items[ny].a))
+    pa, va = entry(flat(mine[nx]), flat(mine[ny]))
+    pb, vb = entry(flat(theirs[nx]), flat(theirs[ny]))
+    far = lambda u, w, t: ~(np.abs(u - w) <= t).all(-1)        # a NaN or an infinity counts as far
+    diff = m & ((pa != pb) | (pa & pb & far(va, vb, 2.0)))
+    n = int(diff.sum())
+    if os.environ.get('FSR_VARIANT_DUMP'):                 # where the two kernels differ, for a look (under out/ only)
+        out = os.environ['FSR_VARIANT_DUMP']; os.makedirs(out, exist_ok=True)
+        for k, v in dict(field_differ=diff, field_console=vc, field_recorded=va, field_variant=vb).items(): np.save(os.path.join(out, k + '.npy'), v)
+    if n < LIMITS['dm_min']:
+        log('   kernel variant: %s and %s differ in %d determined cells: not told apart by this capture' % (name, other, n))
+        return None, diff if optioned else None
+    agree = lambda pk, vk: (pc == pk) & (~pk | ~far(vc, vk, 1.0))
+    sa, sb = agree(pa, va)[diff].mean(), agree(pb, vb)[diff].mean()
+    ys = np.nonzero(diff)[0]
+    ok = bool(sa >= LIMITS['dm_kernel'])
+    log('   kernel variant: where %s and %s differ (%d determined cells, render rows %d to %d) the console agrees with %s in '
+        '%.2f%%, %s in %.2f%% (limit %.0f%%)%s' % (name, other, n, ys.min(), ys.max(), name, 100 * sa, other, 100 * sb,
+                                                   100 * LIMITS['dm_kernel'], '' if ok else ': the console ran the other one'))
+    return ok, diff if optioned else None
+
+
 def ofield_bounds(cap, log, verdict, notes):
     """check-fi.py's test of the optical flow's vector field (its numpy model with both outcomes of every cut)."""
     fi = module('check_fi', 'check-fi.py')
@@ -768,8 +832,10 @@ def check(folder, manifest, log=print, hdr=False):
                    % ([p['name'] for p in rec.recorded if p['label'] == 'fi_disocclusion_mask'][0], fgcap.cd(M['height'], 16)))
     if light: log('FSR_LIGHT=1: stage light is light.comp\'s buffer, and fi_interpolate is judged as %s'
                   % [p['name'] for p in rec.recorded if p['label'] == 'fi_interpolate'][0])
-    if edgefield: log('FSR_EDGEFIELD=1: fi_game_motion_vector_field is judged as fi_game_motion_vector_field_edgefield; gfield_model does not '
-                      'model the continuation past the leaving edge, so a field passes there only by its rule against lavapipe')
+    if edgefield: log('FSR_EDGEFIELD=1%s: fi_game_motion_vector_field is judged as %s; gfield_model does not model the continuation past '
+                      'the leaving edge%s, so a field passes there only by its rule against lavapipe'
+                      % (', FSR_STILLFIELD=1' if stillfield else '', [p['name'] for p in rec.recorded if p['label'] == fgcap.STAGE['gfield']['label']][0],
+                         ' nor the entries FSR_STILLFIELD leaves out' if stillfield else ''))
     if shade: log('FSR_SHADE=1: fi_interpolate is judged as %s' % [p['name'] for p in rec.recorded if p['label'] == 'fi_interpolate'][0])
     if hold: log('FSR_HOLD=1: stage hold is the gate bits of %s, and fi_interpolate is judged as %s'
                  % ([p['name'] for p in rec.recorded if p['label'] == 'fi_disocclusion_mask'][0],
