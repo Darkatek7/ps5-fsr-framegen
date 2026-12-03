@@ -4632,4 +4632,12 @@ old game to leave the kernel. The console came up in SDR after its restart, so t
 - The menu opens and closes as before; frame generation pauses while it is open (upstream's rule), so the menu shows no
   flicker either way.
 - Not done: HDR, the ov2m captures (`light` and `pxlmean` inside the menu box, `hud_previous` without 191), a recording.
+- **Per pass** (int18p = int18 + `FSR_PROF=1`, the same session's indoor scene, about 225 lists each; `out/keep/run93/prof18-*.txt`
+  with `check-prof.py`; lean barriers, so a group's passes share their clock): the list 6.72 ms standing, 7.68 ms turning.
+  `fi_interpolate` (with HUDFALL, LIGHTZ, SLIDE) 2.34 / 2.62 ms, the game vector field 0.49 / 0.67, `pxl_apply_band_hud_ov`
+  0.47 / 0.74 (128 VGPRs over the whole 4K picture: the band rule and the counter's guard on top of the light rule), the mask
+  0.43 / 0.54, the game field's pyramid 0.28 / 0.25, `pxl_mean_rgb_ov` 0.22 / 0.21, the colour pyramid 0.22, dilate 0.20 /
+  0.24, `light_ov` 0.18, inpainting 0.18 / 0.23, the previous depth 0.14 / 0.17; the optical flow 1.06 / 1.09 (its level-1
+  search 0.53, prepare luma 0.13); clears 0.21; everything of LPZ's own 0.07. The game ran at 34.5 to 35 ms a frame there
+  with frame generation on and 33.4 ms with it off.
 
