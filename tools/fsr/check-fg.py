@@ -428,6 +428,8 @@ def judge(rec, cap, stage, counters, log):
         verdict = shadow_pairs(cap, log, verdict, notes)
     if stage == 'disocc':
         verdict = mask_variant(rec, cap, counters, masks['disocclusion_mask'], r0['disocclusion_mask'], log, verdict)
+    if stage == 'interp' and os.environ.get('FSR_VARIANT_DIR'):
+        verdict = interp_variant(rec, cap, counters, masks['interpolated'], r0['interpolated'], log, verdict)
     if stage == 'ofield':                                  # either its rule against lavapipe or check-fi.py's test
         verdict = ofield_bounds(cap, log, verdict, notes)
     if stage == 'gfield':                                  # either its rule against lavapipe or the model with the console's filter
@@ -575,6 +577,39 @@ def mask_variant(rec, cap, counters, m, mine, log, verdict):
     ok = sa >= LIMITS['dm_kernel']
     log('   kernel variant: where %s and %s differ (%d determined texels) the console equals %s in %.2f%%, %s in %.2f%% (limit %.0f%%)%s'
         % (e['name'], other, n, e['name'], 100 * sa, other, 100 * sb, 100 * LIMITS['dm_kernel'], '' if ok else ': the console ran the other one'))
+    return verdict if ok else 'FAIL'
+
+
+def interp_variant(rec, cap, counters, m, mine, log, verdict):
+    """FSR_VARIANT_DIR=<another build's kernel folder>: which of two builds' fi_interpolate the console ran, where two
+    builds print the same log line and manifest (int6 and int7, 2026-12-03: the same pass list, only FSR_SLIDE's
+    thresholds differ). The same kernel name from that folder runs on the same inputs; where the two pictures differ by
+    more than one code (determined pixels) the console must be within one code of the recorded kernel in dm_kernel of
+    them. Fewer than dm_min such pixels: not told apart (said, not a failure)."""
+    e = [p for p in rec.recorded if p['label'] == fgcap.STAGE['interp']['label']][0]
+    alt = os.environ['FSR_VARIANT_DIR']
+    if not os.path.exists(os.path.join(alt, e['name'] + '.json')):
+        log('   kernel variant: %s is not in %s, not compared' % (e['name'], alt)); return verdict
+    keep = ref.FSR_DIR
+    try:
+        ref.FSR_DIR = alt
+        theirs = run_stage(rec, 'interp', cap, counters, 0)[0]['interpolated']
+    finally:
+        ref.FSR_DIR = keep
+    flat = lambda x: rgb(x.reshape(x.shape[:2] + (-1,)))[0].astype(np.int64)    # colour codes (8-bit, or 10-bit words)
+    con, a, b = flat(cap.items['interpolated'].a), flat(mine), flat(theirs)
+    diff = m & (np.abs(a - b) > 1).any(-1)
+    n = int(diff.sum())
+    if n < LIMITS['dm_min']:
+        log('   kernel variant: %s here and in %s differ by more than one code in %d determined pixels: not told apart by this capture'
+            % (e['name'], alt, n))
+        return verdict
+    sa = (np.abs(con[diff] - a[diff]) <= 1).all(-1).mean()
+    sb = (np.abs(con[diff] - b[diff]) <= 1).all(-1).mean()
+    ok = sa >= LIMITS['dm_kernel']
+    log('   kernel variant: where %s of %s and of %s differ by more than one code (%d determined pixels) the console is within '
+        'one code of the first in %.2f%%, of the second in %.2f%% (limit %.0f%%)%s'
+        % (e['name'], ref.FSR_DIR, alt, n, 100 * sa, 100 * sb, 100 * LIMITS['dm_kernel'], '' if ok else ': the console ran the other one'))
     return verdict if ok else 'FAIL'
 
 
