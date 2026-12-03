@@ -4618,3 +4618,18 @@ option), `twin` (the clean frame with `ov`'s marks and saves) and `nobox` (the c
   the list after each is one with stale saves, which the proof says stays local.
 - The owner looks at the screen's left band at a fast turn with `FSR_PXBAND=1` (ov2b), where the previous frame's sample
   lies under the counter.
+
+### On the console (int18, run 94, 2026-12-03, SDR)
+
+int18 is int17 + `FSR_OVCLEAN=1` with the English counter (`overlay_fsr.comp`, "FPS" / "GEN") and the launcher's wait for the
+old game to leave the kernel. The console came up in SDR after its restart, so this run is SDR only.
+
+- The first log line names `FSR_OVCLEAN=1`, the lists are 2460 words (int17 2552), armed at t=36, every ten-second line
+  fresh, no failed check, the list 6.68 to 6.74 ms (int17g in the same session before it: 6.52 to 6.85 ms).
+- 28 screenshots of the counter in a row with frame generation on (an indoor scene with the game's TV running, the game
+  at 28 to 29 frames a second): the box whole in all 28. With int17g about one frame in five had no box (17 to 25% in the
+  owner's recordings), so 28 in a row would come out in about 0.2% of tries.
+- The menu opens and closes as before; frame generation pauses while it is open (upstream's rule), so the menu shows no
+  flicker either way.
+- Not done: HDR, the ov2m captures (`light` and `pxlmean` inside the menu box, `hud_previous` without 191), a recording.
+

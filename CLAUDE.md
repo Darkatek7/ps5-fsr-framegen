@@ -36,8 +36,8 @@ The owner writes German: answer in German. Code, comments, commit messages and d
 2026-12-01 (comments first, with every payload byte for byte unchanged; then the strings, with the format
 specifiers and the code tokens proven unchanged by script). Still Portuguese, on purpose: identifiers, the config
 keys and values (`modo`, `fila_max`, `fsrteste`, ...), the file names on the console (`modo_em_teste`, `capturar`,
-`tropecos.txt`, ...) and the overlay's "JOGO" / "TELA" (the shader's font has no other letters, and its kernel
-would change). Keep new text English. The FSR test build calls itself "FSR Framegen" in toasts and in the menu's title
+`tropecos.txt`, ...) and the normal build's overlay "JOGO" / "TELA" (the shader's font has no other letters, and its kernel
+would change; the FSR test build draws "FPS" / "GEN" with `overlay_fsr.comp`, mapped by `mklsfg.py`'s `KFILE`). Keep new text English. The FSR test build calls itself "FSR Framegen" in toasts and in the menu's title
 (`lpz/source/name.h`, behind `LPZ_FSR`; same length as upstream's name, and against the build before it the code is
 instruction for instruction the same, only the string pool is ordered anew).
 
@@ -191,7 +191,7 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   kept HUD coverage, and FSR's HUD-aware passes and `pxl_apply_*_ov` leave it out. `light_ov`, `pxl_mean[_rgb]_ov` and
   both field passes (`ffx-ovclean.patch`) read the clean pixels saved under it; the rectangles are compiled in
   (`build.py`'s `OV_RECTS`). `check-ovclean.py --selftest` on lavapipe: every pass equal to a run without the box, and
-  nothing changes without it. Not run on the console; capture with the counter off and the menu closed. "The counter box
+  nothing changes without it. On the console in int18 (run 94, SDR): 28 of 28 screenshots of the counter with frame generation on show the box whole (int17g: missing in about one frame in five), the list 6.7 ms; HDR not tried; capture with the counter off and the menu closed. "The counter box
   without a restore" in stream-measure.md). v0.1.0 (f1) is
   `FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy FSR_HUD=layer FSR_DM=1 FSR_BORDER=repair FSR_OF=lite`; v0.2.0 (h10) adds
   `FSR_HUDPREV=1 FSR_HUDFALL=1 FSR_SIL=1`. Every test build ends with `listlint.py`, which rebuilds
@@ -1125,7 +1125,10 @@ Still open before anything useful runs:
     seconds to a minute of a game close, by the launcher (runs 63 and 93) or by hand (run 59, and run 81 with the
     launcher killed before the close), so killing the launcher first does not avoid it either. Not known: whether
     the payload, the jailbreak's other residents (several stay loaded) or the system's own teardown is the part
-    that fails. Still: as few closes a run as possible, and a session's last close followed by no payload.
+    that fails. Still: as few closes a run as possible, and a session's last close followed by no payload. Since int18 the FSR
+    build's launcher also waits until the old pid is gone from the kernel (ESRCH), then 5 s more, at most 120 s, and logs
+    whether the old game was "exiting" or "gone" (`lpz/source/auto/gone.h`; not met on the console yet). Run 94 closed
+    int17g with its launcher killed first and sent int18 by hand about 90 s after the close: no fall.
 - **GPU time in heavier scenes.** In the marker run's scene (night, a house with a deck, cutscene cameras) the
   game no longer held 33.3 ms with the `fg` list's 7 ms: 34 to 37 ms on average and 43 to 90% of its frames late,
   from before the first marker was armed. The c4 run at the same house by day: 33.3 ms and 0 to 3% late before
