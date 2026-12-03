@@ -4891,3 +4891,148 @@ perf1 (f192c6f9), perf1p (3de27d77) and tri (c8d7f1fb) byte for byte, and the no
 - perf1h: HUD captures at a fast turn (`check-hud.py`: the HUD left alone, as in c5) and screenshots of the minimap and the
   money display; the counter box whole (FSR_OVCLEAN's marks go through `hud_coarse`'s bit 1).
 - perf1l2 only if the owner wants the half millisecond at the price above.
+
+## The band where neither frame is painted: its fill (FSR_NFILL)
+
+2026-12-03, PC only (no console build takes it yet). Below a vehicle in a chase camera the road leaves the screen through its
+bottom edge: there the current frame's sample lies off screen, and the previous frame's lands on the vehicle, which the mask
+rejects. No frame shows that road. int18 writes the current frame's own pixel there; on run 95's capture 3 (a car at 300
+display pixels a frame) that strip has a step at its top border, where the picture above shows the current frame's sample.
+`FSR_NFILL` chooses that fill and nothing else.
+
+### The branch, exactly
+
+The fill of int18 (int17 + `FSR_OVCLEAN`; the same picture without LPZ's box) comes from two kernels:
+
+- `fi_interpolate` (ffx-light.patch's rule, both parts): the whole vector at least 8 display pixels and not both samples off
+  screen; `bPrevUsed` = the previous sample on screen and the mask keeping the previous frame (`fDisocclusionFactor.x > 0`),
+  `bCurrUsed` likewise; `bNeither = !bPrevUsed && !bCurrUsed && (bPosOutside || bNegOutside)`: exactly one sample off screen
+  and the other rejected. There the rule's weight `fLightSel` is the stillness of the light here alone (the frames' 16 x 16
+  block light at the pixel, |ln| of their ratio 0.1 full, 0.25 none; no margin, no path, no whole-vector test), cleared
+  where `FSR_LIGHTZ`'s depth bit is not set. Where it is at least 0.5 and FSR paints neither sample (`!bP && !bC`), the
+  inpainting weight goes to 0 and the picture becomes lerp(FSR's, the own pixel, `fLightSel`).
+- `pxl_apply_band` (`FSR_PXBAND`), after `fi_inpainting`: with the field's half vector at the nearest render texel, exactly
+  one sample off screen and the mask rejecting the other, outside the HUD layer: mix(the picture, the own pixel, `wn`),
+  `wn` 1 where the 4 x 4 light here changes between the frames by up to 0.3 (|ln|, the largest channel), 0 from 0.6.
+
+`FSR_NFILL` replaces "the own pixel" in both by the chosen fill. The light rule's other fallback (both samples on screen
+and rejected) is unchanged.
+
+### The variants
+
+`fichain.py`'s `nfill=` ('own', 'blend', 'inpaint') and `nramp=` (0, 8, 16); `build.py`'s groups `filightzsnf<f>[r<r>]`
+(the PC's kernel), `fihmflightzsnf..` and `fihflightzsnf..` (the console's, on the mip chain and on the atlas) and `hcnf`
+(`pxl_apply_band[_hud[_ov]]_nf..`), from `ffx-nfill.patch` (`FFX_FRAMEINTERPOLATION_NEITHER_FILL`, `..._RAMP`) and
+`pxl_apply.comp` (`PXL_NFILL`, `PXL_NRAMP`). Not with `FSR_PXSPLIT` or `FSR_HUDCOARSE` yet.
+
+- 1 own: the current frame's own pixel (int18).
+- 2 blend: the mean of both frames' own pixels here (the previous one's left out where its kept HUD coverage, or LPZ's box,
+  is set).
+- 3 inpaint: FSR's own inpainting (`fi_interpolate` leaves the inpainting weight at 1, `pxl_apply` leaves FSR's picture).
+- ramp r (8 or 16 display pixels): within r pixels of the screen's edge, measured at the off-screen sample, the fill is mixed
+  from the off-screen frame's edge pixel (the sample clamped to the screen) to the fill, **weighted by how well that pixel's
+  light matches the light here** (|ln| 0.1 full, 0.25 none; in `fi_interpolate` the 16 x 16 light it has already read, in
+  `pxl_apply` the 4 x 4 light per channel). The picture just above the band's border shows the edge pixel only where the
+  light rule kept the sample there.
+
+Inert without the defines: int18 rebuilt from this tree is byte for byte d862d6cf (with `pxl_apply.comp` changed), and with
+`ffx-nfill.patch` applied but not defined, int18's three `fi_interpolate` kernels (`_lightz_slide`,
+`_hudfall_lightz_slide`, `_atlas_hudfall_lightz_slide`) equal its own in SPIR-V and in code. Every variant passes
+`build.py`'s checks; the console's `fi_interpolate` stays at 16 bindings, 11860 to 12192 bytes (11664 without),
+`pxl_apply_band_hud_ov` 11452 to 12196 (11556).
+
+### On run 95's captures (int18m, HDR, the owner driving)
+
+The PC chain on each capture's inputs (int18's `fi_interpolate` on the PC equal to the console's within one code in 99.9993
+to 100% of the window), measures on the band (where any variant's picture differs from int18's), in 10-bit codes: the step
+across its top, bottom and side borders (the largest channel, mean over the border's pixel pairs), the texture inside
+(mean neighbour step) and the light (8 x 8 blocks against the mean of both frames' own pixels, which the blend is by
+construction). The floor is the same measure on the current frame.
+
+- **Captures 1, 2 and 4: nothing changes.** 228, 98 and 176 pixels of the window lie in the branch's geometry (the numpy
+  model of the game path), but the light rule does not fire there (`fi_interpolate`'s picture is nowhere the own pixel, and
+  the inpainting variant's is int18's): FSR inpaints them in every variant.
+- **Capture 3** (a car; 12959 pixels change, display rows about 2010 to 2060, 11706 judged) and **capture 5** (a truck;
+  3303 pixels, a strip at the window's bottom and a column at its left):
+
+| capture 3 | top | bottom | side | texture | light |
+|---|---|---|---|---|---|
+| int18 (own) | 24.1 | 73.3 | 29.4 | 6.70 | 10.1 |
+| own, ramp 8 / 16 | 2.8 / 2.5 | 71.5 / 70.9 | 29.2 / 27.8 | 6.54 / 6.14 | 11.0 / 11.7 |
+| blend | 21.0 | 70.3 | 31.2 | 4.83 | 3.1 |
+| blend, ramp 8 / 16 | 2.7 / 2.5 | 69.4 / 68.9 | 31.5 / 30.8 | 4.86 / 4.64 | 4.7 / 6.0 |
+| inpaint | 9.7 | 20.3 | 14.4 | 2.03 | 24.4 |
+| inpaint, ramp 8 / 16 | 2.3 / 2.3 | 21.4 / 23.0 | 14.5 / 14.9 | 2.36 / 2.52 | 24.4 / 23.2 |
+| floor | 6.8 | 7.0 | 6.1 | 6.66 | |
+
+| capture 5 | top | bottom | side | texture |
+|---|---|---|---|---|
+| int18 (own) | 10.6 | 20.5 | 28.2 | 4.41 |
+| own, ramp 16 | 9.0 | 13.3 | 18.6 | 4.37 |
+| blend | 13.4 | 23.3 | 21.0 | 3.64 |
+| blend, ramp 16 | 11.9 | 11.5 | 15.5 | 3.62 |
+| inpaint | 17.6 | 8.3 | 12.0 | 1.79 |
+| floor | 9.9 | 1.3 | 8.7 | 4.41 |
+
+The inpainting variants read the colour pyramid's coarse levels, which reach beyond the captured window: in capture 3 their
+picture moves by 35 to 37 codes on average with the fill of the unknown texels (1.8 in capture 5), so their numbers there
+are approximate. The bottom step of capture 3 is not the fill's: below the band FSR paints the previous frame's sample alone
+(the current one off screen, the previous one beside the car), and that picture is about 70 codes darker than both frames'
+own pixels there (the car's shadow, displaced); the band is at the frames' own level in every variant but the inpainting
+ones, which pull it towards the dark. Crops: `out/keep/run95/neither/cap3_band*.png`, `cap5_band*.png` (not in the
+repository).
+
+### On synthetic chase scenes with an exact mid frame
+
+The lab's chase scenes (twelve: `chase-*`, `n93-*`, `night-*`) have no such band: their vehicles end near display row 1400,
+and the inpainting variant gives int18's picture in every one. So the scenes were made in memory with the lab's generator
+(`lab.synth.chase`, read only; `out/keep/run95/neither/nf_synth.py`), the vehicle lowered to capture 3's geometry (its bottom
+near display row 1910, the road 300 display pixels a frame, the band rows 2010 to 2060; at 200 a frame there is none), with
+the vehicle's shadow (the lab's default, standing still on screen below it) and without (`-ns`: the band's top border on lit
+road, capture 3's case); the chain is int18's (the lab's int17 preset, `FSR_PREVZ`'s kept image the real one). Mean of the
+largest channel's error against the truth over the band, 8-bit codes:
+
+| scene | band px | int18 | own r16 | blend | blend r8 | blend r16 | inpaint | top step: int18 / blend r16 / truth |
+|---|---|---|---|---|---|---|---|---|
+| car | 39364 | 9.03 | 9.03 | 8.66 | 8.66 | **8.66** | 17.13 | 2.4 / 2.7 / 1.4 |
+| car, sliding 6 px | 43609 | 11.76 | 11.76 | 10.14 | 10.14 | **10.14** | 22.03 | 2.4 / 2.7 / 1.4 |
+| car, diagonal | 39367 | 10.39 | 10.39 | 8.60 | 8.60 | **8.60** | 18.59 | 2.3 / 2.9 / 1.5 |
+| car, driving forward | 47326 | 9.11 | 9.11 | 8.26 | 8.26 | **8.26** | 25.92 | 1.0 / 2.1 / 1.7 |
+| truck | 76319 | 4.92 | 4.92 | 4.67 | 4.67 | **4.67** | 9.92 | 1.9 / 2.3 / 1.5 |
+| motorbike | 10838 | 10.23 | 10.23 | 9.79 | 9.79 | **9.79** | 17.76 | 5.1 / 5.5 / 1.3 |
+| boat hull | 58320 | 12.78 | 12.67 | 12.20 | 12.20 | **12.11** | 41.21 | 2.0 / 2.6 / 1.5 |
+| car, no shadow | 39207 | 15.36 | 14.59 | 14.76 | 14.40 | **14.06** | 15.16 | 12.8 / 4.4 / 3.7 |
+| truck, no shadow | 76348 | 13.36 | 12.59 | 12.81 | 12.43 | **12.10** | 13.06 | 12.5 / 3.9 / 3.8 |
+| car forward, no shadow | 48149 | 13.87 | 13.32 | 12.53 | 12.36 | **12.21** | 12.53 | 9.9 / 2.6 / 4.2 |
+
+The blend with the 16-pixel ramp has the smallest error in every scene; the pixels more than 24 codes off in the whole frame
+fall with it too (car 15596 -> 15229, car without shadow 6183 -> 5052, truck without shadow 8244 -> 6052). The gain is small
+where the shadow lies at the border (the blend of two textures that both miss the truth), larger where the ramp acts. The
+inpainting fill is a smear (texture 0.2 to 0.6 of the surroundings') and the worst in the seven scenes with a shadow. What
+no fill restores: a lane marking that runs through the band (no frame shows it there).
+
+### The ramp without the light match (first form, dropped)
+
+The ramp first mixed from the edge pixel unconditionally. On capture 3 the same cure (top step 2.4 / 2.1 for own r8 /
+blend r8). But wherever the vehicle's shadow lies at the band's top border, the picture just above is the own pixel (the
+light rule held it: the shadow stands still on screen, the edge pixel is sunlit road), and the ramp drew a lit line into the
+shadow: top step 2.4 -> 57 to 59 (truth 1.4), error 9.03 -> 13.56 / 17.83 (own r8 / r16) on the car, 4.92 -> 9.36 / 13.59
+on the truck, 11.76 -> 15.87 / 19.75 with the slide. On the outputs, at the band's top border, |ln| of the edge pixel's light
+against the own pixel's (16-pixel means) was under 0.1 in 98% of capture 3's border pixels and in 0 to 3% of the shadow
+scenes' (median 1.0): the match separates the two. With it the ramp gives exactly the picture without a ramp in six of the
+seven shadow scenes (in the boat's, ramp 16 is a little better) and keeps capture 3's cure (2.8 / 2.7 against 2.4 / 2.1).
+
+### The earlier `FSR_NEITHER`
+
+`FSR_NEITHER` (int5's time, "Tried and dropped" in "The owner's drive with int5, and a slide of the still light") changed the same place before
+`FSR_PXBAND` existed: the current pixel where the depth gate permitted, else inpainting, never the rejected sample. It was
+equal to int5 on every score; it did not have the blend, the ramp or `pxl_apply`'s fallback.
+
+### Recommendation
+
+The blend with the guarded 16-pixel ramp (`nfill='blend', nramp=16`; `FFX_FRAMEINTERPOLATION_NEITHER_FILL=2`,
+`..._RAMP=16`, `PXL_NFILL=2`, `PXL_NRAMP=16`): it removes capture 3's top seam (24.1 -> 2.5, floor 6.8), is the best of all
+variants against the truth in all ten synthetic scenes, and where the light does not match it is the plain blend. It costs a
+few hundred bytes of code in each of the two kernels and one more light read in `pxl_apply`'s fallback, in the band only.
+Not done: a console build (a `build-test.sh` define, `sequence.py`'s kernel names, `FSR_PXSPLIT`'s and `FSR_HUDCOARSE`'s
+kernels), and the side borders (capture 3's 29 to 31, floor 6), which none of these fills touches.

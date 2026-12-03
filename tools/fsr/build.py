@@ -318,7 +318,8 @@ HC_VARIANTS = {'gate_copy_cut': ('gate_copy.comp', ['-DGATE_CUT=1']),   # FSR_CU
 # FSR_NFILL (PC only so far, tools/fsr/ffx-nfill.patch on top of ffx-slide.patch, and pxl_apply.comp's PXL_NFILL): the fill
 # where neither frame is painted because one sample lies off screen and the mask rejects the other (the band below a vehicle
 # the road leaves the screen through). Fill 1 the current frame's own pixel (int18's), 2 the mean of both frames' own pixels
-# here, 3 FSR's inpainting; ramp r: mixed from the off-screen frame's edge pixel over r display pixels beyond the edge.
+# here, 3 FSR's inpainting; ramp r: mixed from the off-screen frame's edge pixel over r display pixels beyond the edge, as far
+# as that pixel's light matches the light here.
 # Per (fill, ramp), suffix _nf<fill>[r<ramp>]: filightzsnf.. <pass>_lightz_slide_nf.. (PC, no HUD), fihmflightzsnf..
 # <pass>_hudfall_lightz_slide_nf.. (PC, HUD), fihflightzsnf.. <pass>_atlas_hudfall_lightz_slide_nf.. (console), and in hcnf
 # pxl_apply_band_nf.. (PC), pxl_apply_band_hud_nf.. (PC, HUD) and pxl_apply_band_hud_ov_nf.. (console). Fill 1 without a ramp is int18 itself: no group. Not in tools/fsr/build-test.sh.

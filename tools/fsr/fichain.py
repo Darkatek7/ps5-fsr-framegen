@@ -78,7 +78,8 @@ fihflightzsc), which makes them only there: the same picture with fewer fetches 
 nfill='own'|'blend'|'inpaint', nramp=0|8|16 (with slide=True; FSR_NFILL, PC only so far): the fill where neither frame is
 painted because one sample lies off screen and the mask rejects the other (the band below a vehicle the road leaves the
 screen through): the current frame's own pixel (the default, int18's), the mean of both frames' own pixels there, or FSR's
-inpainting; nramp > 0 mixes the fill from the off-screen frame's edge pixel over that many display pixels beyond the edge.
+inpainting; nramp > 0 mixes the fill from the off-screen frame's edge pixel over that many display pixels beyond the edge,
+as far as that pixel's light matches the light here.
 fi_interpolate runs as *_lightz_slide_nf<1|2|3>[r<ramp>] (ffx-nfill.patch, build.py's groups filightzsnf..) and, with
 pxband=True, pxl_apply_band as pxl_apply_band[_hud][_ov]_nf.. (PXL_NFILL, group hcnf), whose fallback in that band would
 otherwise write the own pixel again.

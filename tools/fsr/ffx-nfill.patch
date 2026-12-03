@@ -1,0 +1,110 @@
+Changes to AMD FidelityFX SDK v2.4.0's FSR shader sources (MIT, see the SDK's docs/license.md), on top of
+ffx-glslang.patch, ffx-atlas.patch, ffx-hud.patch, ffx-hudprev.patch, ffx-hudfall.patch, ffx-dm.patch, ffx-sil.patch,
+ffx-still.patch, ffx-light.patch, ffx-lightz.patch and ffx-slide.patch (each inert without its define), and it applies on
+top of every other patch of tools/fsr/ as well. tools/fsr/build.py applies this to the SDK only when one of the groups
+"filightzsnf*" or "fihflightzsnf*" is asked for (FSR_NFILL, PC only so far: tools/fsr/build-test.sh does not build it).
+
+The fill of the band where neither frame is painted. In a chase camera the road leaves the screen through its bottom
+edge: for the bottom |v/2| rows the current frame's sample lies off screen, and below a vehicle the previous frame's
+sample lands on the vehicle, which the mask rejects (ffx-still.patch). No frame shows that road. ffx-light.patch writes
+the current frame's own pixel there (where the light stands still here, not inpainted), which is the road half a vector
+further up: a seam at the band's top border, where the picture above is the current frame's sample, and rectangles where
+the band meets the previous frame's sample beside the vehicle. FFX_FRAMEINTERPOLATION_NEITHER_FILL chooses the fill in
+exactly that branch (the light rule's fallback where one sample is off screen; its other fallback, both samples on screen
+and rejected, is unchanged): 1 the own pixel (as without this patch), 2 the mean of both frames' own pixels here, 3 FSR's
+own inpainting. FFX_FRAMEINTERPOLATION_NEITHER_RAMP > 0 mixes the fill, within that many display pixels of the screen's
+edge (measured at the off-screen sample), from the off-screen frame's edge pixel, weighted by how well that pixel's light
+matches the light here: the picture just inside the band's border shows the edge pixel only where the light rule kept the
+sample there; where it held the pixel's own (a shadow standing still on screen) an unguarded ramp drew the lit edge into
+the shadow. tools/fsr/pxl_apply.comp does the same in its band rule's fallback
+(PXL_NFILL, PXL_NRAMP), which runs later and would otherwise write the own pixel again. Measured: stream-measure.md,
+"The band where neither frame is painted: its fill (FSR_NFILL)". Everything is behind FFX_FRAMEINTERPOLATION_NEITHER_FILL;
+without it the shader preprocesses to the same text. Only fi_interpolate changes.
+
+diff --git a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h
+index a4a876b..77cd699 100644
+--- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h
++++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h
+@@ -179,4 +179,47 @@ FfxFloat32 LightLog(FfxFloat32 a)
+ #endif
+ 
++#if defined(FFX_FRAMEINTERPOLATION_NEITHER_FILL)
++#ifndef FFX_FRAMEINTERPOLATION_NEITHER_RAMP
++#define FFX_FRAMEINTERPOLATION_NEITHER_RAMP 0.0f      // display pixels; 0: no ramp
++#endif
++// FSR_NFILL (ffx-nfill.patch): the fill where neither frame is painted because one sample lies off screen and the mask
++// rejects the other (the band below a vehicle that the road leaves the screen through; the light rule's fallback below).
++// No frame shows the scene there. FILL 1: the current frame's own pixel (what the light rule writes without this patch),
++// 2: the mean of both frames' own pixels here (the previous one's left out where its HUD coverage is set), 3: FSR's own
++// inpainting (fi_interpolate leaves the inpainting weight at 1; the ramp, if any, is pxl_apply's). RAMP > 0: within that
++// many display pixels of the edge, the fill is mixed from the off-screen frame's edge pixel (the sample clamped to the
++// screen) to the fill. The picture just inside the band's border shows that sample only where the light rule kept it, where
++// its light matches the light here; where the rule held the own pixel (a still shadow) the edge pixel is foreign. So the
++// ramp is weighted by that match: fLightOff, |ln| of the off-screen sample's light (clamped to the screen, as SampleLight
++// reads it) against the light here, full at FFX_FRAMEINTERPOLATION_LIGHT_STILL_FULL, none from ..._NONE. fRamp: 0 at the
++// border where the lights match, 1 from RAMP on or where they differ.
++FfxFloat32x3 NeitherBandFill(FfxInt32x2 iPxPos, FfxFloat32x2 fUvInScreenSpace, FfxFloat32x2 fHalfUv, FfxBoolean bCurrOff, FfxFloat32 fLightOff, out FfxFloat32 fRamp)
++{
++    const FfxFloat32x2 fSize = FfxFloat32x2(DisplaySize());
++    const FfxFloat32x2 fAt   = (fUvInScreenSpace + (bCurrOff ? -fHalfUv : fHalfUv)) * fSize;      // the off-screen sample
++    const FfxFloat32x2 fOut  = ffxMax(-fAt, fAt - fSize);                                         // how far beyond the screen
++    const FfxFloat32   fMatch = ffxSaturate((FFX_FRAMEINTERPOLATION_LIGHT_STILL_NONE - fLightOff) /
++                                             (FFX_FRAMEINTERPOLATION_LIGHT_STILL_NONE - FFX_FRAMEINTERPOLATION_LIGHT_STILL_FULL));
++    fRamp = (FFX_FRAMEINTERPOLATION_NEITHER_RAMP > 0.0f) ?
++            1.0f - (1.0f - ffxSaturate(ffxMax(fOut.x, fOut.y) / ffxMax(FFX_FRAMEINTERPOLATION_NEITHER_RAMP, 1e-3f))) * fMatch : 1.0f;
++    const FfxInt32x2   iEdge = clamp(FfxInt32x2(floor(fAt)), FfxInt32x2(0, 0), FfxInt32x2(DisplaySize()) - FfxInt32x2(1, 1));
++    const FfxFloat32x3 fEdge = bCurrOff ? LoadCurrentBackbuffer(iEdge) : LoadPreviousBackbuffer(iEdge);
++#if FFX_FRAMEINTERPOLATION_NEITHER_FILL == 3
++    return fEdge;
++#else
++    FfxFloat32x3 fFill = LoadCurrentBackbuffer(iPxPos);
++#if FFX_FRAMEINTERPOLATION_NEITHER_FILL == 2
++#if defined(FFX_FRAMEINTERPOLATION_BIND_SRV_HUD_PREVIOUS)
++    if (!IsPreviousHudPixel(iPxPos))
++#endif
++    {
++        fFill = 0.5f * (fFill + LoadPreviousBackbuffer(iPxPos));
++    }
++#endif
++    return ffxLerp(fEdge, fFill, fRamp);
++#endif
++}
++#endif
++
+ void updateInPaintingWeight(inout FfxFloat32 fInPaintingWeight, FfxFloat32 fFactor)
+ {
+@@ -287,4 +330,7 @@ void computeInterpolatedColor(FfxUInt32x2 iPxPos, out FfxFloat32x3 fInterpolated
+     FfxFloat32x2 fLightDist = FfxFloat32x2(0.0f, 0.0f);   // |ln| of each sample place's light against the light here
+     FfxFloat32   fLightContrast = 0.0f;
++#if defined(FFX_FRAMEINTERPOLATION_NEITHER_FILL)
++    FfxBoolean   bNeitherBand = false;                    // FSR_NFILL (ffx-nfill.patch): bNeither below, for part two
++#endif
+     {
+         const FfxFloat32x2 fHalfPx = gameMv.fMotionVector * fUvLetterBoxScale * FfxFloat32x2(DisplaySize());
+@@ -297,4 +343,7 @@ void computeInterpolatedColor(FfxUInt32x2 iPxPos, out FfxFloat32x3 fInterpolated
+             // inpainting, and where the light stands still here the pixel's own is the scene (no margin asked, no path)
+             const FfxBoolean bNeither = !bPrevUsed && !bCurrUsed && (gameMv.bPosOutside || gameMv.bNegOutside);
++#if defined(FFX_FRAMEINTERPOLATION_NEITHER_FILL)
++            bNeitherBand = bNeither;
++#endif
+             const FfxFloat32 fLogPrev = LightLog(SampleLight(fUvInScreenSpace + gameMv.fMotionVector * fUvLetterBoxScale).x);
+             const FfxFloat32 fLogCurr = LightLog(SampleLight(fUvInScreenSpace - gameMv.fMotionVector * fUvLetterBoxScale).y);
+@@ -526,4 +575,18 @@ void computeInterpolatedColor(FfxUInt32x2 iPxPos, out FfxFloat32x3 fInterpolated
+             {
+                 fInPaintingWeight = 0.0f;           // nothing of the scene in either frame: this pixel's own light, not inpainted
++#if defined(FFX_FRAMEINTERPOLATION_NEITHER_FILL)
++                // FSR_NFILL: in the band where one sample lies off screen, the chosen fill (mixed in by the light rule's
++                // weight, as the own pixel was); FILL 3 inpaints as stock FSR does
++                if (bNeitherBand)
++                {
++                    FfxFloat32 fRamp;
++                    fLit  = NeitherBandFill(FfxInt32x2(iPxPos), fUvInScreenSpace, gameMv.fMotionVector * fUvLetterBoxScale, gameMv.bNegOutside,
++                                            gameMv.bNegOutside ? fLightDist.y : fLightDist.x, fRamp);
++                    fBest = 1.0f;
++#if FFX_FRAMEINTERPOLATION_NEITHER_FILL == 3
++                    fInPaintingWeight = 1.0f;
++#endif
++                }
++#endif
+             }
+             fInterpolatedColor = ffxLerp(fInterpolatedColor, ffxLerp(fHereColor, fLit, fBest), fLightSel);

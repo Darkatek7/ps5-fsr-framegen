@@ -48,7 +48,11 @@
 // own pixel (as without it), 2 the mean of both frames' own pixels here (the previous one's left out on LPZ's box or the
 // game's HUD of that frame, PXL_OV), 3 FSR's picture as it is (its inpainting). PXL_NRAMP > 0 (display pixels): the fill
 // mixed from the off-screen frame's edge pixel at the screen's edge (the sample clamped to the screen) to the fill over
-// that distance beyond the edge, so the band's border has no step; with 3 that mixes the edge pixel over FSR's inpainting.
+// that distance beyond the edge; with 3 that mixes the edge pixel over FSR's inpainting. The picture just above the band's
+// border shows that sample only where its light matches the light here (else the light rule held the own pixel there, a
+// still shadow): the ramp is weighted by that match, the 4 x 4 light at the edge pixel's place against the light here
+// (|ln| at most 0.1 full, from 0.25 none: the still thresholds of ffx-light.patch). Unguarded, it drew the lit edge into a
+// still shadow (stream-measure.md, "The band where neither frame is painted: its fill (FSR_NFILL)").
 // PXL_OV (FSR_OVCLEAN=1, pxl_apply_hud_ov and pxl_apply_band_hud_ov): the previous frame keeps LPZ's counter box and menu
 // panel (no restore on the frame on screen), which ov_mark.comp marks in the kept HUD coverage. FSR's own samples leave
 // them out; the step rule would pull a pixel back towards a previous sample there (where the box is the light step), and
@@ -212,7 +216,14 @@ void main() {
 				if (wn > 0.0) {
 					const vec2 qo = offC ? x - f : x + f;          // the off-screen sample's place
 					const vec2 beyond = max(-qo, qo - dims);
-					const float r = PXL_NRAMP > 0.0 ? clamp(max(beyond.x, beyond.y) / PXL_NRAMP, 0.0, 1.0) : 1.0;
+					float r = 1.0;
+					if (PXL_NRAMP > 0.0) {
+						vec3 ep, ec;
+						light_rgb(qo, ep, ec);                     // clamped to the grid: the edge pixel's place
+						const vec3 de = abs((offC ? ec : ep) - 0.5 * (hp + hc));
+						const float match = 1.0 - ramp(max(max(de.r, de.g), de.b), 0.1, 0.25);
+						r = 1.0 - (1.0 - clamp(max(beyond.x, beyond.y) / PXL_NRAMP, 0.0, 1.0)) * match;
+					}
 					const ivec2 ie = clamp(ivec2(floor(qo)), ivec2(0), ivec2(pc.dw - 1, pc.dh - 1));
 					const vec3 edge = offC ? texelFetch(cur_color, ie, 0).rgb : texelFetch(prev_color, ie, 0).rgb;
 #if PXL_NFILL == 3
