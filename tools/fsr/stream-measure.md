@@ -4708,3 +4708,158 @@ manifest's `tri` entry says so (`vectors: "scan"`).
 4. `bin/lab convert tri ~/ps5fgandus/out/keep/cap/<name> --manifest ~/ps5fgandus/out/fsrtest_tri_manifest.json` in the lab.
    The scene refers to the capture's files and copies nothing: keep the folder. The `skip(space= bad= idx= wait=)` counters of
    `mihawk.txt` (cumulative) on the lines before and after the capture tell whether a flip went without a list.
+
+## A cheaper list (FSR_PXSPLIT=1, FSR_HUDCOARSE=1; PC only)
+
+int18p's profile (above) puts `fi_interpolate` at 2.34 / 2.62 ms (standing / turning) and `pxl_apply_band_hud_ov` at
+0.47 / 0.74 ms, the latter at 128 VGPRs over the whole 4K picture. Two options make the list cheaper and leave every pixel
+of the picture as it was, bit for bit: the same expressions run, only moved into their own pass or behind a branch whose
+skipped side is proven to change nothing. Neither is in int18, and without them every build is byte for byte what it was.
+
+### FSR_PXSPLIT=1: the band rule in a pass of its own
+
+`pxl_apply_band_hud_ov` is the step rule (every pixel, 64 VGPRs on its own) with the band rule on top (only where exactly one
+of FSR's two samples lies off screen, a few percent of the picture). The band rule's 3 x 3 grids of the mean image and its
+medoid push the whole kernel to 128 VGPRs, so every wave of the 4K picture runs at 8 waves a SIMD. The option runs it as two
+passes from the same source (`pxl_apply.comp`):
+
+- `pxl_apply_rgb_hud_ov`: the step rule alone on `pxl_mean_rgb`'s image (the band rule's code left out). 64 VGPRs.
+- `pxl_band_hud_ov` (`PXL_BAND_ONLY`): the band rule alone. Its two weights are products of ramps (the light step's size,
+  the road's factor), so a pixel whose product is 0 at every one of the 3 x 3 points leaves the output as it is: the kernel
+  returns there after the cheap factors, and reads the light of the 3 x 3 points (`light_wide`) only where a factor can
+  still be above 0. 80 VGPRs, and most waves return after the band test.
+
+Exact because the two rules write disjoint pixels: the step rule's edge test returns on every band pixel, and both kernels
+read and write `rw_output` only at their own pixel. The lean barrier plan adds one barrier between them (they share the
+output image).
+
+### FSR_HUDCOARSE=1: fi_interpolate's HUD tests only near the HUD
+
+With the HUD layer and the previous frame's coverage, `fi_interpolate` tests each tap of its four bilinear samples against
+the layer (16 fetches a pixel) and the previous frame's taps against the kept coverage too (8 more), and the pixel itself
+(1 more): 25 fetches against the 16 of the frames' colour, almost all of them false. `hud_coarse.comp` runs before the mask
+and writes two bits a cell of 8 x 8 display pixels into the light buffer, behind the depth gate's bits
+(`fichain.hud_coarse_base`; `fi_interpolate` has no binding left): bit 0 where `IsHudPixel` holds anywhere in the cell's
+range, 8 c to 8 c + 8 in either axis, clamped to the display; bit 1 where `IsPreviousHudPixel` does. The range is one
+pixel wider than the cell, so a 2 x 2 footprint whose first tap lies in the cell lies in its range; the cell index is
+clamped to the grid as the tests clamp the pixel. `ffx-hudcoarse.patch` reads one word a sample. Where the footprint's
+bit is clear (bit 0 for the current frame's samples, either for the previous frame's) it runs the tap loop without HUD
+tests, the colour code the same text; elsewhere the loop as before. The pixel's own test runs only where its cell's bit
+0 is set. `hud_coarse` uses the same fetches through the same descriptors and the same comparisons as the tests it
+stands for. On the console it reads the game's layer (-22) and the kept coverage after `ov_mark`, and writes 8100 words
+at 4K behind the gate's rows in F2[0] (544912 of its 786432 bytes in all).
+
+### Static counts (RADV 25.2.8, ACO's statistics; `tools/fsr/kstats.py`)
+
+| kernel | VGPRs | waves a SIMD | code bytes | VMEM | instructions |
+|---|---|---|---|---|---|
+| `pxl_apply_band_hud_ov` (int18) | 128 | 8 | 11556 | 223 | 2249 |
+| `pxl_apply_rgb_hud_ov` | 64 | 16 | 2512 | 42 | 485 |
+| `pxl_band_hud_ov` | 80 | 12 | 5908 | 72 | 1128 |
+| `fi_interpolate_atlas_hudfall_lightz_slide` (int18) | 64 | 16 | 11664 | 124 | 2220 |
+| `fi_interpolate_atlas_hudfall_lightz_slide_hc` | 64 | 16 | 13876 | 145 | 2663 |
+| `hud_coarse` | 64 (10 before scheduling) | 16 | 788 | 3 | 147 |
+
+The `_hc` kernel holds both tap loops, so its totals grow; what runs where no HUD is near (the listing without the blocks
+the exec-zero branches around the layer's fetches skip, `tools/fsr/kstats.py --skip 0x200`) is 2052 instructions, 1216
+VALU and 104 VMEM against int18's 2220, 1284 and 124 (int18's kernel fetches the layer on every path, so its whole listing
+runs): 20 fetches fewer a pixel, and the VGPRs unchanged. A wave of `pxl_band_hud_ov` none of whose pixels lies in the
+band leaves after 67 of its 1128 instructions and two fetches (the field's two words).
+
+### The proof: the same bytes (`tools/fsr/check-same.py`, lavapipe)
+
+The old pass and the new passes run on the same inputs, and every texel they write is compared byte for byte; each
+subject has negative controls, kernels with one threshold or test changed, which must differ somewhere.
+
+- FSR_PXSPLIT: 42 fuzz cases (14 per kernel variant `pxl_apply_band`, `_hud`, `_hud_ov`; 1920 x 1080 and 3840 x 2160, SDR
+  and HDR, motion 8 to 700 pixels; 124.4 million pixels) and the lab's 60 scenes (every console capture and synthetic
+  scene but the six composed variants, whose inputs are their sources'; int18's whole chain run on each with a HUD, its kept coverage and LPZ's counter box; 34.7 million band pixels,
+  2.26 million changed by the band rule and 3.61 million by the step rule): every output texel equal. Four controls (each
+  early exit too eager, the step rule's full weight at 0.26, the band rule's HUD threshold at 0.024) each caught.
+- FSR_HUDCOARSE: the same 60 scenes, each with the chain's own HUD and the bits the chain wrote, and with four more layers
+  and kept coverages made to find a wrong bit (texels on cell borders and the display's edges, values either side of
+  both thresholds, LPZ's marks, lines, rectangles): 300 cases, 2.49 billion pixels, 24.1 million HUD texels, the picture
+  and the inpainting mask equal in every pixel. Four controls (a cell's range without its extra pixel, the layer's
+  threshold at 0.024, the kept coverage's at 0.75, the layer's last column and row left out) differ in 4617, 22619, 5509
+  and 158 pixels.
+
+lavapipe runs the variants with a mip chain, as fichain does; the atlas kernel the console runs
+(`fi_interpolate_atlas_hudfall_lightz_slide_hc`) has not run anywhere yet (`check-atlas.py` has no pair for it, nor for
+int18's own atlas kernel): perf1n's capture is its first test, as it was for int18's. What this cannot show either is that
+RADV's code rounds the same in both kernels; the new kernels evaluate the old expressions unchanged, only moved behind
+branches or into another pass, so ACO compiles the same arithmetic. The console's captures (below) are that test.
+
+The proof runs fichain's order; the console runs the injector's lists (`lsfg_pipe_ft.h`), checked by hand for perf1,
+perf1m and perf1n: `hud_coarse` after `ov_mark` (its box marks are in the kept coverage) and before the mask, the gate's
+pass and `hud_keep`; `pxl_band_hud_ov` right behind `pxl_apply_rgb_hud_ov` and before `gate_copy_cut` (at a camera cut the
+current frame, bit for bit); no other pass binds the memory of the coarse words (F2[0]) but the mask, `light_ov`,
+`fi_interpolate` and, in perf1n, the capture's copy of the light rows and its second run of `fi_interpolate`; the capture
+sections run `_hc` (perf1n) and both pxl passes (perf1m) again.
+
+### Looked at, not changed
+
+- The mask (`fi_disocclusion_mask_atlas_dm_sil_still_lightz_prevzk`, 0.43 / 0.54 ms): 48 VGPRs, 16 waves a SIMD already, 31
+  fetches in all; its patches' extra fetches (the kept image, the gate's word) run where their tests need them. Nothing to
+  move behind a branch.
+- `pxl_mean_rgb_ov` (0.22 ms, 112 VGPRs, 9 waves) and `light_ov` (0.18 ms, 32 VGPRs): each reads both 4K frames once, 66
+  MB, so at 0.2 ms they run at 300 to 370 GB/s, near the memory's limit; their registers do not decide. One pass for both
+  would read the frames once, but light's 16 x 16 sums and pxl_mean's 4 x 4 means are rounded in another order then: not
+  bit for bit.
+- `fi_interpolate`'s light rule (FSR_LIGHT, FSR_LIGHTZ, FSR_SLIDE): its reads of the light buffer sit behind its own tests
+  already (the motion over its threshold and not both samples off screen, then FSR's choice of samples; made exact in z3).
+  In a turn those tests hold at most pixels, and no cheaper test that is exact was found; looked at at that level only.
+- The clears (0.21 ms): each zeroes an image that FSR's scatter passes then write with atomics (FSR's own order,
+  `ffx_frameinterpolation.cpp`), and the copy image's clear is what keeps stale vectors out. All needed as they are.
+
+### FSR_OF=lite2 on int18's chain (the frame generation lab; picture-changing, not taken)
+
+The lab's 35 synthetic scenes with an exact mid frame (chase, on foot, run 93's night scenes, the plane), int18's kernels
+with lite against lite2, pixels more than 8 / 24 codes off: in all 5996173 / 3304258 against 6001843 / 3301554, so
+equal in sum. Worse: n93-night1-stand 25528 / 2665 -> 29700 / 3292 (+16%), the boat in a turn 33812 -> 35044 (+3.6%),
+n93-truck140 +4.3%, night-car-140 +3.0%, chase-car-140 +2.4%, the truck at 30 degrees 40881 -> 43444 over 24; better:
+n93-car140 -4.9%, night-car-60 -2.0%; the on-foot scenes within 0.3%. As on int8's chain: what the game's vectors do not
+describe (a boat's wake, a lamp's glow on a standing scene) loses, and lite stays the default. It saves level 1's search
+and filter (the search alone 0.53 ms in int18p's profile; perf1l2's lists are 66 words and 6 passes shorter); perf1l2 is built for the owner to judge if a heavy scene needs it.
+
+### Builds (out/, not run on the console)
+
+Each is int18's defines with the ones named (`FSR_CAP=pair` unless another is named). Every one passed listlint and its
+selftest (20 faults caught), the sequence is 208 MiB (222 with a capture) in a 256 MiB cut; int18's defines alone
+gave int18's ELF again, and the normal build stayed f5df9d5217e7.
+
+| ELF (`out/lpz_framegen_fsrtest_*.elf`) | defines added | sha256 (first 12) | list words |
+|---|---|---|---|
+| int18c | none: int18 rebuilt, the same ELF | d862d6cfabc7 | 2460 |
+| pxs | `FSR_PXSPLIT=1` | a3b8220af2f4 | 2499 |
+| hc | `FSR_HUDCOARSE=1` | 9733974aa1e1 | 2489 |
+| perf1 | `FSR_PXSPLIT=1 FSR_HUDCOARSE=1` | f192c6f97774 | 2528 |
+| perf1p | perf1 + `FSR_PROF=1` | 3de27d772949 | 2976 |
+| perf1n | perf1 + `FSR_CAP=pair,interp FSR_WIN=1152x160 FSR_WINY=1136` | a66a99b82530 | 3272 |
+| perf1m | perf1 + `FSR_CAP=pair,pxlmean,pxl FSR_WIN=1152x96 FSR_WINY=1200` | b03e1c68983e | 3164 |
+| perf1h | perf1 without `FSR_PREVZ=6`, `FSR_CAP=hud` (the kept image and the HUD capture do not fit together) | 91447b271aa5 | 2300 |
+| perf1l2 | perf1 + `FSR_OF=lite2` | 710172558c6c | 2462 |
+
+The first log line names `FSR_PXSPLIT=1`, `FSR_HUDCOARSE=1` and `FSR_OF=lite2` (`main.c`; lite2 was not named before).
+`check-fg.py` on a capture of these: `interp` is judged with the kernel without HUD tests (as for every build with the HUD
+layer, it needs a window without HUD), `pxl` runs both of FSR_PXSPLIT's passes. Shown on the PC with the chain of perf1n's
+and perf1m's own manifests on run 62's drive-1 (a capture written as the injector writes one): `interp` 100% equal,
+`pxlmean` ok, `pxl` ok at 99.997% equal and at most 5 codes (the same with the old single pass in the chain: the check's
+unknown inputs at the window's edge), and a block of 4 codes in `interpolated` or `pxlout` fails that stage and only
+that.
+
+### On the console (left to do)
+
+- perf1 against int18 in one session, standing and turning: the first log line, armed and fresh, no failed check, and
+  "GPU our list" (int18: 6.7 / 7.7 ms). Expected from the static counts: `fi_interpolate` 20 fetches fewer a pixel
+  outside the HUD (perhaps 0.2 to 0.4 ms of its 2.3 / 2.6), `hud_coarse` adds one read of the layer (perhaps 0.05 to 0.1
+  ms), the step rule at 64 VGPRs and the band rule mostly returning after two fetches (perhaps 0.1 to 0.3 ms of
+  `pxl_apply_band_hud_ov`'s 0.47 / 0.74). Estimates, not measurements.
+- perf1p: the passes' own times (`check-prof.py`): `hud_coarse`, `fi_interpolate_*_hc`, `pxl_apply_rgb_hud_ov`,
+  `pxl_band_hud_ov`.
+- perf1n and perf1m captures at a fast turn and while driving (`check-fg.py`: `interp`, `pxlmean`, `pxl` ok), with no HUD
+  element in the window (bottom centre). They exercise the path without HUD tests only; the coarse words are in no
+  capture.
+- perf1h is the only build that tests `hud_coarse`'s bits on the console, by the picture at the HUD.
+- perf1h: HUD captures at a fast turn (`check-hud.py`: the HUD left alone, as in c5) and screenshots of the minimap and the
+  money display; the counter box whole (FSR_OVCLEAN's marks go through `hud_coarse`'s bit 1).
+- perf1l2 only if the owner wants the half millisecond at the price above.

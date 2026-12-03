@@ -200,7 +200,12 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   both field passes (`ffx-ovclean.patch`) read the clean pixels saved under it; the rectangles are compiled in
   (`build.py`'s `OV_RECTS`). `check-ovclean.py --selftest` on lavapipe: every pass equal to a run without the box, and
   nothing changes without it. On the console in int18 (run 94, SDR): 28 of 28 screenshots of the counter with frame generation on show the box whole (int17g: missing in about one frame in five), the list 6.7 ms; HDR not tried; capture with the counter off and the menu closed. "The counter box
-  without a restore" in stream-measure.md). v0.1.0 (f1) is
+  without a restore" in stream-measure.md), `FSR_PXSPLIT=1` (with `FSR_PXBAND=1`: `pxl_apply_band` as two passes, the
+  step rule at 64 VGPRs and the band rule alone, `PXL_BAND_ONLY`) and `FSR_HUDCOARSE=1` (with `FSR_SLIDE=1 FSR_HUDFALL=1`:
+  `hud_coarse.comp` writes two bits a cell of 8 x 8 pixels behind the gate's bits, and `ffx-hudcoarse.patch` runs
+  `fi_interpolate`'s HUD tests only where a bit is set): both leave the picture bit for bit as it was
+  (`check-same.py pxsplit|hudcoarse` on lavapipe, with negative controls), not run on the console; "A cheaper list" in
+  stream-measure.md. v0.1.0 (f1) is
   `FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy FSR_HUD=layer FSR_DM=1 FSR_BORDER=repair FSR_OF=lite`; v0.2.0 (h10) adds
   `FSR_HUDPREV=1 FSR_HUDFALL=1 FSR_SIL=1`. Every test build ends with `listlint.py`, which rebuilds
   the per-frame lists with the injector's own builder on the PC and checks packet framing, every address and every
@@ -226,6 +231,7 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   recording `a1` of v0.2.0 in HDR from second 3, `--dur 3 --white 70 --slow 4`; 3.0 MiB; a GIF of it 720 wide is 21).
   Recordings are game footage: under `out/` only.
 - Tests are the host programs `tools/fsr/test-*.c` (the hook routines, with a PM4 interpreter),
+  `tools/fsr/check-same.py` (a cheaper kernel against the one it replaces on lavapipe, byte for byte),
   `tools/lpz/test-close.c` (the close safety; build it twice, see its header), `tools/lpz/test-ratehook.c` (the
   flip-rate routine in an execute-only mapping, its placement and its install; needs `out/ratehook_bin.h`) and
   `tools/lpz/test-menu.c` (the menu and the config, with and without `LPZ_FSR`; see its header), the check

@@ -146,6 +146,7 @@ def selftest():
         os.path.join(fsr, 'ov_mark.spv'): ['r', 'r', 'w'],
         os.path.join(fsr, 'light_ov.spv'): ['r', 'r', 'w', 'r', 'r'],
         os.path.join(fsr, 'pxl_mean_ov.spv'): ['r', 'r', 'w', 'r', 'r'],
+        os.path.join(fsr, 'hud_coarse.spv'): ['r', 'r', 'w'],           # FSR_HUDCOARSE=1: the layer, the kept coverage, the light buffer
         # FSR_OVCLEAN=1's field passes (ffx-ovclean.patch): the marks and both saves read, nothing more written
         os.path.join(fsr, 'fi_game_motion_vector_field_edgefield_stillfield_ov.spv'): ['r'] * 8 + ['rw', 'rw', 'r', ''],
         os.path.join(fsr, 'fi_optical_flow_vector_field_ov.spv'): ['r', 'r', '', 'r', 'r', 'r', 'r', 'r', 'rw', 'rw', 'r', ''],

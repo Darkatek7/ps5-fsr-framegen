@@ -4,7 +4,7 @@
 them LPZ's sequence builder would accept.
 
   tools/fsr/docker-build.sh            every pass
-  tools/fsr/docker-build.sh fi of      only these groups (fi, of, up; fia, fih, fihm, fie, fiae, fihme, fihe, fidm, fiadm, fisil, fiasil, fistill, fiastill, fisilstill, fiasilstill, fihp, fihmp, fihf, fihmf, fis, fihfs, fihmfs, fisilstillh, fiasilstillh, fiho, fihmfh, fihfh, fisilstill2, fiasilstill2, fisilstill2h, fiasilstill2h, fisilpz, fisilpza, fisilpzb, fisilstillpz, fisilstillpza, fisilstillpzb, fiasilpz, fiasilstillpz, fishade, fihfshade, fief, filight, fihflight, fisilstilllz, fiasilstilllz, filightz, fihflightz, filightzs, fihflightzs, hc only when named)
+  tools/fsr/docker-build.sh fi of      only these groups (fi, of, up; fia, fih, fihm, fie, fiae, fihme, fihe, fidm, fiadm, fisil, fiasil, fistill, fiastill, fisilstill, fiasilstill, fihp, fihmp, fihf, fihmf, fis, fihfs, fihmfs, fisilstillh, fiasilstillh, fiho, fihmfh, fihfh, fisilstill2, fiasilstill2, fisilstill2h, fiasilstill2h, fisilpz, fisilpza, fisilpzb, fisilstillpz, fisilstillpza, fisilstillpzb, fiasilpz, fiasilstillpz, fishade, fihfshade, fief, filight, fihflight, fisilstilllz, fiasilstilllz, filightz, fihflightz, filightzs, fihflightzs, fihflightzsc, fihmflightzsc, hc only when named)
   FSR_SDK_DIR, FSR_OUT_DIR    other directories than out/ffx-sdk, out/fsr (relative: to the repo); docker-build.sh
                               does not pass them on, so give them to its docker run with -e
 
@@ -264,6 +264,15 @@ GROUPS['fihflightzs'] = dict(GROUPS['fihflightz'], suffix='_atlas_hudfall_lightz
 # tools/fsr/fichain.py runs it with hud=, hud_prev=, hud_fall=, lightz= and slide= (tools/fsr/check-ovclean.py)
 GROUPS['fihmflightzs'] = dict(GROUPS['fihmf'], suffix='_hudfall_lightz_slide', patch=SLIDE_PATCH,
                               defs=GROUPS['fihmf']['defs'] + LIGHT + LIGHTZ + SLIDE)
+# fi_interpolate with its HUD tests made only where tools/fsr/hud_coarse.comp's bits say they can be true (ffx-hudcoarse.patch
+# on top of ffx-slide.patch; FSR_HUDCOARSE=1): the same picture with fewer fetches. fihflightzsc
+# <pass>_atlas_hudfall_lightz_slide_hc (console), fihmflightzsc <pass>_hudfall_lightz_slide_hc (PC)
+HUDCOARSE = ['-DFFX_FRAMEINTERPOLATION_HUD_COARSE=1']
+HUDCOARSE_PATCH = SLIDE_PATCH + ('ffx-hudcoarse.patch',)
+GROUPS['fihflightzsc'] = dict(GROUPS['fihflightzs'], suffix='_atlas_hudfall_lightz_slide_hc', patch=HUDCOARSE_PATCH,
+                              defs=GROUPS['fihflightzs']['defs'] + HUDCOARSE)
+GROUPS['fihmflightzsc'] = dict(GROUPS['fihmflightzs'], suffix='_hudfall_lightz_slide_hc', patch=HUDCOARSE_PATCH,
+                               defs=GROUPS['fihmflightzs']['defs'] + HUDCOARSE)
 # FSR_OVCLEAN=1: LPZ's counter box and menu panel at 4K (lpz/source/lsfg/mklsfg.py's OVX, OVY, OVW_, OVH_ and MNX, MNY, MNW_,
 # MNH_; tools/fsr/sequence.py asserts they are equal), compiled into light_ov and pxl_mean[_rgb]_ov (a pass holds six push
 # dwords, and those kernels use all six), which read the previous frame there from the clean copies saved under them
@@ -291,6 +300,15 @@ HC_VARIANTS = {'gate_copy_cut': ('gate_copy.comp', ['-DGATE_CUT=1']),   # FSR_CU
                # FSR_OVCLEAN=1: and the previous frame's samples on LPZ's counter box or menu (ov_mark.comp's marks) left out
                'pxl_apply_hud_ov': ('pxl_apply.comp', ['-DPXL_HUD=1', '-DPXL_OV=1']),
                'pxl_apply_band_hud_ov': ('pxl_apply.comp', ['-DPXL_RGB=1', '-DPXL_BAND=1', '-DPXL_HUD=1', '-DPXL_OV=1']),
+               # FSR_PXSPLIT=1: pxl_apply_band[_hud[_ov]] as two passes, the step rule alone on pxl_mean_rgb's image
+               # (pxl_apply_rgb[_hud[_ov]]: the band rule's code left out, so the registers of the plain kernel) and the band
+               # rule alone (pxl_band[_hud[_ov]]), each pixel written by at most one of them
+               'pxl_apply_rgb': ('pxl_apply.comp', ['-DPXL_RGB=1']),
+               'pxl_apply_rgb_hud': ('pxl_apply.comp', ['-DPXL_RGB=1', '-DPXL_HUD=1']),
+               'pxl_apply_rgb_hud_ov': ('pxl_apply.comp', ['-DPXL_RGB=1', '-DPXL_HUD=1', '-DPXL_OV=1']),
+               'pxl_band': ('pxl_apply.comp', ['-DPXL_RGB=1', '-DPXL_BAND=1', '-DPXL_BAND_ONLY=1']),
+               'pxl_band_hud': ('pxl_apply.comp', ['-DPXL_RGB=1', '-DPXL_BAND=1', '-DPXL_BAND_ONLY=1', '-DPXL_HUD=1']),
+               'pxl_band_hud_ov': ('pxl_apply.comp', ['-DPXL_RGB=1', '-DPXL_BAND=1', '-DPXL_BAND_ONLY=1', '-DPXL_HUD=1', '-DPXL_OV=1']),
                # and the light and pxl_mean's light with the previous frame inside those rectangles from SAVE_OV, SAVE_MN
                'light_ov': ('light.comp', ['-DLIGHT_OV=1'] + OV_DEFS),
                'pxl_mean_ov': ('pxl_mean.comp', ['-DPXL_OV=1'] + OV_DEFS),

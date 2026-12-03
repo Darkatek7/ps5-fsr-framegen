@@ -49,6 +49,9 @@
 // the band rule could pick the previous frame's sample or own pixel there. Where it would, the pixel stays FSR's. Without
 // marks (counter off, menu closed) the kernel does what pxl_apply_hud (pxl_apply_band_hud) does.
 #extension GL_EXT_samplerless_texture_functions : require
+#ifdef PXL_BAND_ONLY
+#extension GL_EXT_control_flow_attributes : require
+#endif
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(binding = 0) uniform texture2D prev_color;
 layout(binding = 1) uniform texture2D cur_color;
@@ -142,7 +145,13 @@ void light_rgb(vec2 x, out vec3 lp, out vec3 lc) {
 // reflector is not
 void light_wide(vec2 x, out vec3 lp, out vec3 lc) {
 	lp = vec3(0.0); lc = vec3(0.0);
+#ifdef PXL_BAND_ONLY
+	[[dont_unroll]]
+#endif
 	for (int j = -1; j <= 1; j++)
+#ifdef PXL_BAND_ONLY
+		[[dont_unroll]]
+#endif
 		for (int i = -1; i <= 1; i++) {
 			vec3 a, b;
 			light_rgb(x + 8.0 * vec2(i, j), a, b);
@@ -159,7 +168,9 @@ void main() {
 	ivec2 t = clamp(ivec2(floor(x * vec2(pc.rw, pc.rh) / vec2(pc.dw, pc.dh))), ivec2(0), ivec2(pc.rw - 1, pc.rh - 1));
 	uint fx = texelFetch(game_motion_vector_field_x, t, 0).r, fy = texelFetch(game_motion_vector_field_y, t, 0).r;
 	if (((fx >> 21) & 1023u) == 0u) return;
+#ifndef PXL_BAND_ONLY
 	vec2 m = texelFetch(disocclusion_mask, t, 0).xy;
+#endif
 #ifdef PXL_BAND
 	vec2 f = vec2(unpackHalf2x16(fx & 0xffffu).x, unpackHalf2x16(fy & 0xffffu).x) * vec2(pc.dw, pc.dh);
 	{
@@ -170,6 +181,9 @@ void main() {
 #ifdef PXL_HUD
 			vec4 h = texelFetch(hud_layer, p, 0);
 			if (max(max(h.a, h.r), max(h.g, h.b)) > 0.02) return;
+#endif
+#ifdef PXL_BAND_ONLY
+			const vec2 m = texelFetch(disocclusion_mask, t, 0).xy;   // read only here: band pixels are few
 #endif
 			vec3 hp, hc;
 			light_rgb(x, hp, hc);
@@ -191,11 +205,25 @@ void main() {
 			light_rgb(q, qp, qc);
 			const vec3 ls = offC ? qp : qc, lo = offC ? qc : qp;
 			const vec3 a = ls - 0.5 * (hp + hc), sd = abs(lo - ls);
+#ifdef PXL_BAND_ONLY
+			// w below is, per channel, a product of three factors in [0, 1]: ramp(min(|a|, aw), ...), the stillness at the
+			// sample's place and the road test; the first is at most ramp(|a|, ...) (ramp is monotone, and so is every step of
+			// it in floating point). Where in every channel ramp(|a|), the second or the third factor is 0, every product and w
+			// are 0 and the pixel stays FSR's: tested first with the very expressions below, so the 3 x 3 grids (light_wide,
+			// 144 of the 176 fetches) are read only where w can be more than 0. The same pixels change, by the same values.
+			bool live = false;
+			for (int k = 0; k < 3; k++) {
+				const float aa = abs(a[k]);
+				live = live || (ramp(aa, B_TAU0, B_TAU1) > 0.0 && (1.0 - ramp(sd[k], B_K0 * aa, B_K1 * aa)) > 0.0);
+			}
+			if (!live) return;
+#else
 			// the foreign light over a wider area too: only a shadow's or a lamp's wide light, not a marking the sample carries
 			vec3 whp, whc, wqp, wqc;
 			light_wide(x, whp, whc);
 			light_wide(q, wqp, wqc);
 			const vec3 aw = abs((offC ? wqp : wqc) - 0.5 * (whp + whc));
+#endif
 			// the road: where the other frame's light here and at the sample's place is the sample frame's light one whole
 			// vector further along the motion, the ground's own pattern explains the frames (a pattern that moves about one
 			// period a frame looks still at the sample's place: a fence in a turn, a regular texture), and the sample stays
@@ -212,6 +240,20 @@ void main() {
 			const bool on3 = all(greaterThanEqual(p3, vec2(0.0))) && all(lessThanEqual(p3, dims));
 			const vec3 rx = on2 ? abs((offC ? hc : hp) - (offC ? rp : rc)) : vec3(9.0);
 			const vec3 rq = on3 ? abs(lo - (offC ? r3p : r3c)) : vec3(9.0);
+#ifdef PXL_BAND_ONLY
+			live = false;
+			for (int k = 0; k < 3; k++) {
+				const float aa = abs(a[k]);
+				live = live || (ramp(aa, B_TAU0, B_TAU1) > 0.0 && (1.0 - ramp(sd[k], B_K0 * aa, B_K1 * aa)) > 0.0 &&
+				                ramp(max(rx[k], rq[k]), B_K0 * aa, B_K1 * aa) > 0.0);
+			}
+			if (!live) return;
+			// the foreign light over a wider area too: only a shadow's or a lamp's wide light, not a marking the sample carries
+			vec3 whp, whc, wqp, wqc;
+			light_wide(x, whp, whc);
+			light_wide(q, wqp, wqc);
+			const vec3 aw = abs((offC ? wqp : wqc) - 0.5 * (whp + whc));
+#endif
 			float w = 0.0;
 			for (int k = 0; k < 3; k++) {
 				const float aa = abs(a[k]);
@@ -229,11 +271,14 @@ void main() {
 			return;
 		}
 	}
+#ifndef PXL_BAND_ONLY
 	if (m.x <= 0.0 || m.y <= 0.0) return;
+#endif
 #else
 	if (m.x <= 0.0 || m.y <= 0.0) return;
 	vec2 f = vec2(unpackHalf2x16(fx & 0xffffu).x, unpackHalf2x16(fy & 0xffffu).x) * vec2(pc.dw, pc.dh);
 #endif
+#ifndef PXL_BAND_ONLY
 	if (any(greaterThanEqual(abs(2.0 * f) + 5.0, min(x, vec2(pc.dw, pc.dh) - x)))) return;
 	float a = light(x - f).y - light(x + f).x;
 	if (abs(a) <= TAU0) return;
@@ -260,4 +305,5 @@ void main() {
 	w *= g1 * (1.0 - took * same);
 	if (w <= 0.0) return;
 	imageStore(rw_output, p, vec4(mix(o.rgb, mix(ps, cs, tc), w), o.a));
+#endif
 }
