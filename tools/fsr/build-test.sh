@@ -113,8 +113,9 @@
 #   ... FSR_PROF=1 ...                      a GPU clock after every pass and /data/lpz/fsr_prof (step 6; check-prof.py)
 #   FSR_SEQ=fg ... FSR_HUDPREV=1 FSR_EDGEFIELD=1 FSR_STILLFIELD=1 FSR_OVCLEAN=1 ...
 #                                           and the previous frame, which is on screen while the list runs, is not
-#                                           written: no restore under LPZ's counter and menu at the list's start and no
-#                                           second drawing at its end (the box flickered with FSR's 6 to 7 ms list);
+#                                           written there: no restore under LPZ's counter and menu at the list's start
+#                                           and no second drawing at its end (the box flickered with FSR's 6 to 7 ms
+#                                           list);
 #                                           ov_mark.comp marks where that frame shows them in the kept HUD coverage,
 #                                           FSR's HUD-aware passes and pxl_apply_*_ov leave them out, light, pxl_mean and
 #                                           both field passes read the clean pixels saved under them (ffx-ovclean.patch;

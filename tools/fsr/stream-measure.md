@@ -4446,8 +4446,9 @@ scans the rectangles' rows in between shows the frame without the box, or half o
 
 ### Two designs
 
-- **A, taken: no restore.** The frame on screen is never written. FSR reads it with the box in it, and every pass that reads
-  the previous frame is made to leave the box out. That takes two passes more, five kernels swapped and one SDK patch, and no
+- **A, taken: no restore.** LPZ's rectangles in the frame on screen are no longer written. (int16's border repair still
+  rewrites that frame's outer two rows and columns, with the values the repair one list before gave them.) FSR reads the
+  frame with the box in it, and every pass that reads the previous frame is made to leave the box out. That takes two passes more, five kernels swapped and one SDK patch, and no
   image.
 - **B, not taken: a clean copy.** The tail would copy the whole current frame before drawing the box, and FSR would read the
   copy. That is exact and simple, but a 4K RGBA8 image is 31.9 MiB. Under the 256 MiB cut the images may take 220 MiB, and
@@ -4522,6 +4523,8 @@ option), `twin` (the clean frame with `ov`'s marks and saves) and `nobox` (the c
   `twin` with those saves pasted into the clean frame, so the box is still never read. The picture differs from `oracle` in
   593574 pixels, 586477 of them inside the rectangles, all within 52 pixels of one.
 - `pxl_apply` without its guard leaves 782 pixels over 16 in all cases: the guard is needed.
+- The proof is 8-bit only. The 10-bit path in HDR is untested on the PC: the saves as 2:10:10:10 and `ov_mark`'s
+  comparison through the display's format.
 - What the field passes carried before `ffx-ovclean.patch` (an earlier run of the proof, with twin's result of each
   deciding pass given to `ov` in turn to name the carrier): `fi_game_motion_vector_field` read the box for an entry's
   priority and `FSR_STILLFIELD`'s test, and wrote the entry half the motion away. In case 4, 237 pixels differed from `twin`
@@ -4537,8 +4540,9 @@ option), `twin` (the clean frame with `ov`'s marks and saves) and `nobox` (the c
   added), 113 passes against 115, images 198.2 MiB, the sequence 202 MiB, the cut 256 MiB. listlint and its selftest (20
   faults) pass, and `access.py` sees the new reads.
 - With `FSR_PXBAND=1` (ov2b): the sequence is 208 MiB.
-- ov2m, the capture sibling (`FSR_CAP=pair,gfield,ofield,light,pxlmean,pxl FSR_WIN=1152x160 FSR_WINY=984`): 3300 words, the
-  sequence 218 MiB.
+- ov2m, the capture sibling (`FSR_CAP=pair,gfield,ofield,light,pxlmean,pxl FSR_WIN=1152x160 FSR_WINY=880`): 3300 words, the
+  sequence 218 MiB. The window, display (960, 1456) to (2880, 1744), lies over the menu rectangle's lower 168 rows. There
+  `light_ov` and `pxl_mean_ov` read the saves, so a capture judges that a save equals the frame when nothing is drawn.
 - Code: 101204 bytes against 92756.
 - GPU time is not measured. `ov_mark` reads the two rectangles once (the restore copied them), and the field passes add a
   rectangle test per sample away from the boxes.
@@ -4553,7 +4557,12 @@ option), `twin` (the clean frame with `ov`'s marks and saves) and `nobox` (the c
 - Both HDR and SDR.
 - No failed check: the copy's ladder and every ten-second line in play all fresh.
 - "GPU our list" against int16's, standing and turning.
-- Captures with ov2m: counter off, menu closed, `check-fg.py --hdr`.
-- The injector's count of flips without a list: each such flip is a list with stale saves, which the proof says stays local.
+- Captures with ov2m: counter off, menu closed, `check-fg.py --hdr`. `light` and `pxlmean` must pass inside the menu
+  rectangle too.
+- With the counter off and the menu closed, the dumped `hud_previous` must hold no 191. If it does, a save and the frame
+  differ when nothing is drawn (the copy's round trip, HDR's format), and the previous frame's taps are dropped under both
+  rectangles in every list.
+- The log's skipped lists, `skip(space= bad= idx= wait=)` in the per-second line, and the stumbles of the 30-second report:
+  the list after each is one with stale saves, which the proof says stays local.
 - The owner looks at the screen's left band at a fast turn with `FSR_PXBAND=1` (ov2b), where the previous frame's sample
   lies under the counter.

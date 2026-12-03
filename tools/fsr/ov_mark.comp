@@ -7,7 +7,7 @@
 // The next list runs while that frame is on screen as the previous one. Upstream copies the saved pixels back into it at
 // the list's start so the generator reads a clean frame, and draws the box again at the end: with FSR's list of 6 to 7
 // ms the box is missing for every refresh that scans its rows in between (the owner's recording: 17 to 25% of the
-// frames without it, once torn). With FSR_OVCLEAN the frame on screen is not written; instead this pass compares it,
+// frames without it, once torn). With FSR_OVCLEAN the frame on screen is not written there; instead this pass compares it,
 // inside one rectangle, with the clean pixels saved under it, and where any display pixel of a 2 x 2 block differs it
 // marks texel q of the kept coverage (hud_keep.comp's image, written at the end of the list before for exactly this
 // frame): fi_interpolate_*_hudprev then leaves the previous frame's taps there out, as it does on the game's own HUD of

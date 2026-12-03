@@ -95,10 +95,10 @@
 #                 takes the blend of the two weighted by the side it is on, told per pixel by the frames' light ratio along
 #                 the whole vector (stream-measure.md, "The light of the place, per pixel (FSR_PXLIGHT=1)").
 #                 FSR_OVCLEAN=1 (with FSR_HUDPREV=1 FSR_EDGEFIELD=1 FSR_STILLFIELD=1; not with FSR_HOLD=1, FSR_SHADOW=1 or
-#                 FSR_SHADE=1): the previous frame,
-#                 which is on screen while the list runs, is not written: no restore of the pixels under LPZ's counter and
-#                 menu at the list's start and no second drawing of them at its end (mklsfg.py's PREV_OVERLAY), so the box
-#                 no longer vanishes or tears for the list's 6 to 7 ms. tools/fsr/ov_mark.comp (two passes, one per box,
+#                 FSR_SHADE=1): the previous frame, which is on screen while the list runs, is not written under LPZ's
+#                 boxes: no restore of the pixels under the counter and menu at the list's start and no second drawing
+#                 of them at its end (mklsfg.py's PREV_OVERLAY), so the box no longer vanishes or tears for the list's 6
+#                 to 7 ms. tools/fsr/ov_mark.comp (two passes, one per box,
 #                 before FSR's passes) marks in the kept HUD coverage where the frame differs from the clean pixels saved
 #                 under the boxes; fi_interpolate_*_hudprev leaves the previous frame's taps there out, pxl_apply runs as
 #                 pxl_apply[_band]_hud_ov, which leaves pixels alone whose previous-frame sample lies there, and light and
