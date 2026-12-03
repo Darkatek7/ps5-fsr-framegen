@@ -17,9 +17,13 @@
 // entry (FSR inpaints its vector there), where a sample of the whole vector lies off screen, nor (PXL_HUD) on the game's
 // HUD layer. The light comes from pxl_mean (blk x blk means, read bilinearly). Tuned on the PC (out/keep/run90): synthetic
 // chase scenes with an exact mid frame (car, truck, motorbike, a turn) and the on-foot scenes (unchanged there).
-// Only where FSR's picture is the plain blend of its two samples (|O - (P + C) / 2| within G of their difference): where
-// FSR's own rules chose otherwise this rule does not overrule them. Without that guard it brightened a band below a car's
-// rear at night (run 90, HDR: the plate lamp's glow under the bumper is a smooth gradient, not a step).
+// Three guards against light that is not a single step between the samples. (1) b and c must fit one step closely
+// (|t1 + t2 - 1| within KC): a smooth light, the plate lamp's glow under a bumper at night (run 90, HDR), fits only
+// roughly. (2) FSR's picture must lie on the segment between its two samples (within GS of their difference): where
+// FSR's own rules made something else (inpainting, its flow) this rule does not overrule them. (3) Where FSR took one
+// sample and this rule puts x on that sample's side, the pixel stays FSR's: the rule would only pull it towards the other
+// sample, which brightened a band below the plate at night. Where FSR's picture is a blend, or FSR took the sample of
+// the other side, the rule acts.
 // The generated frame is read and written through the display buffer's own descriptor (imageLoad, imageStore, as
 // border_repair.comp does). Nearest texels and a bilinear filter of our own. Six push dwords, every one used.
 #extension GL_EXT_samplerless_texture_functions : require
@@ -37,7 +41,9 @@ layout(binding = 7) uniform texture2D hud_layer;
 layout(push_constant) uniform Params { int dw, dh, rw, rh, mw, mh; } pc;
 
 const float TAU0 = 0.10, TAU1 = 0.25;
-const float G = 0.5, G_FLOOR = 0.004;                                  // the plain-blend guard
+const float KC = 0.5;                                 // (1) how closely b and c must fit one step
+const float GS = 0.5, G_FLOOR = 0.004;                // (2) FSR's picture on the samples' segment
+const float GE = 0.7, GU = 2.0;                       // (3) FSR took one sample (beyond GE of the way), on this rule's side
 float maxc(vec3 v) { return max(max(v.r, v.g), v.b); }
 
 // a bilinear sample at x in display pixels (texel centres at i + 0.5, clamped to the screen), one function per frame:
@@ -78,7 +84,7 @@ void main() {
 	float c = light(x - 2.0 * f).y - light(x).x;
 	float t1 = clamp(b / a, 0.0, 1.0), t2 = clamp(c / a, 0.0, 1.0);
 	float tc = 0.5 * (t1 + 1.0 - t2);
-	float w = clamp((abs(a) - TAU0) / (TAU1 - TAU0), 0.0, 1.0) * (1.0 - abs(t1 + t2 - 1.0));
+	float w = clamp((abs(a) - TAU0) / (TAU1 - TAU0), 0.0, 1.0) * clamp(1.0 - abs(t1 + t2 - 1.0) / KC, 0.0, 1.0);
 	if (w <= 0.0) return;
 #ifdef PXL_HUD
 	vec4 h = texelFetch(hud_layer, p, 0);
@@ -86,7 +92,12 @@ void main() {
 #endif
 	vec3 ps = bilerp_prev(x + f), cs = bilerp_cur(x - f);
 	vec4 o = imageLoad(rw_output, p);
-	w *= clamp(1.0 - maxc(abs(o.rgb - 0.5 * (ps + cs))) / (G * maxc(abs(ps - cs)) + G_FLOOR), 0.0, 1.0);
+	vec3 d = cs - ps;
+	float to = clamp(dot(o.rgb - ps, d) / max(dot(d, d), 1e-8), 0.0, 1.0);   // where FSR's picture lies between the samples
+	float g1 = clamp(1.0 - maxc(abs(o.rgb - (ps + to * d))) / (GS * maxc(abs(d)) + G_FLOOR), 0.0, 1.0);
+	float took = clamp((abs(2.0 * to - 1.0) - GE) / (1.0 - GE), 0.0, 1.0);
+	float same = clamp(GU * 4.0 * (to - 0.5) * (tc - 0.5), 0.0, 1.0);
+	w *= g1 * (1.0 - took * same);
 	if (w <= 0.0) return;
 	imageStore(rw_output, p, vec4(mix(o.rgb, mix(ps, cs, tc), w), o.a));
 }
