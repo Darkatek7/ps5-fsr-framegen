@@ -1,0 +1,57 @@
+#version 450
+// SPDX-License-Identifier: GPL-3.0-or-later
+// FSR_HUDCOARSE=1 of tools/fsr/sequence.py: where fi_interpolate's HUD tests can be true, for tools/fsr/ffx-hudcoarse.patch.
+// Two bits a cell of 8 x 8 display pixels, 16 cells a word (cell j of a word in bits 2 j and 2 j + 1), rows of pitch
+// words from word base of the light buffer (behind light.comp's grid and the depth gate's bits: fi_interpolate has no
+// binding left). Bit 0 of cell c is set where ffx-hud.patch's IsHudPixel holds (the layer's texel, max(r, g, b, a) > 0.02)
+// at any display pixel of 8 c to 8 c + 8 in either axis, clamped to the display: one pixel more than the cell, so that a
+// bilinear footprint whose first tap lies in the cell lies in its range. Bit 1 where ffx-hudprev.patch's
+// IsPreviousHudPixel holds (the kept coverage at the clamped pixel / 2 above one half) at any pixel of that range: its
+// texels 4 c to 4 c + 4, clamped. The same fetches through the same descriptors and the same comparisons as those tests,
+// so a clear bit proves them false at every pixel of the range. One group of 64 threads a word (a row of 16 cells, 129 x 9
+// texels of the layer and 65 x 5 of the coverage), the bits gathered in LDS.
+// Built by tools/fsr/build.py (group "hc") into out/fsr/hud_coarse.*.
+#extension GL_EXT_samplerless_texture_functions : require
+layout(local_size_x = 64) in;
+layout(binding = 0) uniform texture2D hud_layer;
+layout(binding = 1) uniform texture2D hud_prev;
+layout(binding = 2, std430) writeonly buffer Coarse { uint w[]; } rw_coarse;
+// six push dwords, every one used (hud_window.comp says why): display size, the first word, the row pitch in words, the
+// grid's size in cells
+layout(push_constant) uniform Params { int dw, dh, base, pitch, cw, ch; } pc;
+
+shared uint s_bits;
+
+// the bits of the cells of this word whose range holds texel xr of the word's span (cell xr / s, and the cell before it
+// where xr is the first texel of a cell: the range's extra pixel), s = 8 for the layer and 4 for the coverage
+uint cells_of(int xr, int s, uint bit) {
+	uint b = xr < 16 * s ? bit << (2 * (xr / s)) : 0u;
+	return xr % s == 0 && xr > 0 ? b | (bit << (2 * (xr / s - 1))) : b;
+}
+
+void main() {
+	ivec2 g = ivec2(gl_WorkGroupID.xy);
+	uint l = gl_LocalInvocationID.x;
+	if (g.y >= pc.ch) return;                     // the whole group alike
+	if (l == 0u) s_bits = 0u;
+	barrier();
+	uint bits = 0u;
+	ivec2 last = ivec2(pc.dw - 1, pc.dh - 1);
+	// the layer: display pixels 128 g.x .. 128 g.x + 128 across, 8 g.y .. 8 g.y + 8 down, clamped as IsHudPixel clamps
+	for (uint k = l; k < 129u * 9u; k += 64u) {
+		int xr = int(k % 129u), yr = int(k / 129u);
+		vec4 v = texelFetch(hud_layer, min(ivec2(g.x * 128 + xr, g.y * 8 + yr), last), 0);
+		if (max(v.a, max(v.r, max(v.g, v.b))) > 0.02) bits |= cells_of(xr, 8, 1u);
+	}
+	// the kept coverage: its texels clamp(p) / 2 for those pixels, 64 g.x .. 64 g.x + 64 and 4 g.y .. 4 g.y + 4, clamped to
+	// the last display pixel / 2 as IsPreviousHudPixel clamps
+	for (uint k = l; k < 65u * 5u; k += 64u) {
+		int qr = int(k % 65u), yr = int(k / 65u);
+		if (texelFetch(hud_prev, min(ivec2(g.x * 64 + qr, g.y * 4 + yr), last >> 1), 0).r > 0.5) bits |= cells_of(qr, 4, 2u);
+	}
+	atomicOr(s_bits, bits);
+	barrier();
+	// cells past the grid's last one (the last word of a row) are never read: left 0
+	int n = clamp(pc.cw - g.x * 16, 0, 16);
+	if (l == 0u) rw_coarse.w[pc.base + g.y * pc.pitch + g.x] = n == 16 ? s_bits : s_bits & ((1u << (2 * n)) - 1u);
+}

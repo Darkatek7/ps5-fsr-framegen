@@ -29,6 +29,9 @@ the rectangles' sizes; zeros when not given); fi_game_motion_vector_field (with 
 fi_optical_flow_vector_field run as their *_ov variants (ffx-ovclean.patch), which filter the previous frame from those
 saves where a tap lies on a mark; pxl_apply runs as pxl_apply[_band]_hud_ov, which leaves pixels alone whose
 previous-frame sample lies on a mark.
+pxsplit=True (with pxband=True; FSR_PXSPLIT=1): pxl_apply_band[_hud[_ov]] runs as two passes that compute what it computes:
+pxl_apply_rgb[_hud[_ov]] (label 'pxl_apply', the step rule alone) and pxl_band[_hud[_ov]] (label 'pxl_band', the band rule
+alone); tools/fsr/check-same.py pxsplit compares them with the one pass.
 edge=True: fi_interpolate runs as its *_edge variant (tools/fsr/ffx-edge.patch, build.py's groups fie and fihme), which
 leaves the frames' outermost two rows and columns out of its samples.
 dm=True: fi_disocclusion_mask runs as its *_dm variant (tools/fsr/ffx-dm.patch, build.py's group fidm), whose off-screen
@@ -68,6 +71,10 @@ groups filight and fihflight; FSR_LIGHT=1): a game sample takes the pixel's ligh
 lightz=True (with light=True, dm=True, sil=True, still=True): fi_disocclusion_mask runs as *_dm_sil_still_lightz and writes
 a depth gate's bits behind light.comp's words in the buffer 'light' (light_words), and fi_interpolate as *_lightz, which
 keeps the light rule out where the bit is clear (ffx-lightz.patch, groups fisilstilllz and filightz; FSR_LIGHTZ=1).
+hudcoarse=True (with slide=True, hud_fall=True; FSR_HUDCOARSE=1): before the mask, tools/fsr/hud_coarse.comp (label
+'hud_coarse') writes two bits a cell of 8 x 8 display pixels behind the gate's bits in 'light' (hud_coarse_base), where
+the HUD tests can be true, and fi_interpolate runs as *_lightz_slide_hc (ffx-hudcoarse.patch, groups fihmflightzsc and
+fihflightzsc), which makes them only there: the same picture with fewer fetches (tools/fsr/check-same.py hudcoarse).
 border=True: before everything, tools/fsr/border_repair.comp (build.py's group hc) replaces the two frames' outermost two
 rows and columns by the third, in place (FSR_BORDER=repair of sequence.py, which runs it at the start of the console's
 list): every later pass reads the repaired frames. Labels 'border_repair (prev)' and 'border_repair (cur)'.
@@ -267,7 +274,7 @@ class Chain:
     def __init__(self, prev, cur, vectors, depth, game=None, given=None, log=print, snapshots=True, search='model', hud=None, edge=False, dm=False,
                  border=False, of='full', hud_prev=None, sil=False, hud_fall=False, still=False, shadow=False, hold=False, prevz=None,
                  prevz_test='', shade=False, edgefield=False, light=False, lightz=False, slide=False, stillfield=False,
-                 pxlight=False, pxband=False, ovclean=False, ov_saves=None):
+                 pxlight=False, pxband=False, ovclean=False, ov_saves=None, pxsplit=False, hudcoarse=False):
         self.g = dict(GAME, **(game or {}))
         self.given, self.log, self.snapshots, self.search = dict(given or {}), log, snapshots, search
         for k, v in self.given.items():
@@ -309,6 +316,10 @@ class Chain:
         self.pxlight = pxlight                                           # the light of the place per pixel after fi_inpainting (pxl_mean, pxl_apply)
         self.pxband = pxband                                             # and its band rule at a screen edge (pxl_mean_rgb, pxl_apply_band)
         assert not pxband or pxlight, 'FSR_PXBAND is built on FSR_PXLIGHT'
+        self.pxsplit = pxsplit                                           # pxl_apply_band as two passes, the step and the band rule
+        assert not pxsplit or pxband, 'FSR_PXSPLIT splits FSR_PXBAND\'s pxl_apply_band'
+        self.hudcoarse = hudcoarse                                       # fi_interpolate's HUD tests behind hud_coarse.comp's bits
+        assert not hudcoarse or (slide and hud_fall), 'the FSR_HUDCOARSE kernel is built on FSR_SLIDE and FSR_HUDFALL'
         assert not stillfield or edgefield, 'the FSR_STILLFIELD kernel is built on FSR_EDGEFIELD'
         assert not lightz or (light and dm and sil and still and (prevz is None or prevz_test in ('b', 'h', 'v', 'j', 'k'))), \
             'the FSR_LIGHTZ kernels are built on FSR_LIGHT, FSR_DM, FSR_SIL and FSR_STILL, with FSR_PREVZ only as its velocity test (b, h, v)'
@@ -573,7 +584,14 @@ class Chain:
             self.res['hold_gate'] = ref.Buf(bytes(4 * hold_gate_words(rw, rh)))
         if self.lightz:
             # FSR_LIGHTZ=1: the mask writes the gate's bits behind light.comp's words, into the buffer fi_interpolate reads
-            self.res['light'] = ref.Buf(bytes(4 * light_words(dw, dh, rw, rh, True)))
+            self.res['light'] = ref.Buf(bytes(4 * (hud_coarse_end(dw, dh, rw, rh) if self.hudcoarse else light_words(dw, dh, rw, rh, True))))
+        if self.hudcoarse:
+            # FSR_HUDCOARSE=1: two bits a cell of 8 x 8 display pixels where fi_interpolate's HUD tests can be true, behind
+            # the gate's bits in the same buffer (tools/fsr/hud_coarse.comp; ffx-hudcoarse.patch reads them)
+            cw, ch = cd(dw, 8), cd(dh, 8)
+            self.dispatch('hud_coarse', (cd(cw, 16), ch), {'hud_layer': 'hud_layer', 'hud_prev': 'hud_prev', 'rw_coarse': 'light'},
+                          'hud_coarse', 'tools/fsr/hud_coarse.comp (FSR_HUDCOARSE=1)',
+                          push=[dw, dh, hud_coarse_base(dw, dh, rw, rh), cd(cw, 16), cw, ch])
         self.dispatch('fi_disocclusion_mask' + ('_dm' if self.dm else '') + ('_sil' if self.sil else '') + ('_still' + ('2' if self.still == 2 else '') if self.still else '') + ('_hold' if self.hold else '') + ('_lightz' if self.lightz else '')
                       + ('_prevz' + self.prevz_test if self.prevz else ''), (rgx, rgy),
                       {'r_game_motion_vector_field_x': 'game_motion_vector_field_x', 'r_game_motion_vector_field_y': 'game_motion_vector_field_y',
@@ -619,7 +637,7 @@ class Chain:
                           dict({'prev_color': 'prev_color', 'cur_color': 'cur_color', 'rw_light': 'light'}, **self.ov_binds()),
                           'light', 'tools/fsr/light.comp (FSR_LIGHT=1)', push=[dw, dh, lgw, lgh, (lgw + 63) & ~63, 2])
             sb = {'r_light': 'light'}
-        self.dispatch('fi_interpolate' + hud + hp + ('_edge' if self.edge else '') + ('_shadow' if self.shadow else '') + ('_hold' if self.hold else '') + ('_shade' if self.shade else '') + ('_lightz' + ('_slide' if self.slide else '') if self.lightz else '_light' if self.light else ''), (dgx, dgy),
+        self.dispatch('fi_interpolate' + hud + hp + ('_edge' if self.edge else '') + ('_shadow' if self.shadow else '') + ('_hold' if self.hold else '') + ('_shade' if self.shade else '') + ('_lightz' + ('_slide' if self.slide else '') if self.lightz else '_light' if self.light else '') + ('_hc' if self.hudcoarse else ''), (dgx, dgy),
                       dict({'r_game_motion_vector_field_x': 'game_motion_vector_field_x', 'r_game_motion_vector_field_y': 'game_motion_vector_field_y',
                             'r_optical_flow_motion_vector_field_x': 'optical_flow_motion_vector_field_x',
                             'r_optical_flow_motion_vector_field_y': 'optical_flow_motion_vector_field_y',
@@ -647,12 +665,22 @@ class Chain:
             self.dispatch(('pxl_mean_rgb' if self.pxband else 'pxl_mean') + ('_ov' if self.ovclean else ''), (cd(mw, 8), cd(mh, 8)),
                           dict({'prev_color': 'prev_color', 'cur_color': 'cur_color', 'rw_pxl_mean': 'pxl_mean'}, **self.ov_binds()),
                           'pxl_mean', 'tools/fsr/pxl_mean.comp (FSR_PXLIGHT=1)', push=[dw, dh, mw, mh, 4, 0])
-            self.dispatch('pxl_apply' + ('_band' if self.pxband else '') + hud + ('_ov' if self.ovclean else ''), (cd(dw, 8), cd(dh, 8)),
-                          dict({'prev_color': 'prev_color', 'cur_color': 'cur_color', 'game_motion_vector_field_x': 'game_motion_vector_field_x',
-                                'game_motion_vector_field_y': 'game_motion_vector_field_y', 'disocclusion_mask': 'disocclusion_mask',
-                                'pxl_mean': 'pxl_mean', 'rw_output': 'output'}, **({'hud_layer': 'hud_layer'} if self.hud else {}),
-                               **({'hud_prev': 'hud_prev'} if self.ovclean else {})),
-                          'pxl_apply', 'tools/fsr/pxl_apply.comp (FSR_PXLIGHT=1)', push=[dw, dh, rw, rh, mw, mh])
+            binds = dict({'prev_color': 'prev_color', 'cur_color': 'cur_color', 'game_motion_vector_field_x': 'game_motion_vector_field_x',
+                          'game_motion_vector_field_y': 'game_motion_vector_field_y', 'disocclusion_mask': 'disocclusion_mask',
+                          'pxl_mean': 'pxl_mean', 'rw_output': 'output'}, **({'hud_layer': 'hud_layer'} if self.hud else {}),
+                         **({'hud_prev': 'hud_prev'} if self.ovclean else {}))
+            ov = '_ov' if self.ovclean else ''
+            if self.pxsplit:
+                # FSR_PXSPLIT=1: pxl_apply_band as two passes, which write disjoint pixels and each read the output only at
+                # the pixel it writes: the step rule (pxl_apply_rgb, the band rule's code left out) and the band rule alone
+                # (pxl_band: where exactly one of FSR's samples lies off screen). tools/fsr/check-same.py pxsplit.
+                self.dispatch('pxl_apply_rgb' + hud + ov, (cd(dw, 8), cd(dh, 8)), binds,
+                              'pxl_apply', 'tools/fsr/pxl_apply.comp (FSR_PXLIGHT=1, FSR_PXSPLIT=1: the step rule)', push=[dw, dh, rw, rh, mw, mh])
+                self.dispatch('pxl_band' + hud + ov, (cd(dw, 8), cd(dh, 8)), binds,
+                              'pxl_band', 'tools/fsr/pxl_apply.comp (FSR_PXBAND=1, FSR_PXSPLIT=1: the band rule)', push=[dw, dh, rw, rh, mw, mh])
+            else:
+                self.dispatch('pxl_apply' + ('_band' if self.pxband else '') + hud + ov, (cd(dw, 8), cd(dh, 8)), binds,
+                              'pxl_apply', 'tools/fsr/pxl_apply.comp (FSR_PXLIGHT=1)', push=[dw, dh, rw, rh, mw, mh])
 
     def ov_binds(self):
         """FSR_OVCLEAN=1: the saves' bindings of light_ov and pxl_mean[_rgb]_ov (none without the option)"""
@@ -709,6 +737,22 @@ def light_words(dw, dh, rw, rh, gate):
     pitch = (cd(dw, 16) + 63) & ~63
     n = pitch * cd(dh, 16)
     return n if not gate else cd(n + cd(rw, 8) * cd(rh, 8) * 2, pitch) * pitch
+
+
+def hud_coarse_base(dw, dh, rw, rh):
+    """FSR_HUDCOARSE=1: the first word of hud_coarse.comp's bits in the light buffer (ffx-hudcoarse.patch's HudCoarseBase):
+    behind light.comp's grid and the depth gate's bits with room to spare (no division in the shader), at a multiple of 64
+    words, so at or behind light_words(..., True)"""
+    pitch = (cd(dw, 16) + 63) & ~63
+    return (pitch * cd(dh, 16) + cd(rw, 8) * cd(rh, 8) * 2 + pitch + 63) & ~63
+
+
+def hud_coarse_end(dw, dh, rw, rh):
+    """FSR_HUDCOARSE=1: the light buffer's size in words with hud_coarse.comp's bits (rows of ceil(cells across / 16) words,
+    one row a row of cells of 8 display pixels)"""
+    base = hud_coarse_base(dw, dh, rw, rh)
+    assert base >= light_words(dw, dh, rw, rh, True)
+    return base + cd(cd(dw, 8), 16) * cd(dh, 8)
 
 
 def unpack_light_gate(words, dw, dh, rw, rh):

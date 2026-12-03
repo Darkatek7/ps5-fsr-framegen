@@ -936,6 +936,12 @@ int main(void) {
 #ifdef FSR_SEQ_PXBAND                                  /* named only when set, as FSR_INSET */
           ", FSR_PXBAND=1"
 #endif
+#ifdef FSR_SEQ_PXSPLIT                                 /* named only when set, as FSR_INSET */
+          ", FSR_PXSPLIT=1"
+#endif
+#ifdef FSR_SEQ_HUDCOARSE                               /* named only when set, as FSR_INSET */
+          ", FSR_HUDCOARSE=1"
+#endif
 #ifdef FSR_SEQ_SHADOW                                  /* named only when set, as FSR_INSET */
           ", FSR_SHADOW=1"
 #endif
@@ -944,6 +950,8 @@ int main(void) {
 #endif
 #if defined(FSR_SEQ_OF_LITE)                           /* FSR_OF: named only when not full, as FSR_DM */
           ", FSR_OF=lite"
+#elif defined(FSR_SEQ_OF_LITE2)
+          ", FSR_OF=lite2"
 #elif defined(FSR_SEQ_OF_OFF)
           ", FSR_OF=off"
 #endif

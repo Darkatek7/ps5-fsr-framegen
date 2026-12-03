@@ -233,6 +233,11 @@ PXLIGHT = os.environ.get('FSR_PXLIGHT', '') not in ('', '0')  # FSR_PXLIGHT=1: t
 PXBAND = os.environ.get('FSR_PXBAND', '') not in ('', '0')    # FSR_PXBAND=1: and its band rule where one sample lies off screen
 assert os.environ.get('FSR_PXBAND', '') in ('', '0', '1'), 'FSR_PXBAND: 1, 0 or nothing'
 assert not PXBAND or PXLIGHT, 'FSR_PXBAND=1 needs FSR_PXLIGHT=1 (pxl_apply_band is pxl_apply with the band rule)'
+PXSPLIT = os.environ.get('FSR_PXSPLIT', '') not in ('', '0')  # FSR_PXSPLIT=1: pxl_apply_band as two passes (the step rule, the band rule)
+assert os.environ.get('FSR_PXSPLIT', '') in ('', '0', '1'), 'FSR_PXSPLIT: 1, 0 or nothing'
+assert not PXSPLIT or PXBAND, 'FSR_PXSPLIT=1 needs FSR_PXBAND=1 (it splits pxl_apply_band)'
+HUDCOARSE = os.environ.get('FSR_HUDCOARSE', '') not in ('', '0')  # FSR_HUDCOARSE=1: fi_interpolate's HUD tests behind hud_coarse.comp's bits
+assert os.environ.get('FSR_HUDCOARSE', '') in ('', '0', '1'), 'FSR_HUDCOARSE: 1, 0 or nothing'
 assert os.environ.get('FSR_PXLIGHT', '') in ('', '0', '1'), 'FSR_PXLIGHT: 1, 0 or nothing'
 assert not PXLIGHT or SEQ == 'fg', 'FSR_PXLIGHT=1 needs FSR_SEQ=fg'
 GATE = os.environ.get('FSR_GATE', '') not in ('', '0')    # FSR_GATE=1: no fresh copy, the current frame (gate_copy.comp)
@@ -537,8 +542,8 @@ else:
                            **({'shadow': True} if SHADOW else {}), **({'shade': True} if SHADE else {}),
                            **({'edgefield': True} if EDGEFIELD else {}), **({'light': True} if LIGHT else {}), **({'lightz': True} if LIGHTZ else {}),
                            **({'slide': True} if SLIDE else {}), **({'stillfield': True} if STILLFIELD else {}), **({'pxlight': True} if PXLIGHT else {}),
-                           **({'prevzh': PREVZH} if PREVZH else {}), **({'pxband': True} if PXBAND else {}),
-                           **({'ovclean': True} if OVCLEAN else {}))
+                           **({'prevzh': PREVZH} if PREVZH else {}), **({'pxband': True} if PXBAND else {}), **({'pxsplit': True} if PXSPLIT else {}),
+                           **({'hudcoarse': True} if HUDCOARSE else {}), **({'ovclean': True} if OVCLEAN else {}))
         # constants: cbOF per level and cbOF_SPD (the optical flow above reads slots 0..7), cbFI, the two
         # cbInpaintingPyramid, the counters. Every block packed by fichain; with fichain's defaults its cbOF are this
         # file's CB_OF, which the console has run.
@@ -658,12 +663,16 @@ else:
             # memory, no size of its own, is what a capture copies. Without the flow an image of its own, 138 KiB. FSR_LIGHTZ=1:
             # fi_disocclusion_mask writes the depth gate's bits behind light.comp's words, in further rows (500 KiB at 4K).
             (LPW, LPH), LGW = fgcap.light_grid(W, H, (RW, RH) if LIGHTZ else None)
-            assert len(rec.res['light'].data) == 4 * LPW * LPH
+            # FSR_HUDCOARSE=1: hud_coarse.comp's bits behind the gate's rows (fichain.hud_coarse_base), not in the entry a
+            # capture copies; the buffer the kernels bind is F2[0]'s whole memory
+            LBW = fichain.hud_coarse_end(W, H, RW, RH) if HUDCOARSE else LPW * LPH
+            assert len(rec.res['light'].data) == 4 * LBW and LBW >= LPW * LPH
             if OF != 'off':
-                assert images[F2[0]]['size'] >= 4 * LPW * LPH and images[F2[0]]['sw']
+                assert images[F2[0]]['size'] >= 4 * LBW and images[F2[0]]['sw']
                 images.append(dict(images[F2[0]], w=LPW, h=LPH, fmt=FMT_R32UI, size=0, sw=0))
                 RES['light'], LIGHT_BUF = len(images) - 1, F2[0]
             else:
+                assert not HUDCOARSE, 'FSR_HUDCOARSE=1: the light buffer is F2[0], which FSR_OF=off has not'
                 RES['light'] = LIGHT_BUF = IMG(LPW, LPH, FMT_R32UI, lin=True)
         RFMT = dict(r32f=FMT_R32F, rg16f=FMT_RG16F, r32ui=FMT_R32UI, rg8=FMT_RG8, r8=FMT_R8, r8ui=FMT_R8UI, **({'rgba16f': FMT_RGBA16F} if PXBAND else {}))
         for n, r in rec.res.items():
@@ -764,6 +773,22 @@ else:
             assert len(b_) == len(e['binds'])
             passes.append(dict(k=K('fsr_' + e['name']), gx=e['groups'][0], gy=e['groups'][1], binds=b_, mode=2, push=list(e['push'])))
             return passes[-1]
+        def hud_coarse_pass(e):
+            """FSR_HUDCOARSE=1: hud_coarse.comp, in every list (mode 2), after ov_mark marked the kept coverage and before the
+            mask writes the gate's bits into the same buffer: the game's HUD layer and the kept coverage as fi_interpolate
+            reads them, its bits into the light buffer behind the gate's rows."""
+            j = json.load(open(os.path.join(FSR_DIR, 'hud_coarse.json')))
+            assert not j['rejected'] and j['push_bytes'] == 24, (j['rejected'], j['push_bytes'])   # six push dwords, as hud_window
+            EXTRA['fsr_hud_coarse'] = (6, [b['vk'] for b in j['bindings']])
+            assert e['push'] == [W, H, fichain.hud_coarse_base(W, H, RW, RH), cd(cd(W, 8), 16), cd(W, 8), cd(H, 8)], e['push']
+            b_ = []
+            for b in j['bindings']:
+                r = e['binds'][b['name']]
+                if b['kind'] == 'texture': assert r in ('hud_layer', 'hud_prev'); b_.append(T(RES[r]))
+                else: assert b['kind'] == 'buffer' and r == 'light'; b_.append(('B', LIGHT_BUF))
+            assert len(b_) == len(e['binds'])
+            passes.append(dict(k=K('fsr_hud_coarse'), gx=e['groups'][0], gy=e['groups'][1], binds=b_, mode=2, push=list(e['push'])))
+            return passes[-1]
         def own_pass(e):
             """A kernel of this directory with six push dwords (FSR_PXLIGHT=1's pxl_mean, pxl_apply), in every list (mode 2):
             its textures and storage images the console's images of fichain's resources (the frames, the output and the HUD
@@ -789,7 +814,8 @@ else:
                 pending.append(e['resource']); continue
             clears(pending)
             BY_LABEL[e['label']] = (e, shadow_passes(e) if e['name'] == 'shadow_decide' else shadow_luma(e) if e['name'] == 'shadow_luma'
-                                    else light_pass(e) if e['name'] in ('light', 'light_ov') else own_pass(e) if e['name'].startswith('pxl_') else console(e))
+                                    else light_pass(e) if e['name'] in ('light', 'light_ov') else hud_coarse_pass(e) if e['name'] == 'hud_coarse'
+                                    else own_pass(e) if e['name'].startswith('pxl_') else console(e))
         assert not pending
         CHAIN = [dict(kernel=kernels[q['k']]['sid'], groups=[q['gx'], q['gy']]) for q in passes if q['mode'] == 2]
         COPYINFO = None
@@ -831,10 +857,13 @@ else:
                 if STILLFIELD: f.write('/* FSR_STILLFIELD=1: a thing standing still on screen kept in the game vector field (ffx-stillfield.patch) */\n#define FSR_SEQ_STILLFIELD 1\n')
                 if PXLIGHT: f.write('/* FSR_PXLIGHT=1: the light of the place per pixel after fi_inpainting (pxl_mean.comp, pxl_apply.comp) */\n#define FSR_SEQ_PXLIGHT 1\n')
                 if PXBAND: f.write('/* FSR_PXBAND=1: and its band rule where one sample lies off screen (pxl_apply.comp, PXL_BAND) */\n#define FSR_SEQ_PXBAND 1\n')
+                if PXSPLIT: f.write('/* FSR_PXSPLIT=1: pxl_apply_band as two passes, the step rule and the band rule (pxl_apply.comp, PXL_BAND_ONLY) */\n#define FSR_SEQ_PXSPLIT 1\n')
+                if HUDCOARSE: f.write('/* FSR_HUDCOARSE=1: fi_interpolate\'s HUD tests behind hud_coarse.comp\'s bits (ffx-hudcoarse.patch) */\n#define FSR_SEQ_HUDCOARSE 1\n')
                 if EDGEFIELD: f.write('/* FSR_EDGEFIELD=1: the game vector field continued past the edge the picture leaves through (ffx-edgefield.patch) */\n#define FSR_SEQ_EDGEFIELD 1\n')
                 if EDGE: f.write('/* FSR_EDGE=1: fi_interpolate leaves the frames\' outermost %d rows and columns out */\n#define FSR_SEQ_EDGE %d\n' % (2, 2))
                 if BORDER: f.write('/* FSR_BORDER=repair: the game frames\' outermost 2 rows and columns replaced by the third */\n#define FSR_SEQ_BORDER 1\n')
                 if OF == 'lite': f.write('/* FSR_OF=lite: the optical flow without level 0\'s search and filter */\n#define FSR_SEQ_OF_LITE 1\n')
+                if OF == 'lite2': f.write('/* FSR_OF=lite2: the optical flow without level 0\'s and level 1\'s search and filter */\n#define FSR_SEQ_OF_LITE2 1\n')
                 if OF == 'off': f.write('/* FSR_OF=off: no optical flow and no fi_optical_flow_vector_field */\n#define FSR_SEQ_OF_OFF 1\n')
                 if HUDPREV: f.write('/* FSR_HUDPREV=1: the previous frame\'s HUD coverage kept (hud_keep.comp, ffx-hudprev.patch) */\n#define FSR_SEQ_HUDPREV 1\n')
                 if HUDFALL: f.write('/* FSR_HUDFALL=1: the current pixel where one frame is on the HUD, the other off screen (ffx-hudfall.patch) */\n#define FSR_SEQ_HUDFALL 1\n')
@@ -1038,6 +1067,7 @@ else:
                     # FSR_PXLIGHT=1's stage pxl: pxl_apply once more, on that picture (captured just before), with this list's
                     # pxl_mean, field and mask: a pass whose every input the capture holds
                     own_pass(BY_LABEL['pxl_apply'][0]); passes[-1]['cap'] = 1
+                    if 'pxl_band' in BY_LABEL: own_pass(BY_LABEL['pxl_band'][0]); passes[-1]['cap'] = 1    # FSR_PXSPLIT=1: and the band rule
                     copy('pxlout', GAME_GEN)
         if PAIR:
             # FSR_CAP=pair: levels 3 and 4 of all three luma pyramids; the same levels made in this list from the current and
@@ -1133,6 +1163,8 @@ else:
         if STILLFIELD: INFO['stillfield'] = 1            # FSR_STILLFIELD: fi_game_motion_vector_field_edgefield_stillfield
         if PXLIGHT: INFO['pxlight'] = 1                  # FSR_PXLIGHT: pxl_mean and pxl_apply after fi_inpainting
         if PXBAND: INFO['pxband'] = 1                    # FSR_PXBAND: pxl_mean_rgb and pxl_apply_band (absent without it)
+        if PXSPLIT: INFO['pxsplit'] = 1                  # FSR_PXSPLIT: pxl_apply_rgb and pxl_band in its place (absent without it)
+        if HUDCOARSE: INFO['hudcoarse'] = 1              # FSR_HUDCOARSE: hud_coarse and fi_interpolate_atlas_hudfall_lightz_slide_hc (absent without it)
         if SLIDE: INFO['slide'] = 1                      # FSR_SLIDE: fi_interpolate_atlas_hudfall_lightz_slide (absent without it)
         if PREVZH: INFO['prevzh'] = PREVZH               # FSR_PREVZ=4, 5: fi_disocclusion_mask_atlas_dm_sil_still_lightz_prevzh, _prevzv on the kept image (absent without it)
         if EDGEFIELD: INFO['edgefield'] = 1              # FSR_EDGEFIELD: fi_game_motion_vector_field_edgefield (absent without it)

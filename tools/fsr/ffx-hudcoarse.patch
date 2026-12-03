@@ -1,0 +1,117 @@
+Changes to AMD FidelityFX SDK v2.4.0's FSR shader sources (MIT, see the SDK's docs/license.md), on top of
+ffx-glslang.patch, ffx-atlas.patch, ffx-hud.patch, ffx-hudprev.patch, ffx-hudfall.patch, ffx-dm.patch, ffx-sil.patch,
+ffx-still.patch, ffx-light.patch, ffx-lightz.patch and ffx-slide.patch (each inert without its define).
+tools/fsr/build.py applies this to the SDK only when one of the groups "fihmflightzsc" or "fihflightzsc" is asked for
+(FSR_HUDCOARSE=1).
+
+FSR_HUDCOARSE: the same picture with fewer fetches. With the HUD layer (ffx-hud.patch) and the previous frame's coverage
+(ffx-hudprev.patch) fi_interpolate tests every tap of its four bilinear samples (the game's vectors and the optical
+flow, each into both frames) against the layer, and the previous frame's taps against the kept coverage too: 16 fetches
+of the layer and 8 of the coverage a pixel, one more of the layer for the pixel itself, against 16 fetches of the
+frames' colour. The HUD covers a few percent of the screen, so almost all of those tests are false.
+
+tools/fsr/hud_coarse.comp runs before the interpolation and writes two bits a cell of 8 x 8 display pixels into the
+light buffer (behind light.comp's grid and the depth gate's bits; fi_interpolate has no binding left): bit 0 where
+IsHudPixel holds at any pixel of the cell's range, 8 c to 8 c + 8 in either axis clamped to the display, bit 1 where
+IsPreviousHudPixel does. The range is one pixel wider than the cell, so a footprint of 2 x 2 taps whose first tap lies
+in the cell (the cell index clamped to the grid, as the tests clamp the pixel) lies in it. fi_interpolate reads one word
+a sample: where the footprint's bit is clear (bit 0 for the current frame's samples, either for the previous frame's) it
+runs the tap loop without its HUD tests, which a clear bit proves false, else the loop as before; and it tests the pixel
+itself only where its cell's bit 0 is set. So each tap is counted as HUD, previous HUD or scene exactly as before, and
+the colour code is the same text in both loops. Measured on lavapipe: tools/fsr/check-same.py hudcoarse. Everything is
+behind FFX_FRAMEINTERPOLATION_HUD_COARSE; without it the shaders preprocess to the same text. Only fi_interpolate
+changes. Not with ffx-edge.patch's edge texels (its tap loop has no such variant). One line of context a hunk, so the
+patch applies whether or not ffx-edge.patch, ffx-shadow.patch, ffx-hold.patch and ffx-shade.patch went before it
+(build.py applies all patches of the groups asked for).
+
+diff --git a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h
+index 491504c..caf411a 100644
+--- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h
++++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h
+@@ -56,2 +56,27 @@ InterpolationSourceColor SampleTextureBilinear(FfxBoolean isCurrent, FfxFloat32x
+     FfxFloat32 fWeightSum = 0.0f;
++#if defined(FFX_FRAMEINTERPOLATION_HUD_COARSE)
++    // FSR_HUDCOARSE (ffx-hudcoarse.patch): where the coarse bits of the footprint's cell say no tap can lie on the HUD
++    // layer (nor, for the previous frame, on its own coverage), every HUD test of the loop below is false, and the loop
++    // after this one does what it does without them: the same colour code, no HUD fetch. Elsewhere the loop below.
++    [branch] if ((LoadHudCoarse(bilinearInfo.iBasePos) & (isCurrent ? 1u : 3u)) == 0u)
++    {
++        for (FfxInt32 iSampleIndex = 0; iSampleIndex < 4; iSampleIndex++) {
++
++            const FfxInt32x2 iOffset = bilinearInfo.iOffsets[iSampleIndex];
++            const FfxInt32x2 iSamplePos = bilinearInfo.iBasePos + iOffset;
++
++            if (IsInRect(iSamplePos, ColorRectBase(), ColorRectSize()))
++            {
++                FfxFloat32 fWeight = bilinearInfo.fWeights[iSampleIndex];
++
++                if (isCurrent)
++                    fColor += LoadCurrentBackbuffer(iSamplePos).rgb * fWeight;
++                else
++                    fColor += LoadPreviousBackbuffer(iSamplePos).rgb * fWeight;
++                fWeightSum += fWeight;
++            }
++        }
++    }
++    else
++#endif
+     for (FfxInt32 iSampleIndex = 0; iSampleIndex < 4; iSampleIndex++) {
+@@ -474,3 +499,7 @@ void computeFrameinterpolation(FfxInt32x2 iPxPos)
+ #if defined(FFX_FRAMEINTERPOLATION_BIND_SRV_HUD_LAYER)
++#if defined(FFX_FRAMEINTERPOLATION_HUD_COARSE)
++    else if (IsHudPixelCoarse(iPxPos))
++#else
+     else if (IsHudPixel(iPxPos))
++#endif
+     {
+diff --git a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h
+index 5170cf2..8d6186b 100644
+--- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h
++++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h
+@@ -447,2 +447,46 @@ SamplerState s_LinearClamp FFX_DECLARE_SAMPLER(0);
+ 
++#if defined(FFX_FRAMEINTERPOLATION_HUD_COARSE)
++#if !defined(FFX_FRAMEINTERPOLATION_BIND_SRV_LIGHT) || !defined(FFX_FRAMEINTERPOLATION_BIND_SRV_HUD_LAYER) || !defined(FFX_FRAMEINTERPOLATION_BIND_SRV_HUD_PREVIOUS)
++#error FSR_HUDCOARSE reads its words through the light buffer and stands for the HUD layer and the previous coverage
++#endif
++#if defined(FFX_FRAMEINTERPOLATION_EDGE_TEXELS)
++#error FSR_HUDCOARSE: the tap loop without HUD tests has no edge variant (ffx-edge.patch)
++#endif
++    // FSR_HUDCOARSE (ffx-hudcoarse.patch): tools/fsr/hud_coarse.comp's words in the light buffer, two bits a cell of 8 x 8
++    // display pixels, 16 cells a word, rows of ceil(cells across / 16) words. Bit 0 of cell c is set where IsHudPixel holds at
++    // any display pixel of c's range, 8 c to 8 c + 8 in either axis clamped to the display (one more than the cell: a
++    // bilinear footprint of 2 x 2 taps whose first tap lies in c), bit 1 where IsPreviousHudPixel does. A clear bit proves
++    // the test false at every tap of such a footprint, so the HUD's own fetches are made only where a bit is set.
++    // The words lie behind the light grid and the depth gate's bits, at a multiple of 64 words (tools/fsr/fichain.py's
++    // hud_coarse_base).
++    FfxUInt32 HudCoarseBase()
++    {
++        const FfxUInt32x2 uGrid  = (FfxUInt32x2(DisplaySize()) + 15) / 16;
++        const FfxUInt32   uPitch = (uGrid.x + 63) & ~63u;
++        const FfxUInt32x2 uGate  = (FfxUInt32x2(RenderSize()) + 7) / 8;
++        return (uPitch * uGrid.y + uGate.x * uGate.y * 2 + uPitch + 63) & ~63u;
++    }
++
++    // the two bits of the cell of display pixel iPos (the cell index clamped to the grid: a tap left of or above the display
++    // clamps to pixel 0 in IsHudPixel, one right of or below it to the last pixel, both in the clamped cell's range)
++    FfxUInt32 LoadHudCoarse(FFX_PARAMETER_IN FfxInt32x2 iPos)
++    {
++        const FfxInt32x2 iCells = (FfxInt32x2(DisplaySize()) + 7) / 8;
++        const FfxUInt32x2 uCell = FfxUInt32x2(clamp(iPos >> 3, FfxInt32x2(0, 0), iCells - FfxInt32x2(1, 1)));
++        const FfxUInt32 uWord = r_light[HudCoarseBase() + uCell.y * ((FfxUInt32(iCells.x) + 15) / 16) + (uCell.x >> 4)];
++        return (uWord >> ((uCell.x & 15) * 2)) & 3u;
++    }
++
++    // IsHudPixel, its fetch made only where the cell's bit 0 is set
++    FfxBoolean IsHudPixelCoarse(FFX_PARAMETER_IN FfxInt32x2 iPxPos)
++    {
++        FfxBoolean bHud = false;
++        [branch] if ((LoadHudCoarse(iPxPos) & 1u) != 0u)
++        {
++            bHud = IsHudPixel(iPxPos);
++        }
++        return bHud;
++    }
++#endif
++
+ #ifdef FFX_FRAMEINTERPOLATION_BIND_SRV_DILATED_DEPTH
