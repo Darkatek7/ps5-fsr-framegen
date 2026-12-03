@@ -3935,7 +3935,9 @@ game's idle camera in both (it starts after about 45 s without input; different 
 facing the water, B facing the house. In the idle camera's slowest shot (field of view 0.559) int6p's frames were 35.0
 to 36.2 ms apart, int6o's 33.6 to 34.8; the other shots 33.3 to 34.5 in both. No failed check, no crash, a clean close.
 
-So `FSR_OF=lite` stays: dropping the flow buys nothing measurable in the frame rate here and costs quality in what the
+So `FSR_OF=lite` stays: across these two sessions dropping the flow bought no measurable frame rate while turning, and
+against run 88's int7 (by day, the same spot: 35.6 to 35.7 ms turning, 33.4 with frame generation off) int6o's 35.3 by
+day recovers about 0.3 of the 2.2 ms the list costs (another session, so a rough figure); it costs quality in what the
 game's vectors do not describe (shadows, water, smoke: 3 to 8% mean error on the PC, "A cheaper optical flow" in
 CLAUDE.md).
 
@@ -3975,3 +3977,15 @@ console is within one code of). 2026-12-03, HDR, on foot. Logs `out/keep/mihawk-
   not move the baseline. Read with run 87 (1.2 ms less list turned into no measurable gain across two sessions, night
   against day): the game itself is near its budget while turning, and how much of the list's time shows in its frame time
   is not linear in the list's time; a within-session comparison of two lists has not been made (a build has one list).
+
+What the second part of `FSR_SLIDE` sees in HDR. Its thresholds move only where the light differs along the vector by
+more than about 0.71 in ln (0.35 x that above the fixed 0.25). The block light's contrast as `light.comp` reads it (luma of
+the stored values, ln(l + 0.02), 16 x 16 display blocks): on run 62's six SDR drives the step over two blocks reaches
+1.08 to 1.39 at the 99th percentile; on the twelve HDR driving windows of runs 75 and 76 (PQ codes, sun) 0.67 to 1.09
+(maximum 0.94 to 1.58). So in HDR the part acts at the hardest shadow edges, less often than on the SDR captures it was
+scored on; the slide itself has no such threshold. On foot (run 88, captures 6 to 8, a near railing at dusk at a fast
+turn, `out/keep/png/run88-int7m-8-wide.png`: previous / int6 / int7 with the differing pixels outlined / current) the two
+kernels differ in a few patches of sky between the posts, both pictures there are inpainted guesses, and neither is
+visibly better; the railing's torn posts and doubled fragments at that speed are the same in both (stock FSR's limit
+beside near silhouettes). The 5-pixel slide and the 0.35 were chosen on the six SDR captures of one vehicle they are
+scored on.

@@ -101,7 +101,9 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   interpolation passes with the pyramid atlas, four clears; 222 MiB, a 256 MiB cut; SDR only, `lista_ib` off):
   it runs on the console (below). Its pass list is generated from `fichain.py`'s
   (`fgcap.py`), `FSR_CAP`/`FSR_WIN` choose the captured stages and window (`FSR_WINY`: the window's top render row), and `check-fg.py <folder> <manifest>`
-  judges a capture stage by stage (`--selftest`: every injected fault fails its own stage). `FSR_HOOK=measure`
+  judges a capture stage by stage (`--selftest`: every injected fault fails its own stage; `FSR_VARIANT_DIR=<another
+  build's kernel folder>` also tells which of two builds' `fi_interpolate` the console ran, `FSR_VARIANT_DUMP=<dir>` saves
+  both pictures). `FSR_HOOK=measure`
   builds the experimental upscaler hook and injector diagnostics for recording the game's command buffer.
   The first measuring build read constants from execute-only game code and crashed. The revised hook keeps
   those constants in instructions and has passed a host execute-only test. `FSR_HOOK=marker` appends GPU markers
@@ -683,7 +685,9 @@ Still open before anything useful runs:
     mid frame; off costs 3 to 8% mean error in content the game's vectors do not describe (shadows, water, smoke).
     On the console the list is 7.6 / 8.0 ms (standing / turning) with the full flow, 5.5 / 6.0 with lite, 4.3 / 4.7
     with off. The game's late frames fell standing and walking, not while turning at the deck house (about 35 ms a
-    frame either way): there the game itself is the limit.
+    frame either way). Run 88 measured it in one session (int7, by day): with frame generation off the game turns at
+    33.4 ms (17 to 24% late), with it on at 35.6 (55%); standing costs nothing. So the list does cost frames while
+    turning, about 2.2 ms a frame; without the flow by day (run 87, another session) 35.3.
   - **f1's acceptance run**: four launches (armed at t=39 each time), then 30.8 minutes by the log: 174 of 184
     ten-second lines all fresh, the other ten in two pause menus, LPZ's menu and the console's control center, fresh
     again by itself each time; no failed check. List 5.4 to 6.0 ms on the deck, up to 7.1 (mean) in dense trees;
@@ -957,8 +961,8 @@ Still open before anything useful runs:
     (int3 + `FSR_CUT=1 FSR_LIGHTZ=1`) and its steps int4 and int5m ran (runs 82 to 84, HDR, on foot; stream-measure.md,
     "int4, int5m and int5 on the console (runs 82 to 84)"): no failed check, every close clean, the cut lists matching
     the reset byte, both int5m captures equal to the PC at every stage, the HUD left alone at 266 and 376 px a frame, the
-    list 5.8 to 6.0 ms standing and 6.8 turning. **int5 is the build in the Payload Manager** (from 2026-12-02); the
-    picture while driving is the owner's to judge. Runs 80 and 81 measured no turn (the MCP's `ps5_stick` ignores
+    list 5.8 to 6.0 ms standing and 6.8 turning. int5 was the build in the Payload Manager from 2026-12-02 to int7
+    (2026-12-03, "The light rule's slide" below). Runs 80 and 81 measured no turn (the MCP's `ps5_stick` ignores
     parameter names it does not know: `right_x` and `duration_ms`, not `stick`, `x`, `duration`).
   - **The light rule's slide** (`FSR_SLIDE=1`, 2026-12-03; stream-measure.md, "The owner's drive with int5, and a slide
     of the still light"). The owner drove int5 (run 85, HDR, sun): dark bars about half the road's motion below the car and
@@ -973,7 +977,11 @@ Still open before anything useful runs:
     (sh120 4.18 -> 4.09). Tried and dropped: no path test (fences far worse), a trimmed path, an 8-px slide, the current
     frame where unsure, `FSR_NEITHER`, `FSR_PREVZ=2`'s velocity test. Left: a red ground marker standing still behind the
     car drawn twice (drive-6), frond pieces at the leaving edge of a very fast turn (sky-r2). int6 (the slide alone) ran
-    on the console in run 86 (int6m: the slide kernel equals the PC's in 100% where it differs from int5's).
+    on the console in run 86 (int6m: the slide kernel equals the PC's in 100% where it differs from int5's), **int7**
+    (both parts, af942c4) in run 88 (int7m: where int7's and int6's kernels differ the console equals int7's in 98.5 to
+    100%, int6's in 0%; `check-fg.py` with `FSR_VARIANT_DIR`, since the two builds' logs and manifests are the same).
+    Shown on SDR captures of one vehicle; in HDR the relative thresholds act only at the hardest shadow edges (the block
+    light's contrast in PQ codes is about 0.7 of SDR's). **int7 is the build in the Payload Manager** (from 2026-12-03).
   - **The light rule gated by depth** (`FSR_LIGHTZ=1`, z4, 2026-12-02, PC only; stream-measure.md, "The light rule gated
     by depth (FSR_LIGHTZ=1, z4)"). z3's open case: one frame rejected beside an occluder, the light here still by
     coincidence, and the rule paints the occluder. fi_disocclusion_mask writes one bit per render texel (the current depth

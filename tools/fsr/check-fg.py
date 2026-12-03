@@ -600,6 +600,10 @@ def interp_variant(rec, cap, counters, m, mine, log, verdict):
     con, a, b = flat(cap.items['interpolated'].a), flat(mine), flat(theirs)
     diff = m & (np.abs(a - b) > 1).any(-1)
     n = int(diff.sum())
+    if os.environ.get('FSR_VARIANT_DUMP'):                 # the pictures for a look (game frames: under out/ only)
+        out = os.environ['FSR_VARIANT_DUMP']; os.makedirs(out, exist_ok=True)
+        for k, v in dict(console=con, recorded=a, variant=b, determined=m, previous=flat(cap.items['previous'].a),
+                         current=flat(cap.items['current'].a)).items(): np.save(os.path.join(out, k + '.npy'), v)
     if n < LIMITS['dm_min']:
         log('   kernel variant: %s here and in %s differ by more than one code in %d determined pixels: not told apart by this capture'
             % (e['name'], alt, n))
