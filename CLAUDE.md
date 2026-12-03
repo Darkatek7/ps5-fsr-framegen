@@ -1107,8 +1107,17 @@ Still open before anything useful runs:
     kernel-log lines are the ones every payload start prints (`EXEC ... NPXS40112`, elfldr's `recv`): most likely
     the old launcher sending boot3 again. No panic line, no core dump. About sixty other closes and sends went
     well. Until it is understood: as few closes of the game a run as possible. Upstream's cure for that window, the
-    launcher's 10-second wait, is in every build since 2026-12-02 ("Close safety" under "The console"); not yet
-    run.
+    launcher's 10-second wait, is in every build since 2026-12-02 ("Close safety" under "The console"). **It does
+    not cure it:** the console went down a fourth time after run 93's int17m session (2026-12-03), the first fall
+    with the close safety in the session closed and in the launcher. The game was closed, the injector ended
+    cleanly (`exit_value=0`), nothing was sent by hand; the kernel log's last lines are ShellCore's memory table
+    (the launcher, two `payload.elf`, the jailbreak's own residents) and `EXEC /system/vsh/app/NPXS40112/eboot.bin`:
+    most likely the launcher's boot3 after its 10-second wait. The wake chain (`ps5_boot`) did not bring the console
+    back; it needed a restart by hand and a new jailbreak. Common to all four falls: a payload started within
+    seconds to a minute of a game close, by the launcher (runs 63 and 93) or by hand (run 59, and run 81 with the
+    launcher killed before the close), so killing the launcher first does not avoid it either. Not known: whether
+    the payload, the jailbreak's other residents (several stay loaded) or the system's own teardown is the part
+    that fails. Still: as few closes a run as possible, and a session's last close followed by no payload.
 - **GPU time in heavier scenes.** In the marker run's scene (night, a house with a deck, cutscene cameras) the
   game no longer held 33.3 ms with the `fg` list's 7 ms: 34 to 37 ms on average and 43 to 90% of its frames late,
   from before the first marker was armed. The c4 run at the same house by day: 33.3 ms and 0 to 3% late before
