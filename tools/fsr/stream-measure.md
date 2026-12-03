@@ -4849,7 +4849,7 @@ that.
 
 ### On the console (run 95, 2026-12-03, HDR, on foot at the deck house)
 
-perf1p and int18p one after the other at the same place, the game closed in between, each armed at t=36, every list in
+perf1p and int18p one after the other at the same place, the game closed in between, armed at t=58 (perf1p) and t=36 (int18p), every list in
 play with a fresh copy, no failed check in either. `FSR_PROF=1`, about 200 lists a profile, standing and turning
 (`right_x=1` for 10 s):
 
