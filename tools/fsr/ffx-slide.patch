@@ -12,16 +12,23 @@ path towards a sample crosses that edge whenever the sample lands near it. There
 the shadow half the road's motion lower (dark bars and fragments on the road below the car) or sunlit road into the
 shadow under the bumper: what the owner saw while driving with int5 (run 85).
 
-Each point's stillness is now the smallest of the frames' difference in place and with the current frame's light moved
-by FFX_FRAMEINTERPOLATION_LIGHT_SLIDE display pixels (5, set by build.py) along either axis: four more bilinear reads of
-the light buffer a point, only where the rule reads the path at all. Light that moves with content moving farther than
-that (the road's texture, a passing object, a fence at speed) is not matched by it, and the margin and the depth gate are
-unchanged. No constant of a vehicle, screen region or camera. Measured on the PC: stream-measure.md, "A slide of the
-still light (FSR_SLIDE=1, s1)". Everything is behind FFX_FRAMEINTERPOLATION_LIGHT_SLIDE; without it the shaders
-preprocess to the same text. Only fi_interpolate changes.
+First, each point's stillness is the smallest of the frames' difference in place and with the current frame's light
+moved by FFX_FRAMEINTERPOLATION_LIGHT_SLIDE display pixels (5, set by build.py) along either axis: four more bilinear
+reads of the light buffer a point, only where the rule reads the path at all. Light that moves with content moving
+farther than that (the road's texture, a passing object, a fence at speed) is not matched by it.
+
+Second, the still thresholds grow with the contrast the rule is to correct: the light here may differ between the frames
+by FFX_FRAMEINTERPOLATION_LIGHT_STILL_REL (0.35) of the light's difference along the vector, where that is more than the
+fixed thresholds. A lane marking whose edge moves through a block beside a still shadow changes the block's light by a
+factor of about two, the shadow's edge by about four; the rule held on the marking's ground and stock FSR painted the
+previous frame's shaded marking below the shadow (run 62's drive-2). Not where neither frame is painted.
+
+The margin and the depth gate are unchanged. No constant of a vehicle, screen region or camera. Measured on the PC:
+stream-measure.md, "The owner's drive with int5, and a slide of the still light". Everything is behind
+FFX_FRAMEINTERPOLATION_LIGHT_SLIDE; without it the shaders preprocess to the same text. Only fi_interpolate changes.
 
 diff --git a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h
-index 1fc9c76..64659ac 100644
+index 811421d..491504c 100644
 --- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h
 +++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h
 @@ -196,10 +196,30 @@ void computeInterpolatedColor(FfxUInt32x2 iPxPos, out FfxFloat32x3 fInterpolated
@@ -55,7 +62,7 @@ index 1fc9c76..64659ac 100644
                      FfxFloat32 fStillN = 1.0f;
  #if FFX_FRAMEINTERPOLATION_LIGHT_PATH
                      for (FfxInt32 k = -2; k <= 2; k++)
-@@ -209,7 +229,11 @@ void computeInterpolatedColor(FfxUInt32x2 iPxPos, out FfxFloat32x3 fInterpolated
+@@ -209,14 +229,33 @@ void computeInterpolatedColor(FfxUInt32x2 iPxPos, out FfxFloat32x3 fInterpolated
                          if (k != 0 && bSide && !bNeither && all(fAt >= 0.0f) && all(fAt <= 1.0f))
                          {
                              const FfxFloat32x2 fL = SampleLight(fAt);
@@ -67,3 +74,25 @@ index 1fc9c76..64659ac 100644
                              fStillN += 1.0f;
                          }
                      }
+ #endif
+                     fStillWorst /= fStillN;              // the mean over the path: one point on a moving edge does not decide
++#if defined(FFX_FRAMEINTERPOLATION_LIGHT_SLIDE)
++                    // FSR_SLIDE, second part: the light here may change between the frames by a share of the contrast
++                    // along the vector (FFX_FRAMEINTERPOLATION_LIGHT_STILL_REL of it, at least the fixed thresholds). A lane
++                    // marking whose edge moves through a block beside a still shadow changes the block's light by a factor
++                    // of about two, the shadow's edge by about four: the rule held on the marking's ground and painted the
++                    // previous frame's shaded marking below the shadow. Not where neither frame is painted (no contrast
++                    // along a vector there).
++#ifndef FFX_FRAMEINTERPOLATION_LIGHT_STILL_REL
++#define FFX_FRAMEINTERPOLATION_LIGHT_STILL_REL 0.35f
++#endif
++                    const FfxFloat32 fStillNone = ffxMax(FFX_FRAMEINTERPOLATION_LIGHT_STILL_NONE, FFX_FRAMEINTERPOLATION_LIGHT_STILL_REL * (bNeither ? 0.0f : fAlong));
++                    const FfxFloat32 fStillFull = ffxMax(FFX_FRAMEINTERPOLATION_LIGHT_STILL_FULL, 0.5f * FFX_FRAMEINTERPOLATION_LIGHT_STILL_REL * (bNeither ? 0.0f : fAlong));
++                    const FfxFloat32 fStill = ffxSaturate((fStillNone - fStillWorst) / (fStillNone - fStillFull));
++#else
+                     const FfxFloat32 fStill = ffxSaturate((FFX_FRAMEINTERPOLATION_LIGHT_STILL_NONE - fStillWorst) /
+                                                           (FFX_FRAMEINTERPOLATION_LIGHT_STILL_NONE - FFX_FRAMEINTERPOLATION_LIGHT_STILL_FULL));
++#endif
+                     const FfxFloat32 fMargin = ffxSaturate((fAlong - FFX_FRAMEINTERPOLATION_LIGHT_MARGIN_SCALE * fStillWorst - FFX_FRAMEINTERPOLATION_LIGHT_MARGIN_NONE) /
+                                                            (FFX_FRAMEINTERPOLATION_LIGHT_MARGIN_FULL - FFX_FRAMEINTERPOLATION_LIGHT_MARGIN_NONE));
+                     fLightSel = fStill * fMargin;

@@ -3784,3 +3784,90 @@ check, no crash line in the kernel log. Logs `out/keep/mihawk-run82-int4.txt`, `
   int1's session there 34.5 to 36.3). int5 is the build in the Payload Manager since (the g1 it replaced is kept in
   `out/keep/pldmgr-backup-2026-12-02/`).
 - Not judged: driving (the owner), any vehicle, water, night; the moving picture by eye.
+
+## The owner's drive with int5, and a slide of the still light (run 85, FSR_SLIDE=1, s1)
+
+**Run 85** (2026-12-02/03, HDR, the owner driving int5 in sun; recordings `out/keep/rec/owner-f/f1` to `f5`, log
+`out/keep/mihawk-run85-int5-owner.txt`): "not really fixed". Below the car in many generated frames: dark bars and
+fragments on the road about half the road's motion below the shadow, and sunlit patches inside the shadow under the bumper.
+Not a fault of the gate: its lists "without a fresh copy" in that log are the Create menu's (the game does not call its
+upscaler while it is open). The orange block in `f3` at 8 s is road content: it is found again in the next real frame
+moved with the road.
+
+### Cause (the light rule's path, at a shadow that slides with the car)
+
+On the PC with int5's kernels, run 62's `drive-4` and `drive-5` show the same: in drive-4 the car's own vector is
+(-0.2, +3.9) render pixels, so the car and its shadow slide about 6.5 display pixels down the screen between the frames.
+At the shadow's edges a 16 x 16 block's light then differs between the frames by far more than `FSR_LIGHT`'s still
+threshold (|ln| 0.25), wherever the edge crosses the block. The rule's stillness is the mean over the pixel and the path
+towards each painted sample (half and a whole half vector away), and that path crosses the shadow's lower edge for every
+pixel whose sample lands near it. There the weight fell to 0 (a debug kernel: `fLightSel`, `fStill` and the margin per
+pixel, `out/keep/run86/lightdbg.patch`), and stock FSR painted what the samples hold: the previous frame's shadow below the
+shadow where the current sample is off screen (the bars), and sunlit road from below the shadow under the bumper where
+the previous sample lands on the car (the patches). Between the bars and patches the rule held.
+
+### The rule (`ffx-slide.patch`, on `fi_interpolate_atlas_hudfall_lightz`; `FSR_SLIDE=1`)
+
+Each point's stillness term (the pixel's own and the path's) is the smallest of the frames' difference in place and with
+the current frame's light moved by 5 display pixels along either axis (four more bilinear reads of the light buffer a
+point, only where the rule reads the path). The margin and `FSR_LIGHTZ`'s gate are unchanged. No constant of a vehicle,
+screen region or camera.
+
+### Numbers (PC, the whole chain from the console's inputs as int5 runs it: `FSR_BORDER=repair`, `FSR_OF=lite`)
+
+Light error below the car: 16 x 16 display blocks of the bottom 460 rows where the two frames' light agrees within |ln|
+0.1 (light standing still there), the output's block light against the frames' geometric mean; blocks off by more than
+0.15 / 0.3, and the mean |ln| (`out/keep/png/s1-run62-dN-bottom.png`: prev / int5 / s1 / cur):
+
+| run 62 | blocks | int5 | s1 |
+|---|---|---|---|
+| drive-1 | 4092 | 410 / 82 / 0.062 | 362 / 66 / 0.059 |
+| drive-2 | 5716 | 142 / 21 / 0.039 | 111 / 9 / 0.037 |
+| drive-3 | 6357 | 29 / 4 / 0.029 | 18 / 0 / 0.028 |
+| drive-4 | 5263 | 216 / 98 / 0.051 | 101 / 11 / 0.040 |
+| drive-5 | 5650 | 214 / 59 / 0.045 | 164 / 29 / 0.040 |
+| drive-6 | 5852 | 284 / 24 / 0.043 | 262 / 24 / 0.042 |
+
+In drive-4 the bars are gone and the shadow is whole; in drive-5 the shadow under the bumper is nearly the real frame's.
+Synthetic third-person scenes with a true mid frame (`tp.py`, mean of the max channel error; the shadow zone):
+
+| scene | int5 all | s1 all | int5 shadow | s1 shadow |
+|---|---|---|---|---|
+| h61 (still character, fence at 61 px) | 3.66 | 3.89 | | |
+| nf36 (near fence, background at 36 px) | 2.99 | 3.24 | | |
+| sh61 (+ a still shadow) | 3.79 | 4.03 | 6.91 | 6.85 |
+| sh120 | 4.18 | 4.12 | 8.03 | 6.99 |
+| shv60 (diagonal) | 3.13 | 3.16 | 9.15 | 8.18 |
+
+With the shadow sliding (`SHSLIDE`, the kernel with the same slide built beside `FSR_NEITHER`'s hunk, which is inert on
+these scenes): at 120 px of background motion the shadow zone 7.76 -> 6.70 (slide 4 px down), 8.22 -> 7.14 (8 px), 8.45
+-> 7.43 (12 px), 8.55 -> 7.92 (8 px across), 8.91 -> 8.22 (6, 6); at 61 px it is unchanged or a little worse (7.29 ->
+7.70 at 4 px, 7.44 -> 7.41 at 8 px across). The cost is beside a still silhouette (h61's band 18.6 -> 22.2) and at a near
+fence (nf36 +0.25). On foot (run 69, int5 against s1): `sky-r2` 14093 display pixels change by more than 24 codes, half of
+them in the 400 columns at the edge the picture leaves through (frond pieces there a little more opaque); `railing-1`
+2303, nothing visible.
+
+### What did not work, on the way
+
+- **No path at all** (`FFX_FRAMEINTERPOLATION_LIGHT_PATH=0`): drive-4 cleaner, but fences much worse (shv60's fence
+  edges 15.1 -> 26.1, all 3.13 -> 4.76).
+- **A slide of 8 px**: drives a little better than 5 (drive-4 8, drive-5 26 blocks over 0.3), every synthetic cost a
+  little higher and sky-r2 21259 pixels; **the slide on the path only**: between the two.
+- **The path's least still point left out** (a trimmed mean): drives better again (drive-4 7, drive-1 54), but sh120's
+  fence edges 21.7 -> 28.2 and sky-r2 35854 pixels.
+- **The current frame where unsure** (one-sided samples held as the current pixel): worse on every synthetic scene.
+- **`FSR_NEITHER`** (the current pixel where neither frame is usable at the leaving edge, the depth gate permitting):
+  equal to int5 on every score; dropped.
+- **`FSR_PREVZ=2`'s velocity test on `FSR_LIGHTZ`'s mask**: small; the kept image is empty below the car's previous
+  footprint, where it would have to act.
+- A thin dark line across the road in the PC runs was the PC run's own: it ran without `FSR_BORDER=repair`, and the
+  current sample reached the frames' dark bottom rows. With the repair (as on the console) no such row in any drive.
+
+### Left (int5 and s1 alike)
+
+- drive-2: a lane marking that runs through the shadow's lower edge breaks there, a dark band along the marking below the
+  shadow: a dash's end passing a point of the path changes its light, the rule lets go, and the previous frame's shaded
+  marking is painted below.
+- drive-6: a red marker on the ground that stands still on screen behind the car is drawn twice (the second, faint, about
+  half the road's motion lower): too small for 16-pixel blocks.
+- On foot, sky-r2's frond pieces at the edge the picture leaves through (z4 already).
