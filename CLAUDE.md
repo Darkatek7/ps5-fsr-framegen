@@ -1000,7 +1000,9 @@ Still open before anything useful runs:
     `field_variant` tells the two field kernels apart on such a capture (the consoles of runs 75 and 76: 100% the kernel
     without the rule). int8 and int8m (window at render row 944) (`out/fsrtest_int8_READY.txt`) are built and not run on
     the console. Left: a lane dash broken at the shadow's lower edge (block light cannot tell moving
-    paint from standing light), the band below the vehicle and the shadow's lower edge.
+    paint from standing light), the band below the vehicle and the shadow's lower edge, the rim in a turn where the vehicle
+    slides on screen faster than 0.15 of the road (the rule off: run 76's capture 5), and a line about a pixel wide along
+    the flank a vehicle slides away from (the synthetic sideways slide's only loss).
   - **The light rule gated by depth** (`FSR_LIGHTZ=1`, z4, 2026-12-02, PC only; stream-measure.md, "The light rule gated
     by depth (FSR_LIGHTZ=1, z4)"). z3's open case: one frame rejected beside an occluder, the light here still by
     coincidence, and the rule paints the occluder. fi_disocclusion_mask writes one bit per render texel (the current depth

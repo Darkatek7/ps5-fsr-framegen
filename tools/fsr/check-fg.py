@@ -667,7 +667,8 @@ def field_variant(rec, cap, counters, m, mine, log):
     n = int(diff.sum())
     if os.environ.get('FSR_VARIANT_DUMP'):                 # where the two kernels differ, for a look (under out/ only)
         out = os.environ['FSR_VARIANT_DUMP']; os.makedirs(out, exist_ok=True)
-        for k, v in dict(field_differ=diff, field_console=vc, field_recorded=va, field_variant=vb).items(): np.save(os.path.join(out, k + '.npy'), v)
+        for k, v in dict(field_differ=diff, field_differ_all=(pa != pb) | (pa & pb & far(va, vb, 2.0)), determined=m,
+                         field_console=vc, field_recorded=va, field_variant=vb).items(): np.save(os.path.join(out, k + '.npy'), v)
     if n < LIMITS['dm_min']:
         log('   kernel variant: %s and %s differ in %d determined cells: not told apart by this capture' % (name, other, n))
         return None, diff if optioned else None

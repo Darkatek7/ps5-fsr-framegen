@@ -4052,7 +4052,11 @@ The 36 vehicle scenes, int7 against int7 + `FSR_STILLFIELD` (all / below / shado
 The whole frame and the vehicle itself are better in every one of the 36 scenes (pixels over 24 codes and the mean
 error). Not every region: with the sideways slide (4 x -3 px) the area away from the shadow is worse by up to 298 pixels
 over 24 codes (truck; motorbike 290, car 80, hull 41) and the vehicle's outline by up to 158 (motorbike and truck at
-140 px), against thousands gained on the vehicle; in the scenes without that slide a region is worse by at most 4 pixels. (int7's numbers were run again
+140 px), against thousands gained on the vehicle; in the scenes without that slide a region is worse by at most 4 pixels.
+The worse pixels are a line about one pixel wide along the flank the vehicle slides away from (truck at 60 px: 559 of the
+565 pixels the rule makes worse than 24 codes, against 15612 it makes good, nearly all below the vehicle;
+`out/keep/png/run89-tsx-worse.png`): the road that comes out there is kept off the vehicle's still flank cells, where the
+mid frame shows it. The flank firings on runs 75 and 76 (three captures) are most likely the same. (int7's numbers were run again
 for the vehicle region and equal the first run's in every region.) The car at 140 px with a 6 px slide: the rim 23598 -> 4932 pixels beyond
 24 codes (mean 31.1 -> 5.1), the whole frame 32745 -> 10243 (`out/keep/png/run89-c140s6-sf.png`: mid / int7 / stillfield /
 cur). With the vehicle nearer than the road (0.014, car and hull at 140 px): identical to int7. A pole 1.5 m before the
@@ -4066,8 +4070,9 @@ pixels change.
 
 Build int8 = int7 + `FSR_STILLFIELD=1` and int8m (+ `FSR_CAP=pair,gfield,disocc,light,interp`), `out/fsrtest_int8_READY.txt`:
 lists 2157 / 3366 words as int7's, listlint ok; the log's variant line names `FSR_STILLFIELD=1`. **Not run on the console.**
-A dry run of int8m's check on run 88's capture 8 (int7m's capture section is int8m's): `gfield` passes only by gfield_model
-(99.99%; the rule against lavapipe 92.6% with edgefield), which `check-fg.py` reads as "inconclusive" on 10-bit frames.
+A dry run of the first int8m's check (window at render row 1008, its capture section int7m's) on run 88's capture 8:
+`gfield` passes only by gfield_model (99.99%; the rule against lavapipe 92.6% with edgefield), which `check-fg.py` reads as
+"inconclusive" on 10-bit frames.
 
 Left: the lane dash broken at the shadow's lower edge (the light rule's block light), the band below the vehicle and the
 shadow's lower edge (each about a tenth of what the rim was).
@@ -4095,13 +4100,27 @@ filters' difference there. The check's self-test passes as before.
 So the rule fires in HDR while driving, on PQ-coded frames with the 0.06 colour step (`out/keep/png/run89-sf-run76-*.png`,
 `run89-sf-run75-*.png`, `run89-sf-montage.png`: the current frame's window and the cells tinted): on the exhausts in nine
 captures, in four of them on the bumper's lower edge and the plate's too, along a flank in three, and in run 75's capture 6
-(a bridge) only along the car's left flank (428 cells, the road's vector either way, 61 against 59 render pixels). Where it fires, the field holds a half vector of 0.4 to 3.6 render pixels (median, the
-car's) in place of the road's 50 to 93. The picture that gives in HDR is not computed: the PC chain would need int8's
-other kernels on captures of builds without them. On foot (run 88's int7m captures 3 and 8, with int8m's manifest) the
-two kernels differ in no determined cell.
+(a bridge) only along the car's left flank (428 cells, the road's vector either way, 61 against 59 render pixels).
+Where it fires, the field holds a half vector of 0.4 to 3.6 render pixels (median, the car's) in place of the road's 50 to
+93. In run 76's capture 3 the road barely moves (half vectors of 2 render pixels); in capture 5 the car itself slides on
+screen in a turn, 22 render pixels a frame against the road's 56, so it is not "still" by FSR_STILL's ratio of 0.15 and
+the rule stays off: int7's field there. A vehicle that moves on screen at more than 0.15 of the ground's speed (a turn)
+keeps the rim smeared as before. The picture that gives in HDR is not computed: the PC chain would need int8's
+other kernels on captures of builds without them. On foot (run 88's int7m captures 3 and 8, with the first int8m's
+manifest) the two kernels differ in no determined cell.
+
+The positive direction on a console's own option: run 88's eight int7m captures (their console ran FSR_EDGEFIELD's
+kernel), judged with int7m's manifest and the stage gfield added: in four the edgefield and the stock kernel differ, in
+386 to 7100 determined cells at render rows 1284 to 1295 (the band at the bottom the picture leaves through while walking
+forward), and the console agrees with the edgefield kernel in 100% of them, with stock in 0%; in the other four they
+differ in 0 or 51 cells (not told apart); no gfield verdict there is a FAIL. The filters: with the frames given uniform
+noise of one or two 10-bit codes a texel before the FSR_STILLFIELD kernel runs (24000 to 80000 entries of the field then
+change), the rule's cells on runs 75 and 76 still agree with the kernel in 99.4 to 100% (one code) and 98.8 to 100% (two
+codes): the colour step at a vehicle's rim is far from 0.06.
 
 A window must hold the rim with room above it: a cell is determined only if every block that can land there is in the
 window, so its top |v|/2 rows (50 to 90 render rows while driving) are not judged. int8m's first build had its window at
 render row 1008 (as int7m's, for the band at the screen's bottom); the rim lay at rows 978 to 1165 in runs 75 and 76, so
-int8m is built again with `FSR_WINY=944` (as runs 75 and 76), which still reaches row 1232, below the band of
-FSR_EDGEFIELD at rows 1179 to 1227.
+int8m is built again with `FSR_WINY=944` (as runs 75 and 76; the window ends at row 1232): images 216.3 MiB, the sequence
+220 MiB in the 256 MiB cut, lists and listlint as before, its kernels equal the first int8m's. Its capture section has had
+no dry run: no capture with its layout exists.
