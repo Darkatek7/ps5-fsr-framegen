@@ -4,7 +4,7 @@
 them LPZ's sequence builder would accept.
 
   tools/fsr/docker-build.sh            every pass
-  tools/fsr/docker-build.sh fi of      only these groups (fi, of, up; fia, fih, fihm, fie, fiae, fihme, fihe, fidm, fiadm, fisil, fiasil, fistill, fiastill, fisilstill, fiasilstill, fihp, fihmp, fihf, fihmf, fis, fihfs, fihmfs, fisilstillh, fiasilstillh, fiho, fihmfh, fihfh, fisilstill2, fiasilstill2, fisilstill2h, fiasilstill2h, fisilpz, fisilpza, fisilpzb, fisilstillpz, fisilstillpza, fisilstillpzb, fiasilpz, fiasilstillpz, fishade, fihfshade, fief, filight, fihflight, fisilstilllz, fiasilstilllz, filightz, fihflightz, hc only when named)
+  tools/fsr/docker-build.sh fi of      only these groups (fi, of, up; fia, fih, fihm, fie, fiae, fihme, fihe, fidm, fiadm, fisil, fiasil, fistill, fiastill, fisilstill, fiasilstill, fihp, fihmp, fihf, fihmf, fis, fihfs, fihmfs, fisilstillh, fiasilstillh, fiho, fihmfh, fihfh, fisilstill2, fiasilstill2, fisilstill2h, fiasilstill2h, fisilpz, fisilpza, fisilpzb, fisilstillpz, fisilstillpza, fisilstillpzb, fiasilpz, fiasilstillpz, fishade, fihfshade, fief, filight, fihflight, fisilstilllz, fiasilstilllz, filightz, fihflightz, filightzs, fihflightzs, hc only when named)
   FSR_SDK_DIR, FSR_OUT_DIR    other directories than out/ffx-sdk, out/fsr (relative: to the repo); docker-build.sh
                               does not pass them on, so give them to its docker run with -e
 
@@ -212,6 +212,13 @@ GROUPS['fiasilstilllz'] = dict(GROUPS['fiasilstill'], suffix='_atlas_dm_sil_stil
                                defs=GROUPS['fiasilstill']['defs'] + LIGHTZ)
 GROUPS['filightz'] = dict(GROUPS['filight'], suffix='_lightz', patch=LIGHTZ_PATCH, defs=GROUPS['filight']['defs'] + LIGHTZ)
 GROUPS['fihflightz'] = dict(GROUPS['fihflight'], suffix='_atlas_hudfall_lightz', patch=LIGHTZ_PATCH, defs=GROUPS['fihflight']['defs'] + LIGHTZ)
+# FSR_LIGHT's stillness with a small slide (ffx-slide.patch on top of ffx-lightz.patch; FSR_SLIDE=1): a vehicle's shadow that
+# slides a few pixels on screen with it still counts as still. filightzs <pass>_lightz_slide (PC, no HUD) and fihflightzs
+# <pass>_atlas_hudfall_lightz_slide (console); the mask is FSR_LIGHTZ's.
+SLIDE = ['-DFFX_FRAMEINTERPOLATION_LIGHT_SLIDE=5.0f']
+SLIDE_PATCH = LIGHTZ_PATCH + ('ffx-slide.patch',)
+GROUPS['filightzs'] = dict(GROUPS['filightz'], suffix='_lightz_slide', patch=SLIDE_PATCH, defs=GROUPS['filightz']['defs'] + SLIDE)
+GROUPS['fihflightzs'] = dict(GROUPS['fihflightz'], suffix='_atlas_hudfall_lightz_slide', patch=SLIDE_PATCH, defs=GROUPS['fihflightz']['defs'] + SLIDE)
 GROUPS['hc'] = dict(glsl=True, optional=True)             # tools/fsr/*.comp
 # hc: a kernel built from another one's source with defines (name -> source, defines); the source's own kernel is built
 # as before, without them

@@ -924,6 +924,9 @@ int main(void) {
 #ifdef FSR_SEQ_LIGHTZ                                  /* named only when set, as FSR_INSET */
           ", FSR_LIGHTZ=1"
 #endif
+#ifdef FSR_SEQ_SLIDE                                   /* named only when set, as FSR_INSET */
+          ", FSR_SLIDE=1"
+#endif
 #ifdef FSR_SEQ_SHADOW                                  /* named only when set, as FSR_INSET */
           ", FSR_SHADOW=1"
 #endif

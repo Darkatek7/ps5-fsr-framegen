@@ -79,6 +79,10 @@
 #                 buffer, and fi_interpolate as fi_interpolate_atlas_hudfall_lightz (tools/fsr/ffx-lightz.patch): the light
 #                 rule acts only where the bit is set and the light here does not move with the vectors (stream-measure.md,
 #                 "The light rule gated by depth"). The buffer grows to 500 KiB at 4K; no image, no binding more.
+#                 FSR_SLIDE=1 (with FSR_LIGHTZ=1) runs fi_interpolate as fi_interpolate_atlas_hudfall_lightz_slide
+#                 (tools/fsr/ffx-slide.patch): the light rule's stillness also matches the current frame's light moved by
+#                 5 display pixels along either axis, so a vehicle's shadow that slides a little on screen with it still
+#                 counts as still (stream-measure.md, "A slide of the still light"). Nothing else changes.
 #                 FSR_SHADOW=1 (with FSR_HUDFALL=1 and the optical flow) runs tools/fsr/shadow_luma.comp (the previous
 #                 frame's luma levels 3 and 4, from the previous display buffer, every list) and tools/fsr/shadow_decide.comp
 #                 before the interpolation, once per history variant (the current luma is the variant's own pyramid):
@@ -189,6 +193,9 @@ LIGHTZ = os.environ.get('FSR_LIGHTZ', '') not in ('', '0')  # FSR_LIGHTZ=1: FSR_
 assert os.environ.get('FSR_LIGHTZ', '') in ('', '0', '1'), 'FSR_LIGHTZ: 1, 0 or nothing'
 assert not LIGHTZ or (LIGHT and DM and SIL and STILL and not STILL2 and not PREVZ), \
     'FSR_LIGHTZ=1 needs FSR_LIGHT=1, FSR_DM=1, FSR_SIL=1 and FSR_STILL=1 (its mask kernel is built on fi_disocclusion_mask_atlas_dm_sil_still), not FSR_PREVZ=1'
+SLIDE = os.environ.get('FSR_SLIDE', '') not in ('', '0')  # FSR_SLIDE=1: FSR_LIGHT's stillness with a small slide (ffx-slide.patch)
+assert os.environ.get('FSR_SLIDE', '') in ('', '0', '1'), 'FSR_SLIDE: 1, 0 or nothing'
+assert not SLIDE or LIGHTZ, 'FSR_SLIDE=1 needs FSR_LIGHTZ=1 (its kernel is built on fi_interpolate_atlas_hudfall_lightz)'
 GATE = os.environ.get('FSR_GATE', '') not in ('', '0')    # FSR_GATE=1: no fresh copy, the current frame (gate_copy.comp)
 assert os.environ.get('FSR_GATE', '') in ('', '0', '1'), 'FSR_GATE: 1, 0 or nothing'
 assert not GATE or CLEAR, 'FSR_GATE=1 needs FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy with the copy image\'s clear (not FSR_CLEAR=0)'
@@ -466,7 +473,8 @@ else:
                    rg16i=FMT_RG16I, raw_mv=FMT_RGBA8, raw_depth=FMT_RGBA8)
         rec = fgcap.record(G, hud=bool(HUD), edge=EDGE, dm=DM, of=OF, sil=SIL, **({'still': STILLARG} if STILL else {}), **({'hold': True} if HOLD else {}), **({'hudprev': True} if HUDPREV else {}), **({'hudfall': True} if HUDFALL else {}),
                            **({'shadow': True} if SHADOW else {}), **({'shade': True} if SHADE else {}),
-                           **({'edgefield': True} if EDGEFIELD else {}), **({'light': True} if LIGHT else {}), **({'lightz': True} if LIGHTZ else {}))
+                           **({'edgefield': True} if EDGEFIELD else {}), **({'light': True} if LIGHT else {}), **({'lightz': True} if LIGHTZ else {}),
+                           **({'slide': True} if SLIDE else {}))
         # constants: cbOF per level and cbOF_SPD (the optical flow above reads slots 0..7), cbFI, the two
         # cbInpaintingPyramid, the counters. Every block packed by fichain; with fichain's defaults its cbOF are this
         # file's CB_OF, which the console has run.
@@ -704,6 +712,7 @@ else:
                 if SHADE: f.write('/* FSR_SHADE=1: a one-sided sample takes the shading of what stands still on screen (ffx-shade.patch) */\n#define FSR_SEQ_SHADE 1\n')
                 if LIGHT: f.write('/* FSR_LIGHT=1: a sample takes the light of the place where the light stands still on screen (light.comp, ffx-light.patch) */\n#define FSR_SEQ_LIGHT 1\n')
                 if LIGHTZ: f.write('/* FSR_LIGHTZ=1: FSR_LIGHT\'s rule gated by depth and by light that moves with the vectors (ffx-lightz.patch) */\n#define FSR_SEQ_LIGHTZ 1\n')
+                if SLIDE: f.write('/* FSR_SLIDE=1: FSR_LIGHT\'s stillness with a small slide of the still light (ffx-slide.patch) */\n#define FSR_SEQ_SLIDE 1\n')
                 if EDGEFIELD: f.write('/* FSR_EDGEFIELD=1: the game vector field continued past the edge the picture leaves through (ffx-edgefield.patch) */\n#define FSR_SEQ_EDGEFIELD 1\n')
                 if EDGE: f.write('/* FSR_EDGE=1: fi_interpolate leaves the frames\' outermost %d rows and columns out */\n#define FSR_SEQ_EDGE %d\n' % (2, 2))
                 if BORDER: f.write('/* FSR_BORDER=repair: the game frames\' outermost 2 rows and columns replaced by the third */\n#define FSR_SEQ_BORDER 1\n')
@@ -994,6 +1003,7 @@ else:
         if SHADE: INFO['shade'] = 1                      # FSR_SHADE: fi_interpolate_atlas_hudfall_shade (absent without it)
         if LIGHT: INFO['light'] = 1                      # FSR_LIGHT: light.comp and fi_interpolate_atlas_hudfall_light (absent without it)
         if LIGHTZ: INFO['lightz'] = 1                    # FSR_LIGHTZ: fi_disocclusion_mask_atlas_dm_sil_still_lightz and fi_interpolate_atlas_hudfall_lightz (absent without it)
+        if SLIDE: INFO['slide'] = 1                      # FSR_SLIDE: fi_interpolate_atlas_hudfall_lightz_slide (absent without it)
         if EDGEFIELD: INFO['edgefield'] = 1              # FSR_EDGEFIELD: fi_game_motion_vector_field_edgefield (absent without it)
         if HOLD: INFO['hold'] = 1                        # FSR_HOLD: fi_disocclusion_mask_*_hold and fi_interpolate_atlas_hudfall_hold (absent without it)
         if SHADOW: INFO['shadow'] = 1                    # FSR_SHADOW: shadow_decide and fi_interpolate_atlas_hudfall_shadow (absent without it)

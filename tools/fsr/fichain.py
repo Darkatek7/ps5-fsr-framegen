@@ -254,7 +254,7 @@ def uniform_members(name, index=0):
 class Chain:
     def __init__(self, prev, cur, vectors, depth, game=None, given=None, log=print, snapshots=True, search='model', hud=None, edge=False, dm=False,
                  border=False, of='full', hud_prev=None, sil=False, hud_fall=False, still=False, shadow=False, hold=False, prevz=None,
-                 prevz_test='', shade=False, edgefield=False, light=False, lightz=False):
+                 prevz_test='', shade=False, edgefield=False, light=False, lightz=False, slide=False):
         self.g = dict(GAME, **(game or {}))
         self.given, self.log, self.snapshots, self.search = dict(given or {}), log, snapshots, search
         for k, v in self.given.items():
@@ -290,6 +290,8 @@ class Chain:
         self.light = light                                               # samples take the light of the place (ffx-light.patch, light.comp)
         assert not light or not (hold or shadow or edge or shade), 'the FSR_LIGHT kernels are not built with the hold, the shadow, the edge or the shade'
         self.lightz = lightz                                             # the light rule gated by depth (ffx-lightz.patch)
+        self.slide = slide                                               # its stillness with a small slide (ffx-slide.patch)
+        assert not slide or lightz, 'the FSR_SLIDE kernel is built on FSR_LIGHTZ'
         assert not lightz or (light and dm and sil and still and not prevz), 'the FSR_LIGHTZ kernels are built on FSR_LIGHT, FSR_DM, FSR_SIL and FSR_STILL, not FSR_PREVZ'
         assert not shade or not (hold or shadow or edge), 'the FSR_SHADE kernels are not built with the hold, the shadow or the edge (PC: fi_interpolate_shade, no HUD)'
         self.prevz = prevz is not None                                   # the mask reads the previous list's kept image (ffx-prevz.patch)
@@ -576,7 +578,7 @@ class Chain:
             self.dispatch('light', (lgw, lgh), {'prev_color': 'prev_color', 'cur_color': 'cur_color', 'rw_light': 'light'},
                           'light', 'tools/fsr/light.comp (FSR_LIGHT=1)', push=[dw, dh, lgw, lgh, (lgw + 63) & ~63, 2])
             sb = {'r_light': 'light'}
-        self.dispatch('fi_interpolate' + hud + hp + ('_edge' if self.edge else '') + ('_shadow' if self.shadow else '') + ('_hold' if self.hold else '') + ('_shade' if self.shade else '') + ('_lightz' if self.lightz else '_light' if self.light else ''), (dgx, dgy),
+        self.dispatch('fi_interpolate' + hud + hp + ('_edge' if self.edge else '') + ('_shadow' if self.shadow else '') + ('_hold' if self.hold else '') + ('_shade' if self.shade else '') + ('_lightz' + ('_slide' if self.slide else '') if self.lightz else '_light' if self.light else ''), (dgx, dgy),
                       dict({'r_game_motion_vector_field_x': 'game_motion_vector_field_x', 'r_game_motion_vector_field_y': 'game_motion_vector_field_y',
                             'r_optical_flow_motion_vector_field_x': 'optical_flow_motion_vector_field_x',
                             'r_optical_flow_motion_vector_field_y': 'optical_flow_motion_vector_field_y',
