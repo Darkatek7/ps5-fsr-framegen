@@ -4875,6 +4875,13 @@ play with a fresh copy, no failed check in either. `FSR_PROF=1`, about 200 lists
 pictures were not captured in this run (perf1n, perf1m and perf1h not run). The merged branch rebuilds int18 (d862d6cf),
 perf1 (f192c6f9), perf1p (3de27d77) and tri (c8d7f1fb) byte for byte, and the normal build (f5df9d52).
 
+perf1h (91447b27, `FSR_CAP=hud`, the only build whose captures test `hud_coarse`'s bits) in the same run, HDR, at the deck
+house at dusk: armed at t=36, no failed check, every list in play with a fresh copy, the list 5.9 to 6.1 ms (without
+`FSR_PREVZ=6`). Two HUD captures at fast turns (`check-hud.py --hdr`): right turn, 432 display px a frame: inside the mask
+100.00% the current frame, ghost 1.79 ("between the limits"); left turn, 140 px: 100.00%, ghost 0.33 ("no more HUD colour
+next to the HUD than elsewhere"); the kept coverage equal to `hud_keep`'s rule in both. The counter box whole in four
+screenshots (FSR_OVCLEAN's marks go through `hud_coarse`'s bit 1), the money display sharp.
+
 ### On the console (left to do before run 95)
 
 - perf1 against int18 in one session, standing and turning: the first log line, armed and fresh, no failed check, and
