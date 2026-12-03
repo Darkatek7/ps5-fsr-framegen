@@ -885,7 +885,7 @@ def check(folder, manifest, log=print, hdr=False):
     elif hdr: log('NOTE  HDR without FSR_MV=copy: FSR\'s passes read the game\'s vectors at the flip, which hold no vector field in HDR')
     if hdr: log('HDR: the frames, the interpolated picture and the output are 10-bit words; unorm compares 10-bit codes')
     cap = Capture(folder, M, rec)
-    if prevzh:                                             # FSR_PREVZ=4: the kept image the capture list read (FSR_CAP=prevz)
+    if prevzh and {'disocc', 'lightz', 'hold'} & set(M['stages']):   # FSR_PREVZ=4: the kept image the mask read (FSR_CAP=prevz)
         if not M.get('prevz', {}).get('capture'): raise SystemExit('FSR_PREVZ=4 or 5: the mask reads the kept previous frame; capture it with FSR_CAP=prevz')
         e = [x for x in M['images'] if x['name'] == 'prevz_prev'][0]          # as check-prevz.py's load
         f = glob.glob(os.path.join(folder, 'img%d_*.bin' % e['index']))[0]
