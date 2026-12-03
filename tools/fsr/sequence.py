@@ -112,6 +112,15 @@
 #                 (tools/fsr/ffx-ovclean.patch), which filter the previous frame from the saves where a tap lies on a mark,
 #                 so their decisions are the restore's (stream-measure.md, "The counter box without a restore"). Two passes
 #                 more, five kernels swapped, no image.
+#                 FSR_PLACE=1 (with FSR_SEQ=fg; with FSR_HUD=layer also FSR_HUDPREV=1) runs tools/fsr/pxl_place.comp after
+#                 pxl_apply, before the gate: pxl_place_mean[_hud] (the surface layer's light of the previous, current and
+#                 generated frame per 4 x 4 and 16 x 16 display block, a vehicle's or character's own pixels and the kept
+#                 HUD coverage left out; two RGBA16F images, 4.9 MiB tiled, which lie in pxl_mean's memory with FSR_PXBAND=1 unless
+#                 a capture stage reads pxl_mean) and pxl_place[_hud]: within two vectors of content that stands still on
+#                 screen (FSR_STILL's test) and is not nearer than the pixel's own surface, where FSR's samples cannot be
+#                 trusted for the light and the light here stands still rather than moving with the road, FSR's picture
+#                 takes the light of the place, the mean of both real frames' light here, by the ratio of two block means
+#                 (stream-measure.md, "The light of the place below the vehicle (FSR_PLACE=1)"). Two passes, two kernels.
 #                 FSR_SHADOW=1 (with FSR_HUDFALL=1 and the optical flow) runs tools/fsr/shadow_luma.comp (the previous
 #                 frame's luma levels 3 and 4, from the previous display buffer, every list) and tools/fsr/shadow_decide.comp
 #                 before the interpolation, once per history variant (the current luma is the variant's own pyramid):
@@ -250,11 +259,15 @@ assert not GATE or CLEAR, 'FSR_GATE=1 needs FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy
 CUT = os.environ.get('FSR_CUT', '') not in ('', '0')      # FSR_CUT=1: the gate shows the current frame at a camera cut too
 assert os.environ.get('FSR_CUT', '') in ('', '0', '1'), 'FSR_CUT: 1, 0 or nothing'
 assert not CUT or GATE, 'FSR_CUT=1 needs FSR_GATE=1'
+PLACE = os.environ.get('FSR_PLACE', '') not in ('', '0')  # FSR_PLACE=1: the light of the place below a still vehicle (pxl_place.comp)
+assert os.environ.get('FSR_PLACE', '') in ('', '0', '1'), 'FSR_PLACE: 1, 0 or nothing'
+assert not PLACE or SEQ == 'fg', 'FSR_PLACE=1 needs FSR_SEQ=fg'
 OVCLEAN = os.environ.get('FSR_OVCLEAN', '') not in ('', '0')  # FSR_OVCLEAN=1: the previous frame on screen not written (ov_mark.comp)
 assert os.environ.get('FSR_OVCLEAN', '') in ('', '0', '1'), 'FSR_OVCLEAN: 1, 0 or nothing'
 assert not OVCLEAN or HUDPREV, 'FSR_OVCLEAN=1 needs FSR_HUDPREV=1 (the kept HUD coverage the box is marked in, read by fi_interpolate_*_hudprev)'
 assert not OVCLEAN or STILLFIELD, \
     'FSR_OVCLEAN=1 needs FSR_EDGEFIELD=1 FSR_STILLFIELD=1 (the game vector field\'s *_ov kernel is built on fi_game_motion_vector_field_edgefield_stillfield)'
+assert not PLACE or not HUD or HUDPREV, 'FSR_PLACE=1 with FSR_HUD=layer needs FSR_HUDPREV=1 (pxl_place_mean_hud leaves the kept coverage out of the light)'
 assert not OVCLEAN or not (HOLD or SHADOW or SHADE), \
     'FSR_OVCLEAN=1 is not built with FSR_HOLD=1, FSR_SHADOW=1 or FSR_SHADE=1 (their fi_interpolate reads the previous frame\'s own pixels, unchecked against the box)'
 passes.clear(); del images[3:]; CAP = []
@@ -631,7 +644,8 @@ else:
                            **({'edgefield': True} if EDGEFIELD else {}), **({'light': True} if LIGHT else {}), **({'lightz': True} if LIGHTZ else {}),
                            **({'slide': True} if SLIDE else {}), **({'stillfield': True} if STILLFIELD else {}), **({'pxlight': True} if PXLIGHT else {}),
                            **({'prevzh': PREVZH} if PREVZH else {}), **({'pxband': True} if PXBAND else {}), **({'pxsplit': True} if PXSPLIT else {}),
-                           **({'hudcoarse': True} if HUDCOARSE else {}), **({'ovclean': True} if OVCLEAN else {}))
+                           **({'hudcoarse': True} if HUDCOARSE else {}), **({'ovclean': True} if OVCLEAN else {}),
+                           **({'place': True} if PLACE else {}))
         # constants: cbOF per level and cbOF_SPD (the optical flow above reads slots 0..7), cbFI, the two
         # cbInpaintingPyramid, the counters. Every block packed by fichain; with fichain's defaults its cbOF are this
         # file's CB_OF, which the console has run.
@@ -762,11 +776,27 @@ else:
             else:
                 assert not HUDCOARSE, 'FSR_HUDCOARSE=1: the light buffer is F2[0], which FSR_OF=off has not'
                 RES['light'] = LIGHT_BUF = IMG(LPW, LPH, FMT_R32UI, lin=True)
-        RFMT = dict(r32f=FMT_R32F, rg16f=FMT_RG16F, r32ui=FMT_R32UI, rg8=FMT_RG8, r8=FMT_R8, r8ui=FMT_R8UI, **({'rgba16f': FMT_RGBA16F} if PXBAND else {}))
+        RFMT = dict(r32f=FMT_R32F, rg16f=FMT_RG16F, r32ui=FMT_R32UI, rg8=FMT_RG8, r8=FMT_R8, r8ui=FMT_R8UI, **({'rgba16f': FMT_RGBA16F} if PXBAND or PLACE else {}))
+        # FSR_PLACE=1: place4 and place16 lie in pxl_mean's memory (tiled RGBA16F as they are), which nothing reads after
+        # pxl_apply until the next list's pxl_mean writes it again; not when a capture stage reads pxl_mean at the list's end
+        # (pxlmean, pxl, and FSR_CAP's default 'all'), which then finds what pxl_place_mean left there
+        capenv = os.environ.get('FSR_CAP') or ('hud' if HUD else 'dilate,gfield' if HOOK == 'copy' else 'all')
+        PLACE_IN_PXL = PLACE and PXBAND and capenv != 'all' and not {'pxl', 'pxlmean'} & set(capenv.split(','))
         for n, r in rec.res.items():
             if n in RES or n in ('dummy', 'counters', 'inpainting_pyramid', 'prevz_kept') or n.startswith(('luma_', 'flow_')): continue
+            if PLACE_IN_PXL and n in ('place4', 'place16'): continue
             assert r.fmt in RFMT and r.mips == 1, (n, r.fmt, r.mips)
             RES[n] = IMG(r.w, r.h, RFMT[r.fmt])
+        if PLACE_IN_PXL:
+            host, at = RES['pxl_mean'], 0
+            assert images[host]['fmt'] == FMT_RGBA16F and images[host]['sw'], 'pxl_mean: tiled RGBA16F (FSR_PXBAND=1)'
+            for n in ('place4', 'place16'):
+                r = rec.res[n]
+                assert r.fmt == 'rgba16f' and r.mips == 1, (n, r.fmt)
+                bw, bh = BLK[BPP[FMT_RGBA16F]]
+                images.append(dict(images[host], off=images[host]['off'] + at, w=r.w, h=r.h, size=0)); RES[n] = len(images) - 1
+                at += cd(r.w, bw) * cd(r.h, bh) * 0x10000
+            assert at <= images[host]['size'], 'FSR_PLACE=1: place4 and place16 (%d bytes) do not fit into pxl_mean (%d)' % (at, images[host]['size'])
         assert (rec.res['output'].w, rec.res['output'].h) == (W, H) and (OF == 'off') == ('optical_flow' not in rec.res)
         assert OF == 'off' or rec.res['optical_flow'].w == FS[0][0]
         (AW, AH), ARECTS = fgcap.atlas_layout(W, H)
@@ -957,6 +987,7 @@ else:
                 if HUDFALL: f.write('/* FSR_HUDFALL=1: the current pixel where one frame is on the HUD, the other off screen (ffx-hudfall.patch) */\n#define FSR_SEQ_HUDFALL 1\n')
                 if SHADOW: f.write('/* FSR_SHADOW=1: still content under moving vectors decided per block (shadow_decide.comp, ffx-shadow.patch) */\n#define FSR_SEQ_SHADOW 1\n')
                 if OVCLEAN: f.write('/* FSR_OVCLEAN=1: the previous frame on screen not written; LPZ\'s box marked in the kept HUD coverage (ov_mark.comp) */\n#define FSR_SEQ_OVCLEAN 1\n')
+                if PLACE: f.write('/* FSR_PLACE=1: the light of the place below a still vehicle (pxl_place.comp) */\n#define FSR_SEQ_PLACE 1\n')
             COPYINFO = dict(images=CP_IMG, control=CP_CTL, passes=CP_PASS, size=[RW, RH])
             if FEED: COPYINFO.update(feed=True, alias=CP_ALIAS, fed='game_vectors', flip=None if PREVZH else 'flip_vectors')
         GATE_PASS = None
@@ -1252,6 +1283,7 @@ else:
         if PXLIGHT: INFO['pxlight'] = 1                  # FSR_PXLIGHT: pxl_mean and pxl_apply after fi_inpainting
         if PXBAND: INFO['pxband'] = 1                    # FSR_PXBAND: pxl_mean_rgb and pxl_apply_band (absent without it)
         if PXSPLIT: INFO['pxsplit'] = 1                  # FSR_PXSPLIT: pxl_apply_rgb and pxl_band in its place (absent without it)
+        if PLACE: INFO['place'] = 1                      # FSR_PLACE: pxl_place_mean and pxl_place after pxl_apply (absent without it)
         if HUDCOARSE: INFO['hudcoarse'] = 1              # FSR_HUDCOARSE: hud_coarse and fi_interpolate_atlas_hudfall_lightz_slide_hc (absent without it)
         if SLIDE: INFO['slide'] = 1                      # FSR_SLIDE: fi_interpolate_atlas_hudfall_lightz_slide (absent without it)
         if PREVZH: INFO['prevzh'] = PREVZH               # FSR_PREVZ=4, 5: fi_disocclusion_mask_atlas_dm_sil_still_lightz_prevzh, _prevzv on the kept image (absent without it)

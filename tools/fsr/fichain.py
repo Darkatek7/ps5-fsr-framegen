@@ -32,6 +32,11 @@ previous-frame sample lies on a mark.
 pxsplit=True (with pxband=True; FSR_PXSPLIT=1): pxl_apply_band[_hud[_ov]] runs as two passes that compute what it computes:
 pxl_apply_rgb[_hud[_ov]] (label 'pxl_apply', the step rule alone) and pxl_band[_hud[_ov]] (label 'pxl_band', the band rule
 alone); tools/fsr/check-same.py pxsplit compares them with the one pass.
+place=True (FSR_PLACE=1; with a HUD layer it needs hud_prev): after pxl_apply (or after fi_inpainting without pxlight),
+pxl_place_mean[_hud] keeps the surface layer's light of the previous, current and generated frame per 4 x 4 and 16 x 16
+display block ('place4', 'place16', RGBA16F: ln of the mean luma, w = 1 where no pixel counts) and pxl_place[_hud]
+relights the output with the place's light below content that stands still on screen (tools/fsr/pxl_place.comp says
+where).
 edge=True: fi_interpolate runs as its *_edge variant (tools/fsr/ffx-edge.patch, build.py's groups fie and fihme), which
 leaves the frames' outermost two rows and columns out of its samples.
 dm=True: fi_disocclusion_mask runs as its *_dm variant (tools/fsr/ffx-dm.patch, build.py's group fidm), whose off-screen
@@ -137,7 +142,7 @@ RESOURCES = '''prev_color cur_color game_vectors game_depth distortion_field scd
 flow_1_<l> flow_2_<l> optical_flow dilated_depth dilated_motion_vectors reconstructed_depth_previous_frame
 reconstructed_depth_interpolated_frame game_motion_vector_field_x game_motion_vector_field_y
 optical_flow_motion_vector_field_x optical_flow_motion_vector_field_y disocclusion_mask inpainting_pyramid
-inpainting_mask output counters hud_layer hud_prev still_shadow hold_gate'''.split()
+inpainting_mask output counters hud_layer hud_prev still_shadow hold_gate place4 place16'''.split()
 
 
 def cd(a, b): return (a + b - 1) // b
@@ -290,7 +295,8 @@ class Chain:
     def __init__(self, prev, cur, vectors, depth, game=None, given=None, log=print, snapshots=True, search='model', hud=None, edge=False, dm=False,
                  border=False, of='full', hud_prev=None, sil=False, hud_fall=False, still=False, shadow=False, hold=False, prevz=None,
                  prevz_test='', shade=False, edgefield=False, light=False, lightz=False, slide=False, stillfield=False,
-                 pxlight=False, pxband=False, ovclean=False, ov_saves=None, pxsplit=False, hudcoarse=False, nfill='own', nramp=0):
+                 pxlight=False, pxband=False, ovclean=False, ov_saves=None, pxsplit=False, hudcoarse=False, nfill='own', nramp=0,
+                 place=False):
         self.g = dict(GAME, **(game or {}))
         self.given, self.log, self.snapshots, self.search = dict(given or {}), log, snapshots, search
         for k, v in self.given.items():
@@ -337,6 +343,8 @@ class Chain:
         self.hudcoarse = hudcoarse                                       # fi_interpolate's HUD tests behind hud_coarse.comp's bits
         assert not hudcoarse or (slide and hud_fall), 'the FSR_HUDCOARSE kernel is built on FSR_SLIDE and FSR_HUDFALL'
         assert not stillfield or edgefield, 'the FSR_STILLFIELD kernel is built on FSR_EDGEFIELD'
+        self.place = place                                               # the light of the place below a still vehicle (pxl_place)
+        assert not place or (hud is None or hud_prev is not None), 'FSR_PLACE with the HUD layer needs the kept HUD coverage (FSR_HUDPREV)'
         # FSR_NFILL (ffx-nfill.patch, pxl_apply.comp's PXL_NFILL): the fill where neither frame is painted at a screen edge
         assert nfill in NFILL and nramp in (0, 8, 16), (nfill, nramp)
         self.nfill = nfill_suffix(nfill, nramp)
@@ -702,6 +710,26 @@ class Chain:
             else:
                 self.dispatch('pxl_apply' + ('_band' if self.pxband else '') + hud + ov + (self.nfill if self.pxband else ''), (cd(dw, 8), cd(dh, 8)), binds,
                               'pxl_apply', 'tools/fsr/pxl_apply.comp (FSR_PXLIGHT=1)', push=[dw, dh, rw, rh, mw, mh])
+        if self.place:
+            # FSR_PLACE=1: tools/fsr/pxl_place.comp, after FSR's (and pxl_apply's) last write of the output. pxl_place_mean: the
+            # surface layer's light (a vehicle's or character's own pixels left out) of the previous, current and generated
+            # frame per 4 x 4 and 16 x 16 display block, RGBA16F; pxl_place: near content standing still on screen, where FSR's
+            # samples cannot be trusted for the light, FSR's picture takes the light of the place. With the HUD layer
+            # pxl_place_mean_hud (the kept HUD coverage left out of the light) and pxl_place_hud (the HUD layer's pixels left alone).
+            mw, mh, qw, qh = cd(dw, 4), cd(dh, 4), cd(dw, 16), cd(dh, 16)
+            self.img('place4', 'rgba16f', size=(mw, mh)); self.img('place16', 'rgba16f', size=(qw, qh))
+            ph = '_hud' if self.hud else ''
+            self.dispatch('pxl_place_mean' + ph, (qw, qh),
+                          dict({'prev_color': 'prev_color', 'cur_color': 'cur_color', 'r_output': 'output',
+                                'dilated_motion_vectors': 'dilated_motion_vectors', 'rw_place4': 'place4', 'rw_place16': 'place16'},
+                               **({'hud_prev': 'hud_prev'} if self.hud else {})),
+                          'pxl_place_mean', 'tools/fsr/pxl_place.comp (FSR_PLACE=1, PLACE_MEAN)', push=[dw, dh, rw, rh, mw, mh])
+            self.dispatch('pxl_place' + ph, (cd(dw, 8), cd(dh, 8)),
+                          dict({'game_motion_vector_field_x': 'game_motion_vector_field_x', 'game_motion_vector_field_y': 'game_motion_vector_field_y',
+                                'disocclusion_mask': 'disocclusion_mask', 'dilated_motion_vectors': 'dilated_motion_vectors',
+                                'place4': 'place4', 'place16': 'place16', 'rw_output': 'output', 'dilated_depth': 'dilated_depth'},
+                               **({'hud_layer': 'hud_layer'} if self.hud else {})),
+                          'pxl_place', 'tools/fsr/pxl_place.comp (FSR_PLACE=1)', push=[dw, dh, rw, rh, mw, mh])
 
     def ov_binds(self):
         """FSR_OVCLEAN=1: the saves' bindings of light_ov and pxl_mean[_rgb]_ov (none without the option)"""

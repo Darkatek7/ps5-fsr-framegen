@@ -1,0 +1,208 @@
+#version 450
+// SPDX-License-Identifier: GPL-3.0-or-later
+// FSR_PLACE=1: the light of the place below a followed vehicle (or beside a character), two passes after FSR's last write of
+// the generated frame (after pxl_apply).
+//
+// A vehicle the chase camera follows stands about still on screen, and so does its shadow, while the road under both moves
+// with the game's vectors. FSR paints a pixel x from the previous frame at x + f and the current one at x - f (f the game
+// vector field's half vector): road points whose light came from other places, so the shadow below the vehicle vanishes or
+// is drawn displaced, lit patches and rectangles appear, and where one sample lands on the vehicle (rejected) the other
+// carries the lit road from farther down. Here, near such still content and where FSR's own samples cannot be trusted for
+// the light, FSR's picture keeps its texture and takes the light of the place: the mean of both real frames' light at x.
+// Its texture is FSR's (no colour from another place is copied, so nothing can be mirrored); only its local light changes,
+// by the ratio of two block means.
+//
+// Pass 1, pxl_place_mean (PLACE_MEAN): the light of the surface layer. Per 4 x 4 and per 16 x 16 display block, ln of the
+// mean luma (0.25 r + 0.5 g + 0.25 b + EPS, the frames as stored, as pxl_mean.comp) of the previous frame, the current frame
+// and the generated frame, over the block's pixels whose dilated vector is not still against the block's largest one
+// (FSR_STILL's ratio 0.15; all pixels where that largest one is under 8 render px): a vehicle's or a character's own pixels
+// stay out of the road's light, so a test beside them does not see the still silhouette move into or out of a block. One
+// group of 16 x 16 threads a 16 x 16 block. RGBA16F texels (previous, current, generated, invalid); invalid (w = 1) where no
+// pixel of the block counts (PLACE_HUD: all of it in the kept HUD coverage).
+//
+// Pass 2, pxl_place (the apply): where all of these hold, FSR's picture times exp(place light - FSR's light) at the 4 x 4
+// scale, mixed in by w:
+//   (1) the zone: FSR_STILL's test (ffx-still.patch) at x + k f for k = 1..4: the dilated vector there shorter than 0.15 of
+//       this pixel's whole vector 2 f and more than 8 render px different from it. x lies within two vectors of content
+//       that stands still on screen while x's surface moves past it: below a followed vehicle, beside a character.
+//   (2) FSR's branch: not both samples kept (one off screen, or the mask rejects one) or their places' light differs
+//       (|ln| over RB at the 16 x 16 scale, the same road point in both frames under the game's vectors).
+//   (3) the road's motion does not explain the light here: er, the smallest of the light differences along the vector's
+//       correspondences that are on screen (FSR's two sample places; x now against x + 2f before; x before against x - 2f
+//       now), at least R0 (full from R1).
+//   (4) the light here stands still better than it moves with the road: s0 = |ln| of the two frames' light at x under
+//       K0 er (none from K1 er), or FSR's light lies outside the interval the two frames' light at x spans (by I0 to I1).
+//   (5) FSR's light differs from the place's (|ln| at the 4 x 4 scale, G0 to G1).
+//   (6) the still content (1) found is not nearer than x's own surface: ln of the two dilated depths (reversed: larger is
+//       nearer) under Z0 (none from Z1). Below a followed vehicle the road on screen is nearer than the vehicle or as near;
+//       a background seen beside a still character or through a near fence lies behind it, and there the frames' light at
+//       x is a moving texture's, not a still light's.
+// Thresholds (1) to (5) chosen in numpy on the frame generation lab's skip-frame scenes tri-d01 and tri-d03 (below the
+// vehicle) and tri-foot1, foot-h61 (on foot); (6) added after the held-out foot-nf36 and foot-d43 had the rule fire in a
+// near fence's gaps and beside a still character, its bounds set on the tuning scenes; tools/fsr/stream-measure.md, "The
+// light of the place below the vehicle (FSR_PLACE=1)".
+// PLACE_HUD (pxl_place_mean_hud, pxl_place_hud; with FSR_HUD=layer and FSR_HUDPREV=1): the kept HUD coverage's pixels (the
+// previous frame's HUD, and LPZ's box that ov_mark.comp marks there; half the display's size, so not the 4K layer read
+// again for every pixel) are left out of the block light, and pixels on the current HUD layer are left alone. Nearest texels (texelFetch); a bilinear filter of our own over the block light. Six
+// push dwords, every one used.
+#extension GL_EXT_samplerless_texture_functions : require
+layout(push_constant) uniform Params { int dw, dh, rw, rh, mw, mh; } pc;
+const float EPS = 0.02;
+float luma(vec3 c) { return 0.25 * c.r + 0.5 * c.g + 0.25 * c.b; }
+
+#ifdef PLACE_MEAN
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(binding = 0) uniform texture2D prev_color;
+layout(binding = 1) uniform texture2D cur_color;
+layout(binding = 2) uniform texture2D r_output;
+layout(binding = 3) uniform texture2D dilated_motion_vectors;
+layout(binding = 4, rgba16f) uniform writeonly image2D rw_place4;
+layout(binding = 5, rgba16f) uniform writeonly image2D rw_place16;
+#ifdef PLACE_HUD
+layout(binding = 6) uniform texture2D hud_prev;    // hud_keep.comp's coverage of the previous frame, half the display's size
+#endif
+const float STILL = 0.15, FLOOR = 8.0;
+shared float sP[256], sC[256], sO[256], sM[256], sM4[16];
+shared vec4 sS16[16];
+vec4 block_light(vec4 s) { return s.w > 0.0 ? vec4(log(s.xyz / s.w + EPS), 0.0) : vec4(0.0, 0.0, 0.0, 1.0); }
+void main() {
+	const ivec2 l = ivec2(gl_LocalInvocationID.xy), g = ivec2(gl_WorkGroupID.xy);
+	const ivec2 p = min(g * 16 + l, ivec2(pc.dw - 1, pc.dh - 1));
+	const int i = l.y * 16 + l.x;
+	sP[i] = luma(texelFetch(prev_color, p, 0).rgb);
+	sC[i] = luma(texelFetch(cur_color, p, 0).rgb);
+	sO[i] = luma(texelFetch(r_output, p, 0).rgb);
+	const ivec2 t = clamp(ivec2(floor((vec2(p) + 0.5) * vec2(pc.rw, pc.rh) / vec2(pc.dw, pc.dh))), ivec2(0), ivec2(pc.rw - 1, pc.rh - 1));
+	float m = length(texelFetch(dilated_motion_vectors, t, 0).xy * vec2(pc.rw, pc.rh));     // render px
+#ifdef PLACE_HUD
+	if (texelFetch(hud_prev, p >> 1, 0).r > 0.5) m = -1.0;                                       // left out
+#endif
+	sM[i] = m;
+	barrier();
+	if (i < 16) {                                       // sub-block i: its largest vector
+		const int b = (i >> 2) * 64 + (i & 3) * 4;
+		float mx = -1.0;
+		for (int j = 0; j < 16; j++) mx = max(mx, sM[b + (j >> 2) * 16 + (j & 3)]);
+		sM4[i] = mx;
+	}
+	barrier();
+	if (i < 16) {
+		float m16 = -1.0;
+		for (int j = 0; j < 16; j++) m16 = max(m16, sM4[j]);
+		const float m4 = sM4[i];
+		const int b = (i >> 2) * 64 + (i & 3) * 4;
+		vec4 s4 = vec4(0.0), s16 = vec4(0.0);
+		for (int j = 0; j < 16; j++) {
+			const int k = b + (j >> 2) * 16 + (j & 3);
+			const float mm = sM[k];
+			if (mm < 0.0) continue;
+			const vec4 v = vec4(sP[k], sC[k], sO[k], 1.0);
+			if (mm >= STILL * m4 || m4 < FLOOR) s4 += v;
+			if (mm >= STILL * m16 || m16 < FLOOR) s16 += v;
+		}
+		const ivec2 q = g * 4 + ivec2(i & 3, i >> 2);
+		if (q.x < pc.mw && q.y < pc.mh) imageStore(rw_place4, q, block_light(s4));
+		sS16[i] = s16;
+	}
+	barrier();
+	if (i == 0) {
+		vec4 s = vec4(0.0);
+		for (int j = 0; j < 16; j++) s += sS16[j];
+		imageStore(rw_place16, g, block_light(s));
+	}
+}
+
+#else
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform utexture2D game_motion_vector_field_x;
+layout(binding = 1) uniform utexture2D game_motion_vector_field_y;
+layout(binding = 2) uniform texture2D disocclusion_mask;
+layout(binding = 3) uniform texture2D dilated_motion_vectors;
+layout(binding = 4) uniform texture2D place4;
+layout(binding = 5) uniform texture2D place16;
+layout(binding = 6, rgba8) uniform image2D rw_output;
+layout(binding = 7) uniform texture2D dilated_depth;
+#ifdef PLACE_HUD
+layout(binding = 8) uniform texture2D hud_layer;
+#endif
+const float STILL = 0.15, APART = 8.0;              // (1) FSR_STILL's test
+const float RB = 0.3;                               // (2) FSR's two sample places' light differs
+const float R0 = 0.15, R1 = 0.3;                    // (3) the road's motion does not explain the light
+const float K0 = 1.0, K1 = 2.0;                     // (4) the light here still, against er
+const float I0 = 0.1, I1 = 0.25;                    //     or FSR's light outside the frames' interval here
+const float G0 = 0.05, G1 = 0.15;                   // (5) FSR's light against the place's
+const float Z0 = 0.15, Z1 = 0.3;                    // (6) the still content not nearer than x's surface
+float ramp(float v, float lo, float hi) { return clamp((v - lo) / max(hi - lo, 1e-6), 0.0, 1.0); }
+bool off(vec2 y) { return any(lessThan(y, vec2(0.0))) || any(greaterThan(y, vec2(pc.dw, pc.dh))); }
+// the block light at display position y, bilinear over the texel centres of S x S blocks, clamped to the grid; w > 0 where a
+// block read is invalid
+#define LIGHT(NAME, T, S, NW, NH) vec4 NAME(vec2 y) { \
+	vec2 z = clamp(y / float(S) - 0.5, vec2(0.0), vec2(NW - 1, NH - 1) - 0.001); \
+	ivec2 i = ivec2(floor(z)); \
+	vec2 f = z - vec2(i); \
+	vec4 a = texelFetch(T, i, 0), b = texelFetch(T, i + ivec2(1, 0), 0); \
+	vec4 c = texelFetch(T, i + ivec2(0, 1), 0), d = texelFetch(T, i + ivec2(1, 1), 0); \
+	vec4 r = mix(mix(a, b, f.x), mix(c, d, f.x), f.y); \
+	r.w = max(max(a.w, b.w), max(c.w, d.w)); \
+	return r; }
+LIGHT(light4, place4, 4, pc.mw, pc.mh)
+LIGHT(light16, place16, 16, (pc.dw + 15) / 16, (pc.dh + 15) / 16)
+void main() {
+	const ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+	if (p.x >= pc.dw || p.y >= pc.dh) return;
+	const vec2 dims = vec2(pc.dw, pc.dh), x = vec2(p) + 0.5, rs = vec2(pc.rw, pc.rh) / dims;
+	const ivec2 t = clamp(ivec2(floor(x * rs)), ivec2(0), ivec2(pc.rw - 1, pc.rh - 1));
+	const uint fx = texelFetch(game_motion_vector_field_x, t, 0).r, fy = texelFetch(game_motion_vector_field_y, t, 0).r;
+	if (((fx >> 21) & 1023u) == 0u) return;
+	const vec2 f = vec2(unpackHalf2x16(fx & 0xffffu).x, unpackHalf2x16(fy & 0xffffu).x) * dims;   // half vector, display px
+	const vec2 v = 2.0 * f;
+	// (1) the zone
+	bool zone = false;
+	ivec2 ts = t;                                                 // the still content's render texel
+	for (int k = 1; k <= 4 && !zone; k++) {
+		const vec2 q = x + float(k) * f;
+		if (off(q)) break;
+		ts = clamp(ivec2(floor(q * rs)), ivec2(0), ivec2(pc.rw - 1, pc.rh - 1));
+		const vec2 dq = texelFetch(dilated_motion_vectors, ts, 0).xy * dims;                      // whole vector, display px
+		zone = length(dq) < STILL * length(v) && length((v - dq) * rs) > APART;
+	}
+	if (!zone) return;
+#ifdef PLACE_HUD
+	const vec4 h = texelFetch(hud_layer, p, 0);
+	if (max(max(h.a, h.r), max(h.g, h.b)) > 0.02) return;
+#endif
+	// (2) FSR's branch
+	const vec2 m = texelFetch(disocclusion_mask, t, 0).xy;
+	const bool offP = off(x + f), offC = off(x - f);
+	const vec4 a0 = light16(x);                                   // (previous, current, generated) here
+	float bad = a0.w, rf = 9.0;
+	if (!offP && !offC) {
+		const vec4 ap = light16(x + f), ac = light16(x - f);
+		rf = abs(ap.x - ac.y); bad = max(bad, max(ap.w, ac.w));
+	}
+	if (!offP && !offC && m.x > 0.0 && m.y > 0.0 && rf <= RB) return;
+	// (3) the road's motion and the light
+	float er = rf;
+	if (!off(x + v)) { const vec4 b1 = light16(x + v); er = min(er, abs(a0.y - b1.x)); bad = max(bad, b1.w); }
+	if (!off(x - v)) { const vec4 b2 = light16(x - v); er = min(er, abs(a0.x - b2.y)); bad = max(bad, b2.w); }
+	if (er >= 9.0 || bad > 0.0) return;
+	// (4) the light here
+	const float s0 = abs(a0.x - a0.y);
+	const float outside = max(min(a0.x, a0.y) - a0.z, a0.z - max(a0.x, a0.y));
+	float w = ramp(er, R0, R1) * max(1.0 - ramp(s0, K0 * er, K1 * er), ramp(outside, I0, I1));
+	if (w <= 0.0) return;
+	// (5) FSR's light against the place's, and the relight
+	const vec4 b = light4(x);
+	if (b.w > 0.0) return;
+	const float lpl = 0.5 * (b.x + b.y);
+	w *= ramp(abs(lpl - b.z), G0, G1);
+	if (w <= 0.0) return;
+	// (6) the still content's depth against x's
+	const float dz = log(max(texelFetch(dilated_depth, ts, 0).r, 1e-9)) - log(max(texelFetch(dilated_depth, t, 0).r, 1e-9));
+	w *= 1.0 - ramp(dz, Z0, Z1);
+	if (w <= 0.0) return;
+	const vec4 o = imageLoad(rw_output, p);
+	const vec3 r = clamp((o.rgb + EPS) * exp(clamp(lpl - b.z, -3.0, 3.0)) - EPS, 0.0, 1.0);
+	imageStore(rw_output, p, vec4(mix(o.rgb, r, w), o.a));
+}
+#endif

@@ -866,6 +866,7 @@ def check(folder, manifest, log=print, hdr=False):
     rec = fgcap.record(game, hdr=hdr, dm=dm, of=of, sil=sil, still=still, shadow=shadow, hold=hold, shade=shade, edgefield=edgefield, light=light, lightz=lightz, slide=slide, stillfield=stillfield, pxlight=pxlight, **({'prevzh': prevzh} if prevzh else {}), **({'pxband': True} if pxband else {}), **({'pxsplit': True} if pxsplit else {}))
     if pxlight: log('FSR_PXLIGHT=1: stage pxlmean is pxl_mean on the frames\' window, stage pxl is %s run again in the capture on the second run of fi_interpolate\'s picture'
                     % ' and '.join(p['name'] for p in rec.recorded if p['label'] in ('pxl_apply', 'pxl_band')))
+    if M.get('place', 0): log('FSR_PLACE=1: pxl_place_mean and pxl_place run after every stage here; no stage holds what they write')
     if M.get('hudcoarse', 0): log('FSR_HUDCOARSE=1: stage interp is judged by %s (the kernel without hud_coarse\'s bits, which computes the same)'
                                   % [p['name'] for p in rec.recorded if p['label'] == 'fi_interpolate'][0])
     if lightz: log('FSR_LIGHTZ=1: stage lightz is the gate bits of %s in the light buffer\'s rows from %d on, stage light the rows before them'

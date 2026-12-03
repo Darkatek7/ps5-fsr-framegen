@@ -314,7 +314,12 @@ HC_VARIANTS = {'gate_copy_cut': ('gate_copy.comp', ['-DGATE_CUT=1']),   # FSR_CU
                # and the light and pxl_mean's light with the previous frame inside those rectangles from SAVE_OV, SAVE_MN
                'light_ov': ('light.comp', ['-DLIGHT_OV=1'] + OV_DEFS),
                'pxl_mean_ov': ('pxl_mean.comp', ['-DPXL_OV=1'] + OV_DEFS),
-               'pxl_mean_rgb_ov': ('pxl_mean.comp', ['-DPXL_RGB=1', '-DPXL_OV=1'] + OV_DEFS)}
+               'pxl_mean_rgb_ov': ('pxl_mean.comp', ['-DPXL_RGB=1', '-DPXL_OV=1'] + OV_DEFS),
+               # FSR_PLACE=1: the light of the place below a still vehicle (pxl_place.comp: the apply pass, pxl_place, is the
+               # source's own kernel; PLACE_MEAN its block light; PLACE_HUD with the HUD layer and the kept coverage)
+               'pxl_place_mean': ('pxl_place.comp', ['-DPLACE_MEAN=1']),
+               'pxl_place_hud': ('pxl_place.comp', ['-DPLACE_HUD=1']),
+               'pxl_place_mean_hud': ('pxl_place.comp', ['-DPLACE_MEAN=1', '-DPLACE_HUD=1'])}
 # FSR_NFILL (PC only so far, tools/fsr/ffx-nfill.patch on top of ffx-slide.patch, and pxl_apply.comp's PXL_NFILL): the fill
 # where neither frame is painted because one sample lies off screen and the mask rejects the other (the band below a vehicle
 # the road leaves the screen through). Fill 1 the current frame's own pixel (int18's), 2 the mean of both frames' own pixels
