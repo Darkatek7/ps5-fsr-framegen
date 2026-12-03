@@ -4352,3 +4352,18 @@ Run 62's six whole drive captures (SDR, sun, a pickup, straight; int8's chain ou
 single edge; int12 changes 69 to 1162 pixels of the zone by over 16 codes against int8, none by over 64 in the shadow crops.
 Left in both: a faint 16-pixel block step inside the shadow where the previous frame has tyre dust (drive-4) and a faint
 corner line in the shadow (drive-5). No turn is among these captures.
+
+### The owner's own drive captures of run 90 with int12's rule, and a fragment in a turn (PC)
+
+int12's pxl_apply port on run 90's nine int8m captures (HDR, the owner driving, partly in turns), the densest changes
+(`out/keep/run92/t0.png`, `t7.png`, `t6.png`): foliage at night (capture 0, 1301 pixels changed by over 16 codes, 84 by over
+64) and the bumper's shadow edge (captures 6 and 7) change a little, nothing visible gets worse. Capture 7 holds a pale
+fragment of the bumper's corner on the road beside it (948 pixels brighter than both frames at the pixel), int8's and
+int12's alike. There FSR's mask keeps both frames, and FSR's picture lies on the segment between its two samples at 0.54 to
+0.70 of the way to the current one (within 1 code), the previous sample being bumper-coloured (luma 456 against the road's
+366). The game's vectors: the car about 25 display pixels a frame, the road beside it 190 to 290 (a turn, the car sliding on
+screen). `out/keep/run92/oracle.py` runs check-fg.py's interp stage on the capture's own inputs with the mask's previous-frame
+channel forced to 0 in a 160 x 140 box around it: the fragment is gone and the road is clean, no one-sided bar. So a
+rejection of the previous frame there is the right lever. `FSR_STILL` does not give it: it reads the current frame's vector
+at the previous sample, and there the car has already moved off (the sample lands in the strip the car left behind,
+current frame road).
