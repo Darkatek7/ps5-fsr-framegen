@@ -64,7 +64,9 @@ rows and columns by the third, in place (FSR_BORDER=repair of sequence.py, which
 list): every later pass reads the repaired frames. Labels 'border_repair (prev)' and 'border_repair (cur)'.
 of= how much of the optical flow runs (FSR_OF, tools/fsr/stream-measure.md, "The optical flow's cost"): 'full' (FSR's),
 'lite' (the descent stops after level 1: its scale pass writes 'optical_flow', the 480x270 field in display pixels, and
-level 0's search and filter do not run) or 'off' (no optical flow pass and no fi_optical_flow_vector_field: its field
+level 0's search and filter do not run), 'lite2' (the descent stops after level 2: level 2's scale pass writes level 1's
+image, and level 1's scale pass runs on that, unsearched and unfiltered, into 'optical_flow') or 'off' (no optical flow
+pass and no fi_optical_flow_vector_field: its field
 stays as the clears leave it, which is what that pass leaves on a zero flow; no 'optical_flow' resource then).
 
 given= {pass label: {resource name: array}} stands in for what that pass would write: the pass is not run and the
@@ -307,7 +309,7 @@ class Chain:
             assert prevz.shape == (kh, kw, 4), (prevz.shape, (kh, kw, 4))
             I('prevz_kept', 'rgba16f', prevz.astype(np.float16))
         self.border = border                                             # the frames' border repaired first (border_repair.comp)
-        assert of in ('full', 'lite', 'off'), of
+        assert of in ('full', 'lite', 'lite2', 'off'), of
         self.of = of                                                     # FSR_OF: how much of the optical flow runs
         if self.hud:
             assert hud.shape == (dh, dw, 4) and hud.dtype == np.uint8, (hud.shape, hud.dtype)
@@ -437,7 +439,7 @@ class Chain:
         # of (the scale pass writes level l - 1 of level l's pair B, which is level l - 1's pair A)
         A = lambda l, at=None: 'flow_%d_%d' % (1 if l % 2 == 0 else 2, l if at is None else at)
         B = lambda l, at=None: 'flow_%d_%d' % (2 if l % 2 == 0 else 1, l if at is None else at)
-        for l in range(OF_LEVELS - 1, -1 if self.of == 'full' else 0, -1):
+        for l in range(OF_LEVELS - 1, {'full': -1, 'lite': 0, 'lite2': 1}[self.of], -1):
             # FSR_OF=lite: level 0's search and filter are left out; level 1's scale pass (the filtered level-1 vectors,
             # each the best of four neighbours by a 4x4 luma match, times 2: display pixels on level 0's grid) writes the
             # shared optical flow vector instead of level 0's search image
@@ -457,6 +459,14 @@ class Chain:
                                'r_optical_flow': B(l), 'rw_optical_flow_next_level': 'optical_flow' if self.of == 'lite' and l == 1 else B(l, l - 1),
                                'rw_optical_flow_scd_output': 'scd', 'cb0': cb},
                               'of_scale (level %d)' % l, OF_CPP + ':899-917')
+        if self.of == 'lite2':
+            # FSR_OF=lite2: level 1 neither searched nor filtered; its scale pass refines level 2's upscaled vectors (the
+            # image level 1's search would have started from) onto level 0's grid
+            self.dispatch('of_scale_optical_flow_advanced_v5', (cd(FS[0][0], 4), cd(FS[0][1], 4)),
+                          {'r_optical_flow_input': 'luma_cur_1', 'r_optical_flow_previous_input': 'luma_prev_1',
+                           'r_optical_flow': A(1), 'rw_optical_flow_next_level': 'optical_flow',
+                           'rw_optical_flow_scd_output': 'scd', 'cb0': cb_of(1)[0]},
+                          'of_scale (level 1)', OF_CPP + ':899-917')
 
     def search_model(self, l, groups, binds, fsize):
         """STAND-IN for of_compute_optical_flow_advanced_v5 on lavapipe: its reductions (ffxWaveMin, ffxWaveSum and the

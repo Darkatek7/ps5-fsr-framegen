@@ -179,7 +179,8 @@ assert not BORDER or SEQ == 'fg', 'FSR_BORDER=repair needs FSR_SEQ=fg'
 assert not (BORDER and EDGE), 'FSR_BORDER=repair and FSR_EDGE=1: alternatives, not built together'
 assert not (BORDER and INSET), 'FSR_BORDER=repair and FSR_INSET=2: alternatives, not built together'
 OF = os.environ.get('FSR_OF') or 'full'                   # FSR_OF=lite: no level-0 search and filter; off: no optical flow at all
-assert OF in ('full', 'lite', 'off'), 'FSR_OF: full, lite, off or nothing'
+assert OF in ('full', 'lite', 'lite2', 'off'), 'FSR_OF: full, lite, lite2, off or nothing'
+assert OF != 'lite2' or SEQ == 'fg', 'FSR_OF=lite2 needs FSR_SEQ=fg'   # lite2: no level-1 search and filter either
 assert OF == 'full' or SEQ in ('of', 'fg'), 'FSR_OF=%s needs FSR_SEQ=fg (or, for lite, of)' % OF
 assert OF != 'off' or SEQ == 'fg', 'FSR_OF=off needs FSR_SEQ=fg'
 assert not SHADOW or (SEQ == 'fg' and HUDFALL and OF != 'off'), \
@@ -346,12 +347,14 @@ else:
     # neighbours by a 4x4 luma match, times 2: level 0's units, display pixels, on level 0's 480x270 grid, 16_16_SINT as
     # the filter's output) writes OUT, which the interpolation reads, in place of level 0's search image; level 0's search
     # and filter do not run. Level 0 of the luma pyramids stays: the luminance pyramid is made from it. F1[0] and F2[0]
-    # are then unused (F2[0] is unused in the full list too: level 0's filter writes OUT).
+    # are then unused (F2[0] is unused in the full list too: level 0's filter writes OUT). FSR_OF=lite2 stops after level 2:
+    # level 2's scale pass writes level 1's search image (where level 1's search would start from), and level 1's scale
+    # pass runs on that, neither searched nor filtered, into OUT (0.53 ms of level 1's search saved, run 92's profile).
     for h in range(3 if OF != 'off' else 0):               # "current" is this variant's pyramid, "previous" the one before
         cur, prv, m = PYR[h], PYR[(h + 2) % 3], 5 + h
         FP('of_prepare_luma', cd(cd(W, 2), 16), cd(cd(H, 2), 16), [T(GAME_CUR), S(cur[0]), U(0)], m)
         FP('of_compute_luminance_pyramid', SPD_X, SPD_Y, [S(x) for x in cur] + [U(0), U(7)], m)
-        for l in range(LEVELS - 1, -1 if OF == 'full' else 0, -1):
+        for l in range(LEVELS - 1, {'full': -1, 'lite': 0, 'lite2': 1}[OF], -1):
             lw, lh = LS[l]; fw, fh = FS[l]
             FP('of_compute_optical_flow_advanced_v5', cd(cd(lw, 4) * 16, 64), cd(lh, 16),
                [T(cur[l]), T(prv[l]), S(A(l)[l]), S(SCD), U(l)], m)
@@ -359,6 +362,9 @@ else:
             if l:
                 FP('of_scale_optical_flow_advanced_v5', cd(FS[l - 1][0], 4), cd(FS[l - 1][1], 4),
                    [T(cur[l]), T(prv[l]), T(B(l)[l]), S(OUT if OF == 'lite' and l == 1 else B(l)[l - 1]), S(SCD), U(l)], m)
+        if OF == 'lite2':                                  # FSR_OF=lite2: level 1 neither searched nor filtered; its scale
+            FP('of_scale_optical_flow_advanced_v5', cd(FS[0][0], 4), cd(FS[0][1], 4),   # pass refines level 2's upscaled
+               [T(cur[1]), T(prv[1]), T(A(1)[1]), S(OUT), S(SCD), U(1)], m)              # vectors onto level 0's grid
     # capture: copies of this frame's state into linear images. A linear image needs a row of a multiple of 256 bytes,
     # so most are wider than what they hold; the manifest has the true sizes.
     LIN = lambda w, h, fmt: IMG(cd(w * BPP[fmt], 256) * 256 // BPP[fmt], h, fmt, lin=True)

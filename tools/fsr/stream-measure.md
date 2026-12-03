@@ -4334,3 +4334,15 @@ pixel and the sample, both frames agreeing) brought back 3240 / 1305 / 620 pixel
 3, 4) and fewer made off, but cost 3% on the on-foot scenes (h61 595509 -> 612340, sh61, nf36 alike, at the fence edges
 and the silhouette); a gate on the current depth at the pixel and at the sample (log ratio 0.15 or 0.05) did not change
 that harm at all. Dropped.
+
+### FSR_OF=lite2: level 1's search left out too (PC only, not taken)
+
+The profile's largest flow pass is level 1's search (0.53 ms in the lists that run it, every list running one history
+variant's flow). `FSR_OF=lite2` stops the descent after level 2: level 2's scale pass writes level 1's search image, and
+level 1's scale pass runs on that, neither searched nor filtered, into the flow FSR reads (`fichain.py` of='lite2',
+`sequence.py`, `build-test.sh`; int13 / int13m built, lists 2159 / 3530 words, listlint ok; not run on the console). int8's
+chain with lite against lite2, pixels over 8 / over 24 codes off the true mid frame: car140 14247 / 4757 -> 13322 / 4821,
+car140tl 46610 / 6165 -> 46630 / 6241, truck in a turn 166484 / 63497 -> 167788 / 63581, h61, nf36 equal, sh61 +0.2%, h25
++0.3%, **the boat in a turn 108315 / 18944 -> 110905 / 22663** (its wake and hull edge move with the flow, not the game's
+vectors). The owner has shown the fault below boats, so lite stays the default; lite2 is there if a heavy scene needs the
+half millisecond.

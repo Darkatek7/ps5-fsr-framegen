@@ -100,6 +100,8 @@
 #                                           frame's border repaired"): FSR's passes as they are see frames without the border
 #   FSR_SEQ=fg ... FSR_OF=lite ...          and the optical flow without level 0's search and filter: level 1's scale
 #                                           pass gives FSR the flow (stream-measure.md, "The optical flow's cost");
+#                                           FSR_OF=lite2: level 1 neither searched nor filtered either, its scale pass
+#                                           on level 2's upscaled vectors gives the flow (stream-measure.md, run 92).
 #                                           FSR_OF=off: no optical flow and no fi_optical_flow_vector_field at all.
 #                                           Pass list only. FSR_SEQ=of FSR_OF=lite: the flow's capture (check-of.py)
 #   ... FSR_PROF=1 ...                      a GPU clock after every pass and /data/lpz/fsr_prof (step 6; check-prof.py)
@@ -250,9 +252,9 @@ case "${FSR_BORDER:-}" in
 esac
 case "${FSR_OF:-}" in
   lite) case "${FSR_SEQ:-of}" in fg|of) ;; *) echo "FSR_OF=lite needs FSR_SEQ=fg or of" >&2; exit 1 ;; esac ;;
-  off) test "${FSR_SEQ:-}" = fg || { echo "FSR_OF=off needs FSR_SEQ=fg" >&2; exit 1; } ;;
+  lite2|off) test "${FSR_SEQ:-}" = fg || { echo "FSR_OF=$FSR_OF needs FSR_SEQ=fg" >&2; exit 1; } ;;
   ''|full) ;;
-  *) echo "FSR_OF: full, lite, off or nothing" >&2; exit 1 ;;
+  *) echo "FSR_OF: full, lite, lite2, off or nothing" >&2; exit 1 ;;
 esac
 WAIT_DEF=
 case "${FSR_WAIT:-}" in
