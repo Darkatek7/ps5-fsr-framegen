@@ -131,7 +131,7 @@ RULES = dict(dilated_depth='exact', dilated_motion_vectors='f16', reconstructed_
              reconstructed_depth_interpolated_frame='exact', game_motion_vector_field_x='field', game_motion_vector_field_y='field',
              pyramid_game='f16', optical_flow_motion_vector_field_x='field', optical_flow_motion_vector_field_y='field',
              disocclusion_mask='unorm', interpolated='unorm', inpainting_mask='unorm', pyramid_color='f16', output='unorm',
-             still_shadow='shadow', hold_gate='gate', light='light')
+             still_shadow='shadow', hold_gate='gate', light='light', pxl_mean='f16', pxlout='unorm')
 LIMITS = dict(exact=0.999, exact_reprojected=0.995, f16=0.99, f16_within4=0.999, field=0.99, unorm1=0.995, unorm2=0.999,
               rerun=0.9999, min_texels=1000, min_moving=200, dm_kernel=0.9, dm_min=100, shadow=0.995, shadow_min=100,
               gate=0.995, gate_min=100, light=0.99, light_min=100)   # light_min: words (a block's light each; 32400 at 4K)
@@ -825,10 +825,13 @@ def check(folder, manifest, log=print, hdr=False):
     lightz = bool(M.get('lightz', 0))                      # FSR_LIGHTZ=1: the mask's and the interpolation's *_lightz (ffx-lightz.patch)
     stillfield = bool(M.get('stillfield', 0))              # FSR_STILLFIELD=1: the field's *_edgefield_stillfield (ffx-stillfield.patch)
     slide = bool(M.get('slide', 0))                        # FSR_SLIDE=1: the interpolation's *_lightz_slide (ffx-slide.patch)
-    fgcap.STAGE = fgcap.stage_table(still, shadow, hold, light, lightz)   # whose mask stage also reads the dilated motion vectors
+    pxlight = bool(M.get('pxlight', 0))                    # FSR_PXLIGHT=1: pxl_mean and pxl_apply after fi_inpainting (stages pxlmean, pxl)
+    fgcap.STAGE = fgcap.stage_table(still, shadow, hold, light, lightz, pxlight)   # whose mask stage also reads the dilated motion vectors
     shade = bool(M.get('shade', 0))                        # FSR_SHADE=1: fi_interpolate*_shade (ffx-shade.patch)
     edgefield = bool(M.get('edgefield', 0))                # FSR_EDGEFIELD=1: fi_game_motion_vector_field_edgefield (ffx-edgefield.patch)
-    rec = fgcap.record(game, hdr=hdr, dm=dm, of=of, sil=sil, still=still, shadow=shadow, hold=hold, shade=shade, edgefield=edgefield, light=light, lightz=lightz, slide=slide, stillfield=stillfield)
+    rec = fgcap.record(game, hdr=hdr, dm=dm, of=of, sil=sil, still=still, shadow=shadow, hold=hold, shade=shade, edgefield=edgefield, light=light, lightz=lightz, slide=slide, stillfield=stillfield, pxlight=pxlight)
+    if pxlight: log('FSR_PXLIGHT=1: stage pxlmean is pxl_mean on the frames\' window, stage pxl is %s run again in the capture on the second run of fi_interpolate\'s picture'
+                    % [p['name'] for p in rec.recorded if p['label'] == 'pxl_apply'][0])
     if lightz: log('FSR_LIGHTZ=1: stage lightz is the gate bits of %s in the light buffer\'s rows from %d on, stage light the rows before them'
                    % ([p['name'] for p in rec.recorded if p['label'] == 'fi_disocclusion_mask'][0], fgcap.cd(M['height'], 16)))
     if light: log('FSR_LIGHT=1: stage light is light.comp\'s buffer, and fi_interpolate is judged as %s'

@@ -74,6 +74,9 @@
 #                                           and a thing standing still on screen kept in the game vector field (the
 #                                           road from under a car no longer drawn over its rim; ffx-stillfield.patch;
 #                                           stream-measure.md, "The car's rim (FSR_STILLFIELD=1)")
+#   FSR_SEQ=fg ... FSR_PXLIGHT=1 ...
+#                                           and the light of the place per pixel after fi_inpainting (pxl_mean.comp,
+#                                           pxl_apply.comp; stream-measure.md, "The light of the place, per pixel")
 #   FSR_SEQ=fg ... FSR_EDGEFIELD=1 ...
 #                                           and the game vector field continued past the edge the picture leaves through
 #                                           (ffx-edgefield.patch; stream-measure.md, "The edge the picture leaves through")
@@ -214,6 +217,11 @@ case "${FSR_STILLFIELD:-}" in
   ''|0) ;;
   *) echo "FSR_STILLFIELD: 1 or nothing" >&2; exit 1 ;;
 esac
+case "${FSR_PXLIGHT:-}" in
+  1) test "${FSR_SEQ:-}" = fg || { echo "FSR_PXLIGHT=1 needs FSR_SEQ=fg" >&2; exit 1; } ;;
+  ''|0) ;;
+  *) echo "FSR_PXLIGHT: 1 or nothing" >&2; exit 1 ;;
+esac
 case "${FSR_EDGEFIELD:-}" in
   1|''|0) ;;
   *) echo "FSR_EDGEFIELD: 1 or nothing" >&2; exit 1 ;;
@@ -301,7 +309,7 @@ test -s "$ROOT/out/fsr/fi_interpolate.bin"
 test -s "$ROOT/out/fsr/fi_interpolate_atlas.bin"
 for k in $HUD_BINS; do test -s "$ROOT/out/fsr/$k.bin"; done
 docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$ROOT:$ROOT" -w "$ROOT/lpz/source/lsfg" \
-  -e LSFG_FSRT="$ROOT/tools/fsr/sequence.py" -e FSR_SEQ="${FSR_SEQ:-of}" -e FSR_PAD_MIB="${FSR_PAD_MIB:-0}" -e FSR_CAP="${FSR_CAP:-}" -e FSR_WIN="${FSR_WIN:-}" -e FSR_WINY="${FSR_WINY:-}" -e FSR_GAME="${FSR_GAME:-}" -e FSR_HOOK="${FSR_HOOK:-}" -e FSR_MV="${FSR_MV:-}" -e FSR_HUD="${FSR_HUD:-}" -e FSR_EDGE="${FSR_EDGE:-}" -e FSR_INSET="${FSR_INSET:-}" -e FSR_DM="${FSR_DM:-}" -e FSR_SIL="${FSR_SIL:-}" -e FSR_STILL="${FSR_STILL:-}" -e FSR_SHADOW="${FSR_SHADOW:-}" -e FSR_PREVZ="${FSR_PREVZ:-}" -e FSR_HOLD="${FSR_HOLD:-}" -e FSR_SHADE="${FSR_SHADE:-}" -e FSR_EDGEFIELD="${FSR_EDGEFIELD:-}" -e FSR_LIGHT="${FSR_LIGHT:-}" -e FSR_LIGHTZ="${FSR_LIGHTZ:-}" -e FSR_SLIDE="${FSR_SLIDE:-}" -e FSR_STILLFIELD="${FSR_STILLFIELD:-}" -e FSR_OF="${FSR_OF:-}" -e FSR_PROF="${FSR_PROF:-}" -e FSR_BORDER="${FSR_BORDER:-}" -e FSR_HUDPREV="${FSR_HUDPREV:-}" -e FSR_HUDFALL="${FSR_HUDFALL:-}" -e FSR_CLEAR="${FSR_CLEAR:-}" -e FSR_AUTO="${FSR_AUTO:-}" -e FSR_GATE="${FSR_GATE:-}" -e FSR_CUT="${FSR_CUT:-}" -e LSFG_NAME=FT -e LSFG_OUT="$ROOT/out/fsr" -e LSFG_FSR_DIR="$ROOT/out/fsr" "$IMAGE" python3 -I -B mklsfg.py
+  -e LSFG_FSRT="$ROOT/tools/fsr/sequence.py" -e FSR_SEQ="${FSR_SEQ:-of}" -e FSR_PAD_MIB="${FSR_PAD_MIB:-0}" -e FSR_CAP="${FSR_CAP:-}" -e FSR_WIN="${FSR_WIN:-}" -e FSR_WINY="${FSR_WINY:-}" -e FSR_GAME="${FSR_GAME:-}" -e FSR_HOOK="${FSR_HOOK:-}" -e FSR_MV="${FSR_MV:-}" -e FSR_HUD="${FSR_HUD:-}" -e FSR_EDGE="${FSR_EDGE:-}" -e FSR_INSET="${FSR_INSET:-}" -e FSR_DM="${FSR_DM:-}" -e FSR_SIL="${FSR_SIL:-}" -e FSR_STILL="${FSR_STILL:-}" -e FSR_SHADOW="${FSR_SHADOW:-}" -e FSR_PREVZ="${FSR_PREVZ:-}" -e FSR_HOLD="${FSR_HOLD:-}" -e FSR_SHADE="${FSR_SHADE:-}" -e FSR_EDGEFIELD="${FSR_EDGEFIELD:-}" -e FSR_LIGHT="${FSR_LIGHT:-}" -e FSR_LIGHTZ="${FSR_LIGHTZ:-}" -e FSR_SLIDE="${FSR_SLIDE:-}" -e FSR_STILLFIELD="${FSR_STILLFIELD:-}" -e FSR_PXLIGHT="${FSR_PXLIGHT:-}" -e FSR_OF="${FSR_OF:-}" -e FSR_PROF="${FSR_PROF:-}" -e FSR_BORDER="${FSR_BORDER:-}" -e FSR_HUDPREV="${FSR_HUDPREV:-}" -e FSR_HUDFALL="${FSR_HUDFALL:-}" -e FSR_CLEAR="${FSR_CLEAR:-}" -e FSR_AUTO="${FSR_AUTO:-}" -e FSR_GATE="${FSR_GATE:-}" -e FSR_CUT="${FSR_CUT:-}" -e LSFG_NAME=FT -e LSFG_OUT="$ROOT/out/fsr" -e LSFG_FSR_DIR="$ROOT/out/fsr" "$IMAGE" python3 -I -B mklsfg.py
 # FSR_BARRIER=lean: the barrier after each pass, planned from the final pass list (tools/fsr/barrier.py -> fsr_barrier.h,
 # and into the manifest)
 rm -f "$ROOT/out/fsr/fsr_barrier.h"

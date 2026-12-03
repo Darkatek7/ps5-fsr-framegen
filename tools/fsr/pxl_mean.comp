@@ -1,0 +1,32 @@
+#version 450
+// SPDX-License-Identifier: GPL-3.0-or-later
+// FSR_PXLIGHT=1 of tools/fsr/sequence.py, pass 1 of 2 (pxl_mean, pxl_apply): the local light of both real frames. One
+// texel per blk x blk display pixels: (ln(mean luma of the previous frame + EPS), ln(... of the current frame + EPS)), the
+// luma 0.25 r + 0.5 g + 0.25 b of the frames as stored (sRGB in SDR, PQ in HDR: the hardware converts by the descriptor).
+// pxl_apply reads it with a bilinear filter of its own, so a ratio of two such values is the ratio of the frames' light
+// over about 2 blk display pixels. Nearest texels (texelFetch), not the texture filter: the console's and lavapipe's
+// filters differ (CLAUDE.md, "lavapipe is the coarser one"). Six push dwords, every one used (hud_window.comp says why).
+#extension GL_EXT_samplerless_texture_functions : require
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform texture2D prev_color;
+layout(binding = 1) uniform texture2D cur_color;
+layout(binding = 2, rg16f) uniform writeonly image2D rw_pxl_mean;
+layout(push_constant) uniform Params { int dw, dh, mw, mh, blk, unused_guard; } pc;
+
+const float EPS = 0.02;
+
+float luma(vec3 c) { return 0.25 * c.r + 0.5 * c.g + 0.25 * c.b; }
+
+void main() {
+	ivec2 m = ivec2(gl_GlobalInvocationID.xy);
+	if (m.x >= pc.mw || m.y >= pc.mh || pc.unused_guard != 0) return;
+	float sp = 0.0, sc = 0.0;
+	for (int j = 0; j < pc.blk; j++)
+		for (int i = 0; i < pc.blk; i++) {
+			ivec2 t = min(m * pc.blk + ivec2(i, j), ivec2(pc.dw - 1, pc.dh - 1));
+			sp += luma(texelFetch(prev_color, t, 0).rgb);
+			sc += luma(texelFetch(cur_color, t, 0).rgb);
+		}
+	float n = float(pc.blk * pc.blk);
+	imageStore(rw_pxl_mean, m, vec4(log(sp / n + EPS), log(sc / n + EPS), 0.0, 0.0));
+}

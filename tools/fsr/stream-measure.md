@@ -4153,3 +4153,62 @@ What the turn scenes do show: the vehicle itself in a turn is still drawn partly
 coming out from under it (car at (36, 0): 12753 pixels of the car), and whether the game's geometry gives that in a turn
 is open (one capture, where it did not).
 
+
+## The light of the place per pixel (FSR_PXLIGHT=1, int9), after the owner's drive with int8 (runs 90 and 91)
+
+2026-12-03. The owner drove int8m in HDR (run 90, recording `out/keep/rec/owner-g/g1.webm`, nine captures below the car):
+still not fixed in his eyes, worst in turns. On the PC with int8's kernels, on run 62's drives and the synthetic chase
+scenes: in straight driving `FSR_LIGHT` and `FSR_STILL` are what keep the plate's copy and the sunlit blocks away (each one
+removed brings its fault back). What is left is where FSR keeps both samples (the previous frame at x + f, the current one
+at x - f, f the field's half vector) and they lie on either side of a light step that does not move with the ground: the
+shadow's edge under a vehicle that stands or slides on screen. The blend draws the edge twice at half strength, and the
+block rules (16 x 16) draw it in blocks or let go.
+
+Tried on the PC and dropped: motion-compensated candidates (one motion per pixel cannot describe a shadow standing over
+ground that moves), and a one-sided correction that scales a sample's colour by the light ratio (worse on foot: nf36 3.08
+-> 5.10 mean error, h25 0.94 -> 1.95).
+
+### The rule (`pxl_mean.comp`, `pxl_apply.comp`, after `fi_inpainting`)
+
+`pxl_mean` keeps both frames' light per 4 x 4 display pixels (ln of the mean of 0.25 r + 0.5 g + 0.25 b, plus 0.02),
+read bilinearly by `pxl_apply`. Where FSR's mask keeps both frames, the field has an entry and every sample of the whole
+vector is on screen, `pxl_apply` takes a = L_cur(x - f) - L_prev(x + f), the light step between FSR's two samples. Over
+0.10 it also takes b = L_cur(x) - L_prev(x + 2f) and c = L_cur(x - 2f) - L_prev(x): a ground point seen now and one
+vector before, so its albedo cancels, and b equals a when x is on the current sample's side of the step (0 when not), c
+when x is on the previous sample's. The pixel becomes the blend of FSR's own two samples with tC = (b/a + 1 - c/a) / 2 of
+the current one, mixed in by clamp((|a| - 0.10) / 0.15) and by how well b and c agree (1 - |b/a + c/a - 1|: a single edge
+makes them agree, a place where the game's vectors do not hold does not, and the pixel stays FSR's). No colour from any
+other place than FSR's two samples, so nothing can be copied or mirrored. Not on the HUD layer (`pxl_apply_hud`). The
+generated frame is read and written through the display buffer's descriptor, as `border_repair.comp` does. 2 MiB more.
+
+### Numbers (PC)
+
+Pixels more than 8 / more than 24 codes off the true mid frame, and the shadow zone's mean error, int8 against int9
+(`out/keep/run90/mc/lpi-v1.txt`, the scenes of `out/keep/run89/tpv.py` at 140 px a frame; car140tl a turn):
+
+| scene | int8 | int9 |
+|---|---|---|
+| car140tl | 46610 / 6165, shadow 4.09 | 22986 / 4341, shadow 2.20 |
+| car140 | 14247 / 4757, shadow 2.42 | 9280 / 2270, shadow 1.41 |
+| car140cm | 16204 / 5682, shadow 2.52 | 9633 / 2308, shadow 1.40 |
+| truck140 | 36486 / 2122, shadow 1.87 | 2326 / 190, shadow 0.18 |
+| bike140 | 8126 / 1956, shadow 1.76 | 3610 / 1598, shadow 0.94 |
+| h61 (on foot) | 595811 / 435124 | 595553 / 434737 |
+| nf36 (near fence) | 595839 / 303943 | 595926 / 304158 |
+| sh61 (still shadow) | 597905 / 413539 | 582799 / 399068 |
+| h25 | 178097 / 60090 | 178320 / 59764 |
+
+The GPU kernels equal the numpy model on lavapipe. In HDR the light is that of PQ codes: a shadow's step in ln of the code
+is about half that in SDR, so the 0.10 threshold acts only on the harder steps there; not tuned on HDR captures.
+
+### On the console (run 91, int9m, HDR, on foot at the deck house)
+
+int9m is int8m's defines plus `FSR_PXLIGHT=1`, `FSR_CAP=pair,gfield,disocc,light,interp,pxlmean,pxl`, window 1152 x 224 at
+render row 952 (218.5 MiB; 288 rows did not fit). Armed at t=44, no failed check, every list in play fresh. Three captures
+while turning: `pxlmean` equal in 99.99%, `pxl` equal in 99.99% and within one code in 99.998 to 100%, `interp`, `disocc`,
+`lightz`, `light` ok; `gfield` FAIL once and inconclusive twice, because gfield_model leaves out a margin of the largest
+half vector plus 2 rows at each window edge inside the image, which eats most of 224 rows at a fast turn (the field
+kernel is int8's, ok in run 90's nine captures). On foot `pxl_apply` changes 1.5 to 2.2% of the window's pixels by more
+than 4 codes, 0.1 to 0.3% by more than 64: at the character's silhouette against the railing, where FSR's blend lets the
+railing show through the shirt, less of it with the rule (`out/keep/png/run91-pxl-cap0-zoom.png`). The list 6.84 to 7.13
+ms there (int5 at the same place 5.8 to 6.0 standing, 6.8 turning, runs 82 to 84); per pass not measured.

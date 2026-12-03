@@ -88,6 +88,12 @@
 #                 written where the current frame shows a thing standing still on screen and not clearly farther, when
 #                 the pixel's surface came out from behind it (the road from under a car no longer drawn over the car's
 #                 rim; stream-measure.md, "The car's rim (FSR_STILLFIELD=1)"). Same bindings; nothing else changes.
+#                 FSR_PXLIGHT=1 (with FSR_SEQ=fg) runs tools/fsr/pxl_mean.comp (both frames' local light, one RG16F texel a
+#                 4 x 4 display block, 2 MiB) and tools/fsr/pxl_apply.comp (pxl_apply_hud with FSR_HUD=layer) after
+#                 fi_inpainting, before the gate: where FSR's two samples lie on either side of a light edge (a shadow that
+#                 stands still on screen or moves with a vehicle while the ground moves with the game's vectors), the pixel
+#                 takes the blend of the two weighted by the side it is on, told per pixel by the frames' light ratio along
+#                 the whole vector (stream-measure.md, "The light of the place, per pixel (FSR_PXLIGHT=1)").
 #                 FSR_SHADOW=1 (with FSR_HUDFALL=1 and the optical flow) runs tools/fsr/shadow_luma.comp (the previous
 #                 frame's luma levels 3 and 4, from the previous display buffer, every list) and tools/fsr/shadow_decide.comp
 #                 before the interpolation, once per history variant (the current luma is the variant's own pyramid):
@@ -204,6 +210,9 @@ assert not SLIDE or LIGHTZ, 'FSR_SLIDE=1 needs FSR_LIGHTZ=1 (its kernel is built
 STILLFIELD = os.environ.get('FSR_STILLFIELD', '') not in ('', '0')  # FSR_STILLFIELD=1: a still thing kept in the field (ffx-stillfield.patch)
 assert os.environ.get('FSR_STILLFIELD', '') in ('', '0', '1'), 'FSR_STILLFIELD: 1, 0 or nothing'
 assert not STILLFIELD or EDGEFIELD, 'FSR_STILLFIELD=1 needs FSR_EDGEFIELD=1 (its kernel is built on fi_game_motion_vector_field_edgefield)'
+PXLIGHT = os.environ.get('FSR_PXLIGHT', '') not in ('', '0')  # FSR_PXLIGHT=1: the light of the place per pixel (pxl_mean, pxl_apply)
+assert os.environ.get('FSR_PXLIGHT', '') in ('', '0', '1'), 'FSR_PXLIGHT: 1, 0 or nothing'
+assert not PXLIGHT or SEQ == 'fg', 'FSR_PXLIGHT=1 needs FSR_SEQ=fg'
 GATE = os.environ.get('FSR_GATE', '') not in ('', '0')    # FSR_GATE=1: no fresh copy, the current frame (gate_copy.comp)
 assert os.environ.get('FSR_GATE', '') in ('', '0', '1'), 'FSR_GATE: 1, 0 or nothing'
 assert not GATE or CLEAR, 'FSR_GATE=1 needs FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy with the copy image\'s clear (not FSR_CLEAR=0)'
@@ -482,7 +491,7 @@ else:
         rec = fgcap.record(G, hud=bool(HUD), edge=EDGE, dm=DM, of=OF, sil=SIL, **({'still': STILLARG} if STILL else {}), **({'hold': True} if HOLD else {}), **({'hudprev': True} if HUDPREV else {}), **({'hudfall': True} if HUDFALL else {}),
                            **({'shadow': True} if SHADOW else {}), **({'shade': True} if SHADE else {}),
                            **({'edgefield': True} if EDGEFIELD else {}), **({'light': True} if LIGHT else {}), **({'lightz': True} if LIGHTZ else {}),
-                           **({'slide': True} if SLIDE else {}), **({'stillfield': True} if STILLFIELD else {}))
+                           **({'slide': True} if SLIDE else {}), **({'stillfield': True} if STILLFIELD else {}), **({'pxlight': True} if PXLIGHT else {}))
         # constants: cbOF per level and cbOF_SPD (the optical flow above reads slots 0..7), cbFI, the two
         # cbInpaintingPyramid, the counters. Every block packed by fichain; with fichain's defaults its cbOF are this
         # file's CB_OF, which the console has run.
@@ -675,6 +684,21 @@ else:
                 else: assert b['kind'] == 'buffer' and r == 'light'; b_.append(('B', LIGHT_BUF))
             passes.append(dict(k=K('fsr_light'), gx=e['groups'][0], gy=e['groups'][1], binds=b_, mode=2, push=list(e['push'])))
             return passes[-1]
+        def own_pass(e):
+            """A kernel of this directory with six push dwords (FSR_PXLIGHT=1's pxl_mean, pxl_apply), in every list (mode 2):
+            its textures and storage images the console's images of fichain's resources (the frames, the output and the HUD
+            layer through RES as FSR's passes have them)."""
+            j = json.load(open(os.path.join(FSR_DIR, e['name'] + '.json')))
+            assert not j['rejected'] and j['push_bytes'] == 24, (e['name'], j['rejected'], j['push_bytes'])   # six push dwords, as hud_window
+            EXTRA['fsr_' + e['name']] = (6, [b['vk'] for b in j['bindings']])
+            b_ = []
+            for b in j['bindings']:
+                r = e['binds'][b['name']]
+                assert b['kind'] in ('texture', 'image') and isinstance(r, str), (e['name'], b['name'], r)
+                b_.append(T(RES[r]) if b['kind'] == 'texture' else S(RES[r]))
+            assert len(b_) == len(e['binds']) and len(e['push']) == 6
+            passes.append(dict(k=K('fsr_' + e['name']), gx=e['groups'][0], gy=e['groups'][1], binds=b_, mode=2, push=list(e['push'])))
+            return passes[-1]
         pending, BY_LABEL = [], {}
         for e in rec.passes:
             if e['name'] == 'clear':
@@ -682,7 +706,7 @@ else:
                 pending.append(e['resource']); continue
             clears(pending)
             BY_LABEL[e['label']] = (e, shadow_passes(e) if e['name'] == 'shadow_decide' else shadow_luma(e) if e['name'] == 'shadow_luma'
-                                    else light_pass(e) if e['name'] == 'light' else console(e))
+                                    else light_pass(e) if e['name'] == 'light' else own_pass(e) if e['name'].startswith('pxl_') else console(e))
         assert not pending
         CHAIN = [dict(kernel=kernels[q['k']]['sid'], groups=[q['gx'], q['gy']]) for q in passes if q['mode'] == 2]
         COPYINFO = None
@@ -722,6 +746,7 @@ else:
                 if LIGHTZ: f.write('/* FSR_LIGHTZ=1: FSR_LIGHT\'s rule gated by depth and by light that moves with the vectors (ffx-lightz.patch) */\n#define FSR_SEQ_LIGHTZ 1\n')
                 if SLIDE: f.write('/* FSR_SLIDE=1: FSR_LIGHT\'s stillness with a small slide of the still light (ffx-slide.patch) */\n#define FSR_SEQ_SLIDE 1\n')
                 if STILLFIELD: f.write('/* FSR_STILLFIELD=1: a thing standing still on screen kept in the game vector field (ffx-stillfield.patch) */\n#define FSR_SEQ_STILLFIELD 1\n')
+                if PXLIGHT: f.write('/* FSR_PXLIGHT=1: the light of the place per pixel after fi_inpainting (pxl_mean.comp, pxl_apply.comp) */\n#define FSR_SEQ_PXLIGHT 1\n')
                 if EDGEFIELD: f.write('/* FSR_EDGEFIELD=1: the game vector field continued past the edge the picture leaves through (ffx-edgefield.patch) */\n#define FSR_SEQ_EDGEFIELD 1\n')
                 if EDGE: f.write('/* FSR_EDGE=1: fi_interpolate leaves the frames\' outermost %d rows and columns out */\n#define FSR_SEQ_EDGE %d\n' % (2, 2))
                 if BORDER: f.write('/* FSR_BORDER=repair: the game frames\' outermost 2 rows and columns replaced by the third */\n#define FSR_SEQ_BORDER 1\n')
@@ -813,17 +838,17 @@ else:
         SCREENCAP = stages == 'screen'                    # the whole screen at every second pixel (check-screen.py)
         assert not HUDCAP or HUD, 'FSR_CAP=hud needs FSR_HUD=layer'
         assert not SCREENCAP or HUD, 'FSR_CAP=screen needs FSR_HUD=layer'
-        stages = [] if HUDCAP or SCREENCAP else fgcap.stages_of(OF, SHADOW, HOLD, LIGHT, LIGHTZ) if stages == 'all' else stages.split(',')
+        stages = [] if HUDCAP or SCREENCAP else fgcap.stages_of(OF, SHADOW, HOLD, LIGHT, LIGHTZ, PXLIGHT) if stages == 'all' else stages.split(',')
         stages = [s for s in stages if s not in ('pair', 'prevz')]   # FSR_CAP=pair, prevz: this file's own, not fgcap's
-        STG = fgcap.stage_table(STILL, SHADOW, HOLD, LIGHT, LIGHTZ)
+        STG = fgcap.stage_table(STILL, SHADOW, HOLD, LIGHT, LIGHTZ, PXLIGHT)
         assert set(stages) <= set(STG), 'FSR_CAP: unknown stage %s' % ', '.join(set(stages) - set(STG))
-        assert set(stages) <= set(fgcap.stages_of(OF, SHADOW, HOLD, LIGHT, LIGHTZ)), 'FSR_CAP: FSR_OF=%s runs no fi_optical_flow_vector_field (stage ofield)' % OF
+        assert set(stages) <= set(fgcap.stages_of(OF, SHADOW, HOLD, LIGHT, LIGHTZ, PXLIGHT)), 'FSR_CAP: FSR_OF=%s runs no fi_optical_flow_vector_field (stage ofield)' % OF
         win = os.environ.get('FSR_WIN') or '640x400'
         window = None if win == 'full' else tuple(int(x) for x in win.split('x'))
         if os.environ.get('FSR_WINY'):                    # the window's top at this render row (default: centred)
             assert window is not None, 'FSR_WINY needs a window (FSR_WIN not full)'
             window = window + (int(os.environ['FSR_WINY']),)
-        items = fgcap.plan(W, H, RW, RH, stages, window, OF, STILLARG, SHADOW, HOLD, LIGHT, LIGHTZ)
+        items = fgcap.plan(W, H, RW, RH, stages, window, OF, STILLARG, SHADOW, HOLD, LIGHT, LIGHTZ, PXLIGHT)
         before = sum(im['size'] for im in images)
         CAP, CAPS = [], {}
         for it in items:
@@ -902,7 +927,7 @@ else:
             FLIPV = named(IMG(RW, RH, lin=True), 'flip_vectors', kind='raw_mv')
             passes.append(dict(k=K('rawmvf'), gx=cd(RW, 8), gy=cd(RH, 8), binds=[T(-20), S(FLIPV)], mode=2, push=[RW, RH], cap=1))
         for nm in have:                                    # what the frame's passes left
-            if nm in ('game_vectors', 'game_depth', 'pyramid_game', 'interpolated'): continue
+            if nm in ('game_vectors', 'game_depth', 'pyramid_game', 'interpolated', 'pxlout'): continue
             if nm == 'inpainting_mask' and 'interpolated' in have: continue    # after the second run (below)
             if nm.startswith('luma_cur'):                  # FSR_SHADOW=1: the variant's luma pyramid, as shadow_decide read it
                 l = int(nm[-1])
@@ -921,6 +946,11 @@ else:
                 # sets it to 1 wherever it inpaints (StoreFrameinterpolationOutput stores alpha 1 into it), so the frame's
                 # mask at the end is not what they read where it was between 0 and 1 (FSR_SHADOW's (1 - w) makes such)
                 if 'inpainting_mask' in have: copy('inpainting_mask', RES['inpainting_mask'])
+                if 'pxlout' in have:
+                    # FSR_PXLIGHT=1's stage pxl: pxl_apply once more, on that picture (captured just before), with this list's
+                    # pxl_mean, field and mask: a pass whose every input the capture holds
+                    own_pass(BY_LABEL['pxl_apply'][0]); passes[-1]['cap'] = 1
+                    copy('pxlout', GAME_GEN)
         if PAIR:
             # FSR_CAP=pair: levels 3 and 4 of all three luma pyramids; the same levels made in this list from the current and
             # from the previous display buffer (shadow_luma.comp, FSR's arithmetic: equal to the pyramid on lavapipe); the
@@ -1013,6 +1043,7 @@ else:
         if LIGHT: INFO['light'] = 1                      # FSR_LIGHT: light.comp and fi_interpolate_atlas_hudfall_light (absent without it)
         if LIGHTZ: INFO['lightz'] = 1                    # FSR_LIGHTZ: fi_disocclusion_mask_atlas_dm_sil_still_lightz and fi_interpolate_atlas_hudfall_lightz (absent without it)
         if STILLFIELD: INFO['stillfield'] = 1            # FSR_STILLFIELD: fi_game_motion_vector_field_edgefield_stillfield
+        if PXLIGHT: INFO['pxlight'] = 1                  # FSR_PXLIGHT: pxl_mean and pxl_apply after fi_inpainting
         if SLIDE: INFO['slide'] = 1                      # FSR_SLIDE: fi_interpolate_atlas_hudfall_lightz_slide (absent without it)
         if EDGEFIELD: INFO['edgefield'] = 1              # FSR_EDGEFIELD: fi_game_motion_vector_field_edgefield (absent without it)
         if HOLD: INFO['hold'] = 1                        # FSR_HOLD: fi_disocclusion_mask_*_hold and fi_interpolate_atlas_hudfall_hold (absent without it)

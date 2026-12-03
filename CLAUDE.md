@@ -165,7 +165,10 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   still light and its thresholds at least 0.35 of the contrast to correct; a vehicle's shadow slides with it; int6 / int7,
   "The light rule's slide" under "Still open"), `FSR_STILLFIELD=1` (with `FSR_EDGEFIELD=1`: `ffx-stillfield.patch`,
   the game vector field keeps a thing standing still on screen where the surface written into it came out from behind it,
-  so the road from under a car is no longer drawn over the car's rim; int8, PC only; "The car's rim" under "Still open"). v0.1.0 (f1) is
+  so the road from under a car is no longer drawn over the car's rim; int8, run 90; "The car's rim" under "Still open"),
+  `FSR_PXLIGHT=1` (with `FSR_SEQ=fg`: `pxl_mean.comp` and `pxl_apply.comp` after the inpainting, where FSR keeps both
+  samples and a light step lies between them, the blend of FSR's own two samples weighted by the frames' light along the
+  whole vector; capture stages `pxlmean`, `pxl`; int9, run 91; "The light of the place per pixel" under "Still open"). v0.1.0 (f1) is
   `FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy FSR_HUD=layer FSR_DM=1 FSR_BORDER=repair FSR_OF=lite`; v0.2.0 (h10) adds
   `FSR_HUDPREV=1 FSR_HUDFALL=1 FSR_SIL=1`. Every test build ends with `listlint.py`, which rebuilds
   the per-frame lists with the injector's own builder on the PC and checks packet framing, every address and every
@@ -998,13 +1001,23 @@ Still open before anything useful runs:
     captures, the field kernel run on the PC) it fires in ten of twelve, on the exhausts, the bumper's and plate's lower
     edge, keeping the car's half vector (0.4 to 3.6 render px) where the road's (50 to 93) was. `check-fg.py`'s
     `field_variant` tells the two field kernels apart on such a capture (the consoles of runs 75 and 76: 100% the kernel
-    without the rule). int8 and int8m (window at render row 944) (`out/fsrtest_int8_READY.txt`) are built and not run on
-    the console. Left: a lane dash broken at the shadow's lower edge (block light cannot tell moving
+    without the rule). int8m ran in run 90 (the owner driving: still not fixed in his eyes, worst in turns). Left: a lane dash broken at the shadow's lower edge (block light cannot tell moving
     paint from standing light), the band below the vehicle and the shadow's lower edge, the rim in a turn where the vehicle
     slides on screen faster than 0.15 of the road (the rule off; in run 76's capture 5 the car was nearer than the road
     behind it and stock FSR kept its rim; a form for turns and FSR_STILL=2 were tried on turn scenes and dropped,
     stream-measure.md "In a turn"), and a line about a pixel wide along the flank a vehicle slides away from (the
     synthetic sideways slide's only loss).
+  - **The light of the place per pixel** (`FSR_PXLIGHT=1`, int9, 2026-12-03; stream-measure.md, "The light of the place
+    per pixel (FSR_PXLIGHT=1, int9)"). What int8 leaves: FSR keeps both samples and they lie on either side of a shadow's
+    edge that stands or slides with the vehicle, so the blend draws the edge twice. `pxl_apply` measures the light step
+    between FSR's two samples (4 x 4 means of both frames, `pxl_mean`) and, along the whole vector, on which side of it
+    the pixel is (the same ground point now and one vector before, so its albedo cancels), and blends FSR's own two
+    samples by that; no colour from another place, so nothing can be mirrored. On the PC's chase scenes with a true mid
+    frame the pixels more than 8 codes off fall by a third to a half (car in a turn 46610 -> 22986, truck 36486 -> 2326),
+    the on-foot scenes equal (sh61 better). On the console (run 91, int9m, HDR, on foot): both kernels equal the PC in
+    three captures, 1.5 to 2% of the window changed at the character's silhouette, the list 6.8 to 7.1 ms at the deck.
+    Not judged while driving yet; its thresholds act on PQ codes in HDR and were tuned in SDR. int9 and int9m are built
+    (`out/lpz_framegen_fsrtest_int9.elf`, `..._int9m.elf`).
   - **The light rule gated by depth** (`FSR_LIGHTZ=1`, z4, 2026-12-02, PC only; stream-measure.md, "The light rule gated
     by depth (FSR_LIGHTZ=1, z4)"). z3's open case: one frame rejected beside an occluder, the light here still by
     coincidence, and the rule paints the occluder. fi_disocclusion_mask writes one bit per render texel (the current depth

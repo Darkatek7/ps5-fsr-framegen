@@ -254,7 +254,8 @@ def uniform_members(name, index=0):
 class Chain:
     def __init__(self, prev, cur, vectors, depth, game=None, given=None, log=print, snapshots=True, search='model', hud=None, edge=False, dm=False,
                  border=False, of='full', hud_prev=None, sil=False, hud_fall=False, still=False, shadow=False, hold=False, prevz=None,
-                 prevz_test='', shade=False, edgefield=False, light=False, lightz=False, slide=False, stillfield=False):
+                 prevz_test='', shade=False, edgefield=False, light=False, lightz=False, slide=False, stillfield=False,
+                 pxlight=False):
         self.g = dict(GAME, **(game or {}))
         self.given, self.log, self.snapshots, self.search = dict(given or {}), log, snapshots, search
         for k, v in self.given.items():
@@ -293,6 +294,7 @@ class Chain:
         self.slide = slide                                               # its stillness with a small slide (ffx-slide.patch)
         assert not slide or lightz, 'the FSR_SLIDE kernel is built on FSR_LIGHTZ'
         self.stillfield = stillfield                                     # a thing standing still on screen kept in the field (ffx-stillfield.patch)
+        self.pxlight = pxlight                                           # the light of the place per pixel after fi_inpainting (pxl_mean, pxl_apply)
         assert not stillfield or edgefield, 'the FSR_STILLFIELD kernel is built on FSR_EDGEFIELD'
         assert not lightz or (light and dm and sil and still and not prevz), 'the FSR_LIGHTZ kernels are built on FSR_LIGHT, FSR_DM, FSR_SIL and FSR_STILL, not FSR_PREVZ'
         assert not shade or not (hold or shadow or edge), 'the FSR_SHADE kernels are not built with the hold, the shadow or the edge (PC: fi_interpolate_shade, no HUD)'
@@ -594,6 +596,19 @@ class Chain:
                       {'r_optical_flow_scd': 'scd', 'r_inpainting_pyramid': 'inpainting_pyramid', 'r_present_backbuffer': 'cur_color',
                        'r_current_interpolation_source': 'cur_color', 'rw_output': 'output', 'rw_inpainting_mask': 'inpainting_mask', 'cb0': cb},
                       src=FI_CPP + ':1286 (present backbuffer = current: no HUD-less colour, :1092-1093)')
+        if self.pxlight:
+            # FSR_PXLIGHT=1: tools/fsr/pxl_mean.comp (both frames' local light, one texel a 4 x 4 block) and pxl_apply.comp (the
+            # generated frame's pixels, where FSR's two samples lie on either side of a light edge, from the side x is on);
+            # after FSR's last write of the output, before anything reads it. With the HUD layer pxl_apply_hud.
+            mw, mh = dw // 4, dh // 4
+            self.img('pxl_mean', 'rg16f', size=(mw, mh))
+            self.dispatch('pxl_mean', (cd(mw, 8), cd(mh, 8)), {'prev_color': 'prev_color', 'cur_color': 'cur_color', 'rw_pxl_mean': 'pxl_mean'},
+                          'pxl_mean', 'tools/fsr/pxl_mean.comp (FSR_PXLIGHT=1)', push=[dw, dh, mw, mh, 4, 0])
+            self.dispatch('pxl_apply' + hud, (cd(dw, 8), cd(dh, 8)),
+                          dict({'prev_color': 'prev_color', 'cur_color': 'cur_color', 'game_motion_vector_field_x': 'game_motion_vector_field_x',
+                                'game_motion_vector_field_y': 'game_motion_vector_field_y', 'disocclusion_mask': 'disocclusion_mask',
+                                'pxl_mean': 'pxl_mean', 'rw_output': 'output'}, **({'hud_layer': 'hud_layer'} if self.hud else {})),
+                          'pxl_apply', 'tools/fsr/pxl_apply.comp (FSR_PXLIGHT=1)', push=[dw, dh, rw, rh, mw, mh])
 
     def pyramid(self, kernel, key, reads, src, label=None):
         """One SPD pass into the inpainting pyramid. The SDK has one pyramid resource for both (FI .cpp:413): the game
