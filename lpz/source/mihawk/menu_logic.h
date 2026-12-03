@@ -105,6 +105,44 @@ static int cfg_int(const char *l, const char *key, int *out) {
   if (strncmp(l, key, n) || l[n] != '=') return 0;
   *out = atoi(l + n + 1); return 1;
 }
+#ifdef LPZ_FSR
+/* The FSR build runs one generator at one render size: FSR 3 (modo=fsrteste, the preset "FSR 3") on the game at 60%
+ * (2304x1296: every FSR pass list and kernel is built for that size, and the copy of the game's vectors refuses any
+ * other). The game crashed at load with res_pct=67 set in the menu (2026-12-03). So settings_load pins the mode, the
+ * preset, the resolution and lista_ib=0 (the copy refuses lista_ib=1, upinject.h) whatever the file says, the menu
+ * offers nothing else, and boot3 uses 60% on its own (read_res_pct). A value of the file it corrects is logged once
+ * (fsr_cfg_report) and the file is written again with the supported one. The other keys work with FSR as with
+ * upstream's modes (frame_gen, fps_na_tela, graficos_nativos, fila_max, the shortcuts, hdr) or are not read by it
+ * (fluxo: Lossless; nitidez: RCAS runs in MihawkGen's list only; vg_etapa: the game-vector modes): kept as they are. */
+#define FSR_RES_PCT 60
+static struct { char modo[24]; int preset, res, ib, has_modo, has_preset, has_res, has_ib; } g_fsr_cfg;   /* as the file has them */
+static char g_fsr_cfg_note[4][112]; static int g_fsr_cfg_notes;
+static void fsr_cfg_seen(const char *l) {
+  int v;
+  if (!strncmp(l, "modo=", 5)) {
+    size_t n = strcspn(l + 5, "\r\n"); if (n >= sizeof g_fsr_cfg.modo) n = sizeof g_fsr_cfg.modo - 1;
+    memcpy(g_fsr_cfg.modo, l + 5, n); g_fsr_cfg.modo[n] = 0; g_fsr_cfg.has_modo = 1;
+  }
+  if (cfg_int(l, "preset", &v)) { g_fsr_cfg.preset = v; g_fsr_cfg.has_preset = 1; }
+  if (cfg_int(l, "res_pct", &v)) { g_fsr_cfg.res = v; g_fsr_cfg.has_res = 1; }
+  if (cfg_int(l, "lista_ib", &v)) { g_fsr_cfg.ib = v; g_fsr_cfg.has_ib = 1; }
+}
+#define FSR_CFG_NOTE(...) do { if (g_fsr_cfg_notes < 4) snprintf(g_fsr_cfg_note[g_fsr_cfg_notes++], sizeof g_fsr_cfg_note[0], __VA_ARGS__); } while (0)
+static void fsr_cfg_pin(void) {   /* the end of settings_load: what the file asked for has been parsed */
+  if (g_fsr_cfg.has_modo && strncmp(g_fsr_cfg.modo, "fsrteste", 8))
+    FSR_CFG_NOTE("config: modo %s is not supported by the FSR build, using fsrteste", g_fsr_cfg.modo);
+  if (g_fsr_cfg.has_preset && g_fsr_cfg.preset != PRESET_FSR)
+    FSR_CFG_NOTE("config: preset %d is not supported by the FSR build, using %d (FSR 3)", g_fsr_cfg.preset, PRESET_FSR);
+  if (g_fsr_cfg.has_res && g_fsr_cfg.res != FSR_RES_PCT)
+    FSR_CFG_NOTE("config: res_pct %d is not supported by the FSR build, using %d", g_fsr_cfg.res, FSR_RES_PCT);
+  if (g_fsr_cfg.has_ib && g_fsr_cfg.ib != 0)
+    FSR_CFG_NOTE("config: lista_ib %d is not supported by the FSR build, using 0", g_fsr_cfg.ib);
+  int fila = g_set.fila;                               /* the queue (fila_max) stays the file's: it is not the generator's */
+  preset_apply(PRESET_FSR); g_set.fila = fila; g_ib = 0;
+  for (int i = 0; i < NRES; i++) if (RES_VAL[i] == FSR_RES_PCT) g_set.res = i;
+  (void)SHARP_NAME;                                    /* the sharpness is not shown: RCAS runs in MihawkGen's list only */
+}
+#endif
 static void settings_load(void) {
   FILE *c = fopen(CFG_PATH, "r"); int have_preset = 0;
   if (c) {
@@ -127,16 +165,21 @@ static void settings_load(void) {
       if (cfg_int(l, "atalho_menu", &v) && v >= 0 && v < NCOMBOS) g_set.c_menu = v;
       if (cfg_int(l, "atalho_fg", &v) && v >= 0 && v < NCOMBOS) g_set.c_fg = v;
       if (cfg_int(l, "preset", &v) && v >= 0 && v < NPRESET) { g_set.preset = v; have_preset = 1; }
+#ifdef LPZ_FSR
+      fsr_cfg_seen(l);
+#endif
     }
     fclose(c);
   }
+#ifdef LPZ_FSR      /* FSR 3 at 60%, whatever the file says (above); have_preset only matters to upstream's guess */
+  (void)have_preset;
+  fsr_cfg_pin();
+#else
   if (!g_has_lsfg && g_set.modo != 0 && g_set.modo != 7 && !MODO_IS_FSR(g_set.modo)) { g_set.modo = 7; if (PRESETS[g_set.preset].lsfg) g_set.preset = 1; }   /* without Lossless: MihawkGen + Guard */
   if (!g_has_lsfg && PRESETS[g_set.preset].lsfg) g_set.preset = 1;
   if (!have_preset) g_set.preset = preset_guess();
-#ifdef LPZ_FSR      /* "preset=3 modo=fsrteste", the config the first release shipped: the FSR preset by its name */
-  if (g_set.preset == PRESET_CUSTOM && preset_guess() == PRESET_FSR) g_set.preset = PRESET_FSR;
-#endif
   if (g_set.preset != PRESET_CUSTOM) preset_apply(g_set.preset);
+#endif
   g_res_boot = g_set.res; g_gfx_boot = g_set.gfx; g_modo_saved = g_set.modo; g_fluxo_saved = g_set.fluxo;
   if (g_set.c_fg == g_set.c_menu) g_set.c_fg = (g_set.c_menu + 1) % NCOMBOS;
 }
@@ -148,6 +191,13 @@ static void settings_save(void) {
     fclose(c);
   }
 }
+#ifdef LPZ_FSR
+static void fsr_cfg_report(FILE *f) {   /* right after settings_load: each correction once, and the file with the values used */
+  for (int i = 0; i < g_fsr_cfg_notes; i++) fprintf(f, "%s\n", g_fsr_cfg_note[i]);
+  if (g_fsr_cfg_notes) { settings_save(); fprintf(f, "config: written again with the values the FSR build uses\n"); }
+  g_fsr_cfg_notes = 0;
+}
+#endif
 
 /* ---- menu text (UTF-8 in the code, Latin-1 on the display) */
 static uint8_t g_ui[MH_UI_BYTES];
@@ -186,12 +236,16 @@ static void ui_build(void) {
   memset(g_ui, 0, sizeof g_ui);
   *(uint32_t *)g_ui = g_menu_open ? 1u : 0u;
   char v[64];
-  ui_line(0, 5, g_page ? "  " FG_NAME_UP "  >  Advanced" : "  " FG_NAME_UP);
+  ui_line(0, 5, g_page ? "  " MENU_TITLE "  >  Advanced" : "  " MENU_TITLE);
   ui_line(1, 3, "  GTA VI  ·  frame generation to 60 FPS");
   if (!g_page) {
     const struct preset *pr = &PRESETS[g_set.preset];
     ui_item(3, g_sel == IT_FG, "Frame generation", g_set.fg ? "On" : "Off");
+#ifdef LPZ_FSR      /* one generator: shown, not chosen (fsr_row_live) */
+    ui_item(5, 0, "Generator", pr->name);
+#else
     ui_item(5, g_sel == IT_PRESET, "Preset", pr->name);
+#endif
     char d[64];
     snprintf(d, sizeof d, "     %s", pr->d1); ui_line(6, 6, d);
     snprintf(d, sizeof d, "     %s", pr->d2); ui_line(7, 6, d);
@@ -199,6 +253,17 @@ static void ui_build(void) {
     ui_action(10, g_sel == IT_ADV, "Advanced settings  >");
     ui_action(11, g_sel == IT_CLOSE, "Save and close");
   } else {
+#ifdef LPZ_FSR      /* FSR 3 at 60% only: no mode, no motion detail (Lossless), no sharpness (RCAS runs in MihawkGen's list
+                     * only); the render resolution is shown, not chosen */
+    int r = 3;
+    ui_item(r++, 0, "Render resolution", "60% (fixed)");
+    snprintf(v, sizeof v, "%s%s", g_set.gfx ? "Native" : "Performance", g_set.gfx != g_gfx_boot ? " (restart)" : "");
+    ui_item(r++, g_sel == AV_GFX, "Graphics", v);
+    ui_item(r++, g_sel == AV_FILA, "Latency vs smoothness", g_set.fila == 3 ? "Smoother" : g_set.fila ? "Lower lag" : "Unlimited");
+    ui_item(r++, g_sel == AV_CMENU, "Menu shortcut", COMBOS[g_set.c_menu].name);
+    ui_item(r++, g_sel == AV_CFG, "On/off shortcut", COMBOS[g_set.c_fg].name);
+    ui_action(r + 1, g_sel == AV_BACK, "<  Back");
+#else
     ui_item(3, g_sel == AV_MODO, "Mode", MODO_NAME[g_set.modo]);
     int r = 4;
     if (g_has_lsfg) {
@@ -216,6 +281,7 @@ static void ui_build(void) {
     ui_item(r++, g_sel == AV_CMENU, "Menu shortcut", COMBOS[g_set.c_menu].name);
     ui_item(r++, g_sel == AV_CFG, "On/off shortcut", COMBOS[g_set.c_fg].name);
     ui_action(r + 1 <= 12 ? r + 1 : r, g_sel == AV_BACK, "<  Back");   /* row 13 onwards: footer */
+#endif
   }
   snprintf(v, sizeof v, "  Quick on/off: %s", COMBOS[g_set.c_fg].name);
   ui_line(13, 3, v);
@@ -261,6 +327,34 @@ static void notify(const char *);
 static int g_menu_defer, g_menu_owed;                  /* owed: 1 settings_save, 2 the frame gen toast, 4 a log line */
 #define settings_save() (g_menu_defer ? (void)(g_menu_owed |= 1) : settings_save())
 #define notify(m) (g_menu_defer ? (void)(g_menu_owed |= 2) : notify(m))
+/* The rows the FSR build lets the cursor reach: on the main page not the preset (FSR 3 is the only one), on the
+ * advanced page not the mode (FSR 3 only), the motion detail (Lossless), the render resolution (60% only, shown) and
+ * the sharpness (RCAS runs in MihawkGen's list only). */
+static int fsr_row_live(int page, int i) {
+  if (!page) return i != IT_PRESET;
+  return i != AV_MODO && i != AV_FLUXO && i != AV_RES && i != AV_SHARP;
+}
+static int fsr_row_step(int page, int i, int d) {   /* the next row the cursor may reach from i in direction d, wrapping */
+  int n = page ? NADV : NMAIN;
+  for (int k = 0; k < n; k++) { i = (i + n + d) % n; if (fsr_row_live(page, i)) return i; }
+  return i;
+}
+static void fsr_menu_change(int d, uint32_t pressed) {   /* left, right or X on the selected row; the preset stays FSR 3 */
+  if (!g_page) switch (g_sel) {
+  case IT_FG: g_set.fg = !g_set.fg; break;
+  case IT_FPS: g_set.fps = !g_set.fps; break;
+  case IT_ADV: if (pressed & (BT_CROSS | BT_RIGHT)) { g_page = 1; g_sel = fsr_row_step(1, NADV - 1, 1); } break;
+  case IT_CLOSE: if (pressed & BT_CROSS) { g_menu_open = 0; settings_save(); } break;
+  } else switch (g_sel) {
+  case AV_GFX: g_set.gfx = !g_set.gfx;
+    if (g_set.gfx != g_gfx_boot) snprintf(g_msg, sizeof g_msg, "  Graphics apply after game restart");
+    break;
+  case AV_FILA: g_set.fila = d > 0 ? (g_set.fila == 2 ? 3 : g_set.fila == 3 ? 0 : 2) : (g_set.fila == 3 ? 2 : g_set.fila == 2 ? 0 : 3); break;
+  case AV_CMENU: do g_set.c_menu = (g_set.c_menu + NCOMBOS + d) % NCOMBOS; while (g_set.c_menu == g_set.c_fg); break;
+  case AV_CFG: do g_set.c_fg = (g_set.c_fg + NCOMBOS + d) % NCOMBOS; while (g_set.c_fg == g_set.c_menu); break;
+  case AV_BACK: if (pressed & (BT_CROSS | BT_LEFT)) { g_page = 0; g_sel = IT_ADV; } break;
+  }
+}
 #endif
 static void menu_tick(pid_t pid, uint32_t b, uint64_t now_ms, FILE *log) {
   uint32_t cm = COMBOS[g_set.c_menu].mask, cf = COMBOS[g_set.c_fg].mask;
@@ -289,12 +383,20 @@ static void menu_tick(pid_t pid, uint32_t b, uint64_t now_ms, FILE *log) {
       if (pressed & (BT_UP | BT_DOWN)) g_repeat_ms = now_ms + 350;
       else if (now_ms >= g_repeat_ms) { nav |= b & (BT_UP | BT_DOWN); g_repeat_ms = now_ms + 120; }
     }
+#ifdef LPZ_FSR
+    if (nav & BT_UP) { g_sel = fsr_row_step(g_page, g_sel, -1); changed = 1; }
+    if (nav & BT_DOWN) { g_sel = fsr_row_step(g_page, g_sel, 1); changed = 1; }
+#else
     int nit = g_page ? NADV : NMAIN;
     if (nav & BT_UP) { g_sel = (g_sel + nit - 1) % nit; if (g_page && !g_has_lsfg && g_sel == AV_FLUXO) g_sel--; changed = 1; }
     if (nav & BT_DOWN) { g_sel = (g_sel + 1) % nit; if (g_page && !g_has_lsfg && g_sel == AV_FLUXO) g_sel++; changed = 1; }
+#endif
     int d = (pressed & BT_RIGHT) ? 1 : (pressed & BT_LEFT) ? -1 : (pressed & BT_CROSS) ? 1 : 0;
     if (d) {
       changed = live = 1; g_msg[0] = 0;
+#ifdef LPZ_FSR
+      fsr_menu_change(d, pressed);
+#else
       if (!g_page) switch (g_sel) {
       case IT_FG: g_set.fg = !g_set.fg; break;
       case IT_PRESET: {
@@ -313,9 +415,6 @@ static void menu_tick(pid_t pid, uint32_t b, uint64_t now_ms, FILE *log) {
       case AV_FLUXO: g_set.fluxo = (g_set.fluxo + NFLUXO + d) % NFLUXO; g_set.preset = PRESET_CUSTOM; break;
       case AV_RES: g_set.res = (g_set.res + NRES + d) % NRES;
         if (g_set.res != g_res_boot) snprintf(g_msg, sizeof g_msg, "  Resolution applies after game restart");
-#ifdef LPZ_FSR      /* the copy of the game's vectors is built for the 60% textures and refuses any other size */
-        if (MODO_IS_FSR(g_set.modo) && RES_VAL[g_set.res] != 60) snprintf(g_msg, sizeof g_msg, "  FSR 3 needs 60%%: other modes only");
-#endif
         break;
       case AV_GFX: g_set.gfx = !g_set.gfx;
         if (g_set.gfx != g_gfx_boot) snprintf(g_msg, sizeof g_msg, "  Graphics apply after game restart");
@@ -327,6 +426,7 @@ static void menu_tick(pid_t pid, uint32_t b, uint64_t now_ms, FILE *log) {
       case AV_BACK: if (pressed & (BT_CROSS | BT_LEFT)) { g_page = 0; g_sel = IT_ADV; } break;
       }
       if (g_set.preset != PRESET_CUSTOM && (g_set.modo != PRESETS[g_set.preset].modo || g_set.fila != PRESETS[g_set.preset].fila)) g_set.preset = PRESET_CUSTOM;
+#endif
     }
     if (pressed & BT_CIRCLE) {                         /* O: on the advanced page goes back; on the main one saves and closes */
       if (g_page) { g_page = 0; g_sel = IT_ADV; changed = 1; }

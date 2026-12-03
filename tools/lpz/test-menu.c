@@ -1,0 +1,206 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Linux host test for LPZ's menu and config (lpz/source/mihawk/menu_logic.h), built twice: as the FSR build has it
+ * (-DLPZ_FSR: FSR 3 at 60% only, the config pinned at load) and as upstream's injector has it. The config file is a
+ * temporary one (fopen is redirected), the game's memory a struct in this program.
+ *   cc -O2 -Wall -Wextra -Werror -DLPZ_FSR tools/lpz/test-menu.c -lm -o /tmp/test-menu-fsr && /tmp/test-menu-fsr
+ *   cc -O2 -Wall -Wextra -Werror tools/lpz/test-menu.c -lm -o /tmp/test-menu && /tmp/test-menu
+ * FSR build: crafted config files (the owner's res_pct=67 among them) come out as FSR 3 at 60% with lista_ib=0 and the
+ * other keys kept, each correction logged once and the file written again; random button sequences (combinations,
+ * holds with repeat, both pages) never leave FSR 3 at 60%, the cursor only reaches rows that can change, every such row
+ * is reached, and the menu's text never names another generator, the mode, the sharpness or another resolution. */
+#define _GNU_SOURCE
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/types.h>
+#include <unistd.h>
+
+static int failed, checks;
+#define CHECK(c) do { checks++; if (!(c)) { failed++; fprintf(stderr, "%s:%d: FAILED: %s\n", __FILE__, __LINE__, #c); } } while (0)
+
+#define NO_LSFG             /* as lpz_mihawk.elf is built (tools/build-lpz.sh) */
+#include "../../lpz/source/name.h"
+#include "../../lpz/source/mihawk/state.h"
+
+/* ---- the game's memory: LPZ's state, written by kernel_proc_copyin */
+static struct mh_state g_game_state;
+static int kernel_proc_copyin(pid_t pid, const void *src, uint64_t addr, size_t len) {
+  (void)pid;
+  if (addr < MH_STATE_ADDR || addr + len > MH_STATE_ADDR + sizeof g_game_state) { fprintf(stderr, "copyin outside the state\n"); exit(2); }
+  memcpy((uint8_t *)&g_game_state + (addr - MH_STATE_ADDR), src, len);
+  return 0;
+}
+
+/* ---- the config file: a temporary one */
+static char g_cfg_tmp[64];
+static FILE *test_fopen(const char *path, const char *mode) {
+  if (strcmp(path, "/data/lpz/config.txt")) { fprintf(stderr, "fopen of %s\n", path); exit(2); }
+  return fopen(g_cfg_tmp, mode);
+}
+#define fopen(p, m) test_fopen(p, m)
+#include "../../lpz/source/mihawk/menu_logic.h"
+#undef fopen
+static int g_notified;
+static void notify(const char *m) { (void)m; g_notified++; }
+
+static void cfg_write(const char *text) {
+  if (!text) { unlink(g_cfg_tmp); return; }
+  FILE *c = fopen(g_cfg_tmp, "w"); fputs(text, c); fclose(c);
+}
+static char *cfg_read(void) {
+  static char b[2048]; FILE *c = fopen(g_cfg_tmp, "r"); if (!c) return NULL;
+  size_t n = fread(b, 1, sizeof b - 1, c); b[n] = 0; fclose(c); return b;
+}
+__attribute__((unused)) static int has_line(const char *text, const char *line) {   /* the file holds this whole line */
+  size_t n = strlen(line);
+  for (const char *p = text; (p = strstr(p, line)); p++) if ((p == text || p[-1] == '\n') && (p[n] == '\n' || !p[n])) return 1;
+  return 0;
+}
+static void reset(void) {   /* the injector's state at its start */
+  static const struct settings def = {1, 7, 2, 4, 3, 0, 0, 1, 0, 1, 0};
+  g_set = def; g_ib = 0; g_hdr_fg = 1; g_vg_stage = 2; g_menu_open = 0; g_page = 0; g_sel = 0; g_msg[0] = 0; g_prev_b = 0;
+  g_hold_menu_ms = g_hold_fg_ms = g_repeat_ms = 0; g_combo_fired = 0;
+#ifdef LPZ_FSR
+  memset(&g_fsr_cfg, 0, sizeof g_fsr_cfg); g_fsr_cfg_notes = 0; g_menu_defer = 0; g_menu_owed = 0;
+#endif
+}
+/* loads a config as the injector does at its start: the log lines it writes, and whether the file was written again */
+static char g_log[4096];
+static void load(const char *text) {
+  reset(); cfg_write(text);
+  settings_load();
+  memset(g_log, 0, sizeof g_log);
+  FILE *f = fmemopen(g_log, sizeof g_log - 1, "w");
+#ifdef LPZ_FSR
+  fsr_cfg_report(f);
+#endif
+  fclose(f);
+}
+static const char *row(int r) {   /* a row of the menu's text, as the GPU gets it */
+  static char t[MH_UI_COLS + 1];
+  memcpy(t, g_ui + 64 + r * MH_UI_COLS, MH_UI_COLS); t[MH_UI_COLS] = 0; return t;
+}
+__attribute__((unused)) static int ui_has(const char *word) { for (int r = 0; r < MH_UI_ROWS; r++) if (strstr(row(r), word)) return 1; return 0; }
+
+#ifdef LPZ_FSR
+static void test_config(void) {
+  /* the owner's config: the FSR preset, the render resolution set to 67% in the menu */
+  load("frame_gen=1\npreset=4\nmodo=fsrteste\nres_pct=67\ngraficos_nativos=0\nnitidez=4\nfila_max=3\nfps_na_tela=1\n"
+       "atalho_menu=0\natalho_fg=1\nfluxo=0\nlista_ib=0\nvg_etapa=2\nhdr=1\n");
+  CHECK(g_set.modo == 8 && g_set.preset == PRESET_FSR && RES_VAL[g_set.res] == 60 && g_res_boot == g_set.res);
+  CHECK(!strcmp(g_log, "config: res_pct 67 is not supported by the FSR build, using 60\nconfig: written again with the values the FSR build uses\n"));
+  char *c = cfg_read();
+  CHECK(c && has_line(c, "res_pct=60") && has_line(c, "modo=fsrteste") && has_line(c, "preset=4") && has_line(c, "fps_na_tela=1") && has_line(c, "hdr=1"));
+  /* a config of upstream's modes, every key the FSR build pins wrong, the others kept */
+  load("frame_gen=0\npreset=1\nmodo=mihawkguard\nres_pct=50\ngraficos_nativos=1\nnitidez=6\nfila_max=2\nfps_na_tela=1\n"
+       "atalho_menu=2\natalho_fg=3\nfluxo=2\nlista_ib=1\nvg_etapa=1\nhdr=0\n");
+  CHECK(g_set.modo == 8 && g_set.preset == PRESET_FSR && RES_VAL[g_set.res] == 60 && g_ib == 0);
+  CHECK(g_set.fg == 0 && g_set.gfx == 1 && g_set.sharp == 6 && g_set.fila == 2 && g_set.fps == 1 && g_set.c_menu == 2 && g_set.c_fg == 3 && g_hdr_fg == 0);
+  CHECK(strstr(g_log, "config: modo mihawkguard is not supported by the FSR build, using fsrteste\n") &&
+        strstr(g_log, "config: preset 1 is not supported by the FSR build, using 4 (FSR 3)\n") &&
+        strstr(g_log, "config: res_pct 50 is not supported by the FSR build, using 60\n") &&
+        strstr(g_log, "config: lista_ib 1 is not supported by the FSR build, using 0\n"));
+  c = cfg_read();
+  CHECK(c && has_line(c, "modo=fsrteste") && has_line(c, "preset=4") && has_line(c, "res_pct=60") && has_line(c, "lista_ib=0"));
+  CHECK(c && has_line(c, "frame_gen=0") && has_line(c, "graficos_nativos=1") && has_line(c, "nitidez=6") && has_line(c, "fila_max=2") &&
+        has_line(c, "atalho_menu=2") && has_line(c, "atalho_fg=3") && has_line(c, "vg_etapa=1") && has_line(c, "hdr=0"));
+  /* read again: nothing left to correct, and the file is not written */
+  load(cfg_read());
+  CHECK(g_log[0] == 0 && g_set.fila == 2 && g_set.modo == 8 && RES_VAL[g_set.res] == 60);
+  /* the first release's config (preset=3, the "Custom" slot) and other modes by name */
+  const char *modes[] = {"mihawk", "lossless", "qualidade", "vetores", "captura", "hibrido", "guard", "nothing"};
+  for (unsigned i = 0; i < sizeof modes / sizeof modes[0]; i++) {
+    char t[128]; snprintf(t, sizeof t, "preset=3\nmodo=%s\nres_pct=67\n", modes[i]);
+    load(t);
+    CHECK(g_set.modo == 8 && g_set.preset == PRESET_FSR && RES_VAL[g_set.res] == 60 && g_set.fila == 3);
+    char want[96]; snprintf(want, sizeof want, "config: modo %s is not supported by the FSR build, using fsrteste\n", modes[i]);
+    CHECK(strstr(g_log, want) && strstr(g_log, "config: preset 3 is not supported") && strstr(g_log, "config: res_pct 67 is not"));
+  }
+  /* no file: upstream's defaults are MihawkGen + Guard; pinned, nothing logged, no file made */
+  load(NULL);
+  CHECK(g_set.modo == 8 && g_set.preset == PRESET_FSR && RES_VAL[g_set.res] == 60 && g_log[0] == 0 && !cfg_read());
+  /* values the parser itself refuses or clamps; a res_pct between the steps; Windows line ends */
+  load("preset=99\r\nmodo=fsrteste\r\nres_pct=62\r\nfila_max=7\r\nlista_ib=0\r\n");
+  CHECK(g_set.modo == 8 && g_set.preset == PRESET_FSR && RES_VAL[g_set.res] == 60 && g_set.fila == 3);
+  CHECK(strstr(g_log, "config: preset 99 is not supported") && strstr(g_log, "config: res_pct 62 is not") && !strstr(g_log, "modo"));
+  /* the supported file: nothing logged */
+  load("frame_gen=1\npreset=4\nmodo=fsrteste\nres_pct=60\nlista_ib=0\n");
+  CHECK(g_log[0] == 0);
+}
+#endif
+
+/* ---- random button sequences on an open menu */
+static uint32_t rnd(void) { static uint64_t x = 0x9e3779b97f4a7c15ull; x ^= x << 13; x ^= x >> 7; x ^= x << 17; return (uint32_t)x; }
+static void test_buttons(void) {
+  load(NULL);
+  static const uint32_t PRESS[] = {BT_UP, BT_DOWN, BT_LEFT, BT_RIGHT, BT_CROSS, BT_CIRCLE, BT_UP, BT_DOWN, BT_CROSS, BT_RIGHT, 0};
+  uint64_t now = 1000; int reached[2][16] = {{0}}, opened = 0, saved = 0;
+  for (int ev = 0; ev < 200000; ev++) {
+    uint32_t b; int hold;
+    int k = (int)(rnd() % 40);
+    if (k == 0) { b = COMBOS[g_set.c_menu].mask; hold = 45; }                    /* open or close the menu */
+    else if (k == 1) { b = COMBOS[g_set.c_fg].mask; hold = 45; }                 /* frame generation on/off */
+    else if (k == 2 && !g_menu_open) { b = COMBOS[g_set.c_menu].mask; hold = 45; }
+    else { b = PRESS[rnd() % (sizeof PRESS / sizeof PRESS[0])]; hold = 1 + (int)(rnd() % (rnd() % 8 ? 4 : 80)); }   /* now and then a long hold (repeat) */
+    if (!g_menu_open && rnd() % 3) { b = COMBOS[g_set.c_menu].mask; hold = 45; }
+    for (int t = 0; t < hold + 2; t++, now += 10) {
+      menu_tick(1, t < hold ? b : 0, now, NULL);
+      opened += g_menu_open;
+#ifdef LPZ_FSR
+      CHECK(g_set.modo == 8 && g_set.preset == PRESET_FSR && RES_VAL[g_set.res] == 60);
+      if (g_menu_open) CHECK(fsr_row_live(g_page, g_sel));
+#endif
+      if (g_menu_open && g_sel >= 0 && g_sel < 16) reached[g_page][g_sel] = 1;
+      if (failed > 20) return;
+    }
+    if (g_menu_open && (ev & 63) == 0) {   /* the text the GPU draws: rebuilt as ui_push does */
+      ui_build();
+      int lit = 0; for (int r = 0; r < MH_UI_ROWS; r++) lit += g_ui[64 + MH_UI_ROWS * MH_UI_COLS + r] == 2;
+      CHECK(lit == 1);                                                   /* the cursor is on a row drawn as selected */
+#ifdef LPZ_FSR
+      CHECK(!strncmp(row(0), g_page ? "  FSR Menu  >  Advanced" : "  FSR Menu", g_page ? 23 : 10));
+      CHECK(!ui_has("MihawkGen") && !ui_has("Lossless") && !ui_has("Mode") && !ui_has("Preset") && !ui_has("Sharpness") && !ui_has("Motion detail"));
+      CHECK(!ui_has("50%") && !ui_has("55%") && !ui_has("65%") && !ui_has("67%"));
+      if (g_page) CHECK(strstr(row(3), "Render resolution") && strstr(row(3), "60% (fixed)") && !strchr(row(3), '<'));
+      else CHECK(strstr(row(5), "Generator") && strstr(row(5), "FSR 3") && !strchr(row(5), '<'));
+#else
+      CHECK(!strncmp(row(0), "  LPZ FRAMEGEN", 14));
+#endif
+    }
+    if (!g_menu_open && cfg_read()) saved = 1;
+  }
+  CHECK(opened > 0 && saved);
+#ifdef LPZ_FSR
+  /* every row that can change was reached, and no other */
+  static const int WANT[2][16] = {{[IT_FG] = 1, [IT_FPS] = 1, [IT_ADV] = 1, [IT_CLOSE] = 1},
+                                  {[AV_GFX] = 1, [AV_FILA] = 1, [AV_CMENU] = 1, [AV_CFG] = 1, [AV_BACK] = 1}};
+  for (int pg = 0; pg < 2; pg++) for (int i = 0; i < (pg ? NADV : NMAIN); i++) CHECK(reached[pg][i] == WANT[pg][i]);
+  char *c = cfg_read();
+  CHECK(c && has_line(c, "modo=fsrteste") && has_line(c, "preset=4") && has_line(c, "res_pct=60") && has_line(c, "lista_ib=0"));
+#else
+  /* upstream's menu: the mode, the resolution and the sharpness are reachable (Motion detail is not, without Lossless) */
+  CHECK(reached[0][IT_PRESET] && reached[1][AV_MODO] && reached[1][AV_RES] && reached[1][AV_SHARP] && !reached[1][AV_FLUXO]);
+#endif
+}
+
+int main(void) {
+  (void)g_has_lsfg; (void)preset_guess;               /* used by main.c */
+  snprintf(g_cfg_tmp, sizeof g_cfg_tmp, "/tmp/test-menu-%d.txt", (int)getpid());
+#ifdef LPZ_FSR
+  test_config();
+#else
+  load("res_pct=67\nmodo=mihawkguard\npreset=2\n");   /* upstream keeps what the FSR build pins */
+  CHECK(RES_VAL[g_set.res] == 67 && g_set.modo == 7 && g_set.preset == 2 && g_set.fila == 2);
+#endif
+  test_buttons();
+  unlink(g_cfg_tmp);
+  printf("%s: %d checks, %d failed\n",
+#ifdef LPZ_FSR
+         "menu (FSR build)",
+#else
+         "menu (upstream)",
+#endif
+         checks, failed);
+  return failed != 0;
+}
