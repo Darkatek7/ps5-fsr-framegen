@@ -4672,10 +4672,15 @@ manifest's `tri` entry says so (`vectors: "scan"`).
 - **What it does not catch:** a flip at which the routine runs no list at all (`mh_live` skips: no stamp moves) is seen only
   by the strips, and only where rows 1072 to 1087 change between the frames. Evenly spaced flips (run 72's 66.7 ms state)
   are not checked. The menu's box restore after such a skipped flip leaves an older frame's rectangle in frame k-1: the
-  older strip sees that too.
+  older strip sees that too. `check-mv.py` judges only `game_vectors` (k+1's, against frames k and k+1); the vectors of k
+  rest on the ring's number and strip, they are not tested against frames k-1 and k.
 - **Rebuilds.** In this build every capture rebuilds the lists (`/data/lpz/fsr_cap_norebuild` is read only by `FSR_CAP=pair`
   builds, so it is ignored here and harmless). A rebuild rewrites the tables and lists and resets `hist`; images and
-  constants stay, so the ring survives it, and the ring is one set of images for every history variant.
+  constants stay, so the ring survives it, and the ring is one set of images for every history variant. Nor does a flip
+  go without a list while it runs: `lsfg_rebuild`, `upload` and `pipe_publish` (`main.c`) leave `stage` at 5 and never set
+  `req_stop`, and the routine copies each uploaded piece at a flip (`mh_copy`) and runs that flip's list all the same
+  (`mh_flip` in `blob.c`). Only a mode switch (`pipe_switch`) stops the routine, and it frees the images with it: the count
+  starts again, which `convert tri` refuses.
 - **Memory**: ring 55.1 MiB, captures 141.4 MiB, 203.4 MiB of images, a 206 MiB sequence, the 256 MiB cut. Lists 1429
   words (the game only list 309), 37 passes. The dump is about 205 MB.
 
@@ -4701,3 +4706,5 @@ manifest's `tri` entry says so (`vectors: "scan"`).
 2. While the picture moves (the owner driving), create `/data/lpz/capturar`. LPZ's menu closed.
 3. Download `/data/lpz/fsr/` to `out/keep/cap/<name>/`, then delete it on the console (game frames; about 205 MB).
 4. `bin/lab convert tri ~/ps5fgandus/out/keep/cap/<name> --manifest ~/ps5fgandus/out/fsrtest_tri_manifest.json` in the lab.
+   The scene refers to the capture's files and copies nothing: keep the folder. The `skip(space= bad= idx= wait=)` counters of
+   `mihawk.txt` (cumulative) on the lines before and after the capture tell whether a flip went without a list.
