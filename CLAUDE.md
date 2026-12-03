@@ -206,7 +206,18 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   `fi_interpolate`'s HUD tests only where a bit is set): both leave the picture bit for bit as it was
   (`check-same.py pxsplit|hudcoarse` on lavapipe, with negative controls); on the console (perf1p against int18p, run 95,
   HDR, the same place) the list 6.35 / 7.20 ms standing / turning against 6.81 / 8.08, no failed check, the picture not
-  captured there; "A cheaper list" in stream-measure.md. `FSR_NFILL` (PC only so far, no `build-test.sh` define:
+  captured there; "A cheaper list" in stream-measure.md. `FSR_PLACE=1` (with `FSR_SEQ=fg`, with `FSR_HUD=layer` also
+  `FSR_HUDPREV=1`; int19 is int18 plus it, built 2026-12-03, not run on the console): `pxl_place.comp` after `pxl_apply`.
+  `pxl_place_mean` keeps the surface layer's light (a still vehicle's or character's own pixels left out) of the previous,
+  current and generated frame per 4 x 4 and 16 x 16 block, in `pxl_mean`'s memory; `pxl_place` relights FSR's picture with
+  the mean of both frames' light where content standing still on screen lies within four half vectors along the motion and
+  is not nearer than the pixel (the road below a followed vehicle), FSR's samples cannot be trusted for the light, and the
+  light here stands still. FSR's texture is kept, so nothing is copied. On the lab's skip-frame drives with a real truth
+  the 8 x 8 low-pass error below the vehicle falls by 21 / 21 / 32% (tri-d01 / d02 / d03, d02 held out; relit everywhere
+  25 to 38%), and by 22 / 10 / 16% in PQ versions of the same frames. The on-foot scenes are unchanged since the depth
+  gate, added after the held-out foot-nf36 had got 16% worse without it. The dark copy of the bumper's lower edge stays (it
+  is texture). Cost estimated at 0.4 to 0.55 ms a list (three 4K frames read once); "The light of the place below the
+  vehicle (FSR_PLACE=1)" in stream-measure.md. `FSR_NFILL` (PC only so far, no `build-test.sh` define:
   `fichain.py`'s `nfill='own'|'blend'|'inpaint'` and `nramp=0|8|16`, `build.py`'s groups `filightzsnf<f>[r<r>]`,
   `fihmflightzsnf..`, `fihflightzsnf..` and `hcnf`, from `ffx-nfill.patch` and `pxl_apply.comp`'s `PXL_NFILL`; not with
   `FSR_PXSPLIT` or `FSR_HUDCOARSE`) chooses the fill of the band where neither frame is painted because one sample is off

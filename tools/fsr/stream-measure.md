@@ -5058,3 +5058,149 @@ the ramp. It costs a few hundred bytes of code in each of the two kernels and on
 in the band only.
 Not done: a console build (a `build-test.sh` define, `sequence.py`'s kernel names, `FSR_PXSPLIT`'s and `FSR_HUDCOARSE`'s
 kernels), and the side borders (capture 3's 29 to 31, floor 6), which none of these fills touches.
+
+## The light of the place below the vehicle (FSR_PLACE=1)
+
+2026-12-03, PC and build only (int19 and int19m built, not run on the console). The owner's complaint with int18: below a
+chase-camera vehicle the shadow vanishes or is drawn displaced, lit patches and rectangles appear, a lane dash breaks as it
+passes under the car, and parts of the rear are copied onto the road. The shadow stands about still on screen while the
+game's vectors are the road's, so FSR paints each pixel from two road points whose light came from other places. The same
+holds for a character's shadow on foot. `FSR_PLACE=1` acts on the light only: where FSR's samples cannot be trusted for the
+light, FSR's picture keeps its texture and takes the light of the place. Nothing is copied from another place, so nothing
+new can be mirrored, and the copies already in FSR's texture stay.
+
+### The rule (`tools/fsr/pxl_place.comp`, two passes after `pxl_apply`)
+
+- **`pxl_place_mean`**, one group of 16 x 16 threads a 16 x 16 display block. For the previous, current and generated
+  frame it keeps ln(mean luma + 0.02) per 4 x 4 and per 16 x 16 block (luma 0.25 r + 0.5 g + 0.25 b of the stored
+  frames, as `pxl_mean.comp`). The mean counts only the surface layer: pixels whose dilated vector is at least 0.15 of the
+  block's largest one (FSR_STILL's ratio), all pixels where that largest one is under 8 render px. So a still vehicle's or
+  character's own pixels stay out of the road's light. With the HUD layer the kept HUD coverage (`hud_prev`, the previous
+  frame's HUD and LPZ's box) is left out too. Output: `place4` (960 x 540) and `place16` (240 x 135), RGBA16F, w = 1
+  where no pixel counts.
+- **`pxl_place`**, per display pixel x with a game vector field entry (f the half vector, v = 2f), mixed in by a weight
+  that needs all of:
+  1. **The zone.** FSR_STILL's test at x + k f, k = 1..4: the dilated vector there is shorter than 0.15 |v| and more than
+     8 render px different from v. Content that stands still on screen lies along x's motion within two vectors.
+  2. **FSR's branch.** Not both samples kept (one off screen, or the mask rejects one), or the 16 x 16 light of FSR's two
+     sample places differs by more than 0.3.
+  3. **The road's motion does not explain the light here.** er, the smallest light difference along the vector's
+     correspondences on screen (FSR's two sample places; x now against x + v before; x before against x - v now), at
+     least 0.15 (full from 0.3).
+  4. **The light here stands still.** s0 = |ln| between the two frames' 16 x 16 light at x under er (none from 2 er), or
+     FSR's light lies outside the interval the two frames span at x (by 0.1 to 0.25).
+  5. **FSR's light differs from the place's** at the 4 x 4 scale (|ln| 0.05 to 0.15).
+  6. **Depth.** The still content found in (1) is not nearer than x's own surface: ln of the two dilated depths
+     (reversed) under 0.15, none from 0.3.
+
+  The relight is FSR's colour times exp(place light - FSR's light) at 4 x 4, the place light being the mean of both real
+  frames'. HUD-layer pixels are left alone.
+- Images: 4.9 MiB tiled. With `FSR_PXBAND=1` they lie in `pxl_mean`'s memory, which nothing reads between `pxl_apply` and
+  the next list's `pxl_mean` (`sequence.py`'s `PLACE_IN_PXL`; the barrier plan and listlint take an alias as its host).
+  They get images of their own when a capture stage reads `pxl_mean` (`pxlmean`, `pxl`, `FSR_CAP`'s default `all`).
+  Without the alias int19m did not fit (224.3 MiB against 220).
+
+### Measured in the frame generation lab
+
+The lab's skip-frame scenes from run 95's `FSR_SEQ=tri` captures, with a real truth (frame k between k-1 and k+1; the
+motion is twice a console frame's). The synthetic scenes have an exact mid frame. Measures: mean of the largest channel's
+error (full) and the same on 8 x 8 block means (low-pass, the light), against int17's picture. int18 is int17 plus
+`FSR_OVCLEAN`, which changes no picture without LPZ's box.
+
+- **Tuned on:** tri-d01, tri-d03, tri-foot1, foot-h61, chase-car-60-s0, chase-truck-60-sx.
+- **Held out:** tri-d02, the other on-foot scenes, the other chase scenes, night-car-* and n93-*.
+- **The depth gate (6)** was added after the held-out foot-nf36 got 16% worse without it. Its bounds come from the tuning
+  scenes: below the vehicles ln(ds / dx) is -1.5 to +0.13 at the 90th percentile, on foot 0.38 and more at the 10th. So
+  nf36 and d43 no longer count as held out for it.
+- **The ceiling:** relighting every pixel of the box below the vehicle takes the low-pass error 9.19 / 7.88 / 22.50 to
+  6.27 / 5.95 / 14.09 (d01 / d02 / d03; -32 / -25 / -38%). The target of a third is out of reach for d02 by any relight
+  of this kind.
+
+Below the vehicle (`below`, the box under the bumper to the screen's bottom) and the whole frame:
+
+| scene | int17 below (full / low-pass) | int19 below | change | int19 whole frame (full / low-pass) |
+|---|---|---|---|---|
+| tri-d01 (tuned) | 10.36 / 9.19 | 8.67 / 7.28 | -16.3 / -20.8% | -1.6 / -2.4% |
+| tri-d02 (held out) | 9.85 / 7.88 | 8.33 / 6.19 | -15.4 / -21.4% | -2.0 / -3.1% |
+| tri-d03 (tuned) | 24.77 / 22.50 | 18.15 / 15.29 | -26.7 / -32.0% | -16.7 / -18.7% |
+| tri-d01 in PQ | 9.68 / 8.61 | 8.02 / 6.76 | -17.1 / -21.5% | -1.6 / -2.5% |
+| tri-d02 in PQ | 7.35 / 5.42 | 6.81 / 4.86 | -7.4 / -10.3% | -0.9 / -1.6% |
+| tri-d03 in PQ | 11.65 / 10.58 | 10.00 / 8.91 | -14.2 / -15.8% | -10.0 / -11.1% |
+
+"In PQ": the same frames through the lab's `synth.to_pq` (the SDR white at 203 cd/m2), scored in 10-bit codes / 4.
+No HDR drive with a truth exists; the game's own HDR grade is brighter in the highlights. The rule's thresholds are ln
+ratios of stored codes, which PQ compresses, so it acts less there. In the two n93 HDR scenes, with the depth gate off,
+it fires on 0.09 to 0.17% of the pixels against 0.58% in their SDR versions.
+
+**On foot** (all eight scenes, int19 against int17): at most 0.01% of the pixels change (tri-foot1 426 pixels,
+foot-pole61's character -0.1%), every region within 0.0%. Without the depth gate (k1, the same kernel otherwise):
+
+| scene | whole frame | silband | onlyone |
+|---|---|---|---|
+| tri-foot1 (tuned) | +0.3% | | |
+| foot-h61 (tuned) | +0.2% | +0.6% | +2.2% |
+| foot-nf36 (held out) | +16.2% | +24.7% | +36.4% |
+| foot-d43 (held out) | +2.2% | +10.0% | +22.8% |
+| foot-h20 (held out) | +0.7% | +3.5% | +39.4% |
+
+In nf36 it fired in the gaps of a near still fence, where the background moves behind it. The background's 16 x 16 light
+is a moving texture's that happens to stay the same, and FSR's error there is small-scale, so a low-frequency relight
+makes it worse. Every such case has the still content nearer than the pixel. Below a followed vehicle the road on screen
+is nearer than the vehicle or as near.
+
+**Synthetic chase scenes** (errors of 0.05 to 0.4 codes; int17 leaves little to gain):
+- **Tuned.** chase-car-60-s0: whole -1.2%, vehicle -2.0%. chase-truck-60-sx: -0.3%.
+- **Held out, better.** chase-car-140-s6: whole -5.6%, vehicle -23%, shadow -3.5%. chase-bike-140-s0: whole -3.9%,
+  shadow -7.6%, but `onlyone` +33% (0.030 -> 0.040).
+- **Held out, worse.** chase-boat-diag-s6: shadow +1.1%, `onlyone` +120% (0.26 -> 0.57). chase-car-diag-sx: shadow
+  +1.6%, `onlyone` +45% (0.23 -> 0.34).
+- **Held out, unchanged.** chase-car-t36, chase-truck-tv30, night-car-60, night-car-140.
+
+**The n93 night scenes** are unchanged by int19. Their road is one flat layer behind the car (ln(ds / dx) = 0.92
+everywhere, the value the on-foot scenes have), so the depth gate keeps the rule off. Without it the glow got 2 to 7%
+better (n93-night3: glow -6.6%, shadow -3.7%). The real drives' depth is not like that.
+
+### Tried and dropped
+
+- **Photometric gates alone.** The light standing still here; the interval clamp (FSR's light into the span of the two
+  frames' light, no stillness test); same-surface tests along the vector. Little gain, or a high cost on foot.
+- **A scale test.** FSR's 4 x 4 light error required at 16 x 16 in the same direction: kept 69% of nf36's gain and 95% of
+  its loss.
+- **The 4 x 4 light still between the frames.** The good and bad pixels' distributions overlap: medians 0.30 / 0.23 on
+  d01, 0.03 / 0.34 on nf36.
+- **Loosening the gates.** Every gate blocks relatively more loss than gain: together they keep 57 to 67% of the ceiling's
+  gain at 21 to 55% of its loss.
+- **The HUD layer in `pxl_place_mean`.** A 4K read for every pixel; the kept coverage (half size, R8) is used instead.
+
+### What is left (crops in `out/keep/run95/place/`, not in the repository: int17 | int19 | truth | green better, red worse)
+
+- **The copies in FSR's texture stay.** tri-d03: a dark copy of the bumper's lower edge and the hitch on the road. The
+  shadow's light is right around them.
+- **Two red seams.** A thin one at the lower edge of the shadow band, and the lane dash's edge where it enters the shadow.
+- **Not reached.** Pixels whose still content lies more than four half vectors away, and a vehicle that slides on screen
+  faster than 0.15 of the road (the zone's test fails).
+- **A turn.** chase-car-t36 is unchanged.
+
+### Cost (estimated, not measured)
+
+- **`pxl_place_mean_hud`** (64 VGPRs, 16 waves): per display pixel three frame texels, one dilated vector and one kept
+  coverage texel, about 115 MB a list. `pxl_mean_rgb_ov` and `light_ov` read both 4K frames (66 MB) in 0.18 to 0.22 ms
+  (run 95), 300 to 370 GB/s, so about 0.31 to 0.38 ms.
+- **`pxl_place_hud`** (48 VGPRs, 16 waves): every pixel two field texels and up to four dilated vectors along its motion,
+  24 to 60 MB, about 0.1 to 0.15 ms. In the zone it adds about 30 fetches from the block images (5 MiB), the mask, two
+  depths, the HUD layer and the output.
+- **Together** about 0.4 to 0.55 ms a list, 6 to 8% of int18's 6.8 ms standing. `FSR_PROF=1` would measure it; no such
+  build is made.
+
+### Builds (out/, not run on the console)
+
+Each is int18's defines plus `FSR_PLACE=1`. The first log line names it (`main.c`, behind `FSR_SEQ_PLACE`). int18's
+defines alone give int18's ELF again (`out/lpz_framegen_fsrtest_int18r.elf`, d862d6cfabc7).
+
+| ELF (`out/lpz_framegen_fsrtest_*.elf`) | `FSR_CAP` | sha256 (first 12) | list words | images | listlint |
+|---|---|---|---|---|---|
+| int19 | pair | 92a23f909aaa | 2538 | 202.3 MiB, sequence 208 MiB | ok, 20 faults caught |
+| int19m | pair,gfield,disocc,interp, `FSR_WIN=768x176 FSR_WINY=1120` | 2ddc54d9ae99 | 3498 | 219.5 MiB, sequence 222 MiB | ok, 20 faults caught |
+
+int19m's captures judge FSR's stages below the vehicle, not the place passes: no capture stage holds `place4`,
+`place16` or the picture after `pxl_place`. Scripts: `out/keep/run95/build19.sh`, `build19m.sh`, `build18r.sh`.
