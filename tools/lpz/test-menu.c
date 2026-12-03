@@ -4,6 +4,7 @@
  * temporary one (fopen is redirected), the game's memory a struct in this program.
  *   cc -O2 -Wall -Wextra -Werror -DLPZ_FSR tools/lpz/test-menu.c -lm -o /tmp/test-menu-fsr && /tmp/test-menu-fsr
  *   cc -O2 -Wall -Wextra -Werror tools/lpz/test-menu.c -lm -o /tmp/test-menu && /tmp/test-menu
+ * (/tmp/test-menu-fsr --ui <dir> writes the menu's text instead, for tools/lpz/menu-preview.py)
  * FSR build: crafted config files (the owner's res_pct=67 among them) come out as FSR 3 at 60% with lista_ib=0 and the
  * other keys kept, each correction logged once and the file written again; random button sequences (combinations,
  * holds with repeat, both pages) never leave FSR 3 at 60%, the cursor only reaches rows that can change, every such row
@@ -184,9 +185,24 @@ static void test_buttons(void) {
 #endif
 }
 
-int main(void) {
+/* --ui <dir>: the menu's text as ui_build makes it, both pages open (ui_main.bin, ui_adv.bin), for
+ * tools/lpz/menu-preview.py; the selected rows are "Frame generation" and "Graphics" */
+static int dump_ui(const char *dir) {
+  load(NULL); g_menu_open = 1;
+  for (int pg = 0; pg < 2; pg++) {
+    g_page = pg; g_sel = pg ? AV_GFX : IT_FG; ui_build();
+    char path[512]; snprintf(path, sizeof path, "%s/%s", dir, pg ? "ui_adv.bin" : "ui_main.bin");
+    FILE *f = fopen(path, "wb"); if (!f || fwrite(g_ui, 1, sizeof g_ui, f) != sizeof g_ui) { perror(path); return 1; }
+    fclose(f);
+  }
+  unlink(g_cfg_tmp);
+  return 0;
+}
+
+int main(int argc, char **argv) {
   (void)g_has_lsfg; (void)preset_guess;               /* used by main.c */
   snprintf(g_cfg_tmp, sizeof g_cfg_tmp, "/tmp/test-menu-%d.txt", (int)getpid());
+  if (argc == 3 && !strcmp(argv[1], "--ui")) return dump_ui(argv[2]);
 #ifdef LPZ_FSR
   test_config();
 #else
@@ -194,6 +210,14 @@ int main(void) {
   CHECK(RES_VAL[g_set.res] == 67 && g_set.modo == 7 && g_set.preset == 2 && g_set.fila == 2);
 #endif
   test_buttons();
+  /* UI word 2: HDR for the FSR build's glass menu (menu_glass.comp); 0 in upstream's, whose menu.comp reserves it */
+  load(NULL); g_menu_open = 1;
+#ifdef LPZ_FSR
+  g_hdr = 1; ui_build(); CHECK(((uint32_t *)g_ui)[2] == 1u);
+  g_hdr = 0; ui_build(); CHECK(((uint32_t *)g_ui)[2] == 0u);
+#else
+  ui_build(); CHECK(((uint32_t *)g_ui)[2] == 0u && ((uint32_t *)g_ui)[3] == 0u);
+#endif
   unlink(g_cfg_tmp);
   printf("%s: %d checks, %d failed\n",
 #ifdef LPZ_FSR

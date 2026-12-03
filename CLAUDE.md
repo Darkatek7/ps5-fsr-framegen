@@ -97,7 +97,13 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   choose, `settings_load` pins `modo=fsrteste`, `preset=4`, `res_pct=60` and `lista_ib=0` whatever the file says
   (each correction logged once in `mihawk.txt`, the file then written again), boot3 renders at 60% whatever the file
   says, and its mode guard skips frame generation for one session instead of falling back to MihawkGen
-  (`menu_logic.h`, `fsr_cfg_pin`; host test `tools/lpz/test-menu.c`). The sequence is `tools/fsr/sequence.py`, which `mklsfg.py` runs when
+  (`menu_logic.h`, `fsr_cfg_pin`; host test `tools/lpz/test-menu.c`). Its menu is a panel of frosted glass
+  (`lpz/source/mihawk/menu_glass.comp`: `menu_glass_down` averages the picture under the panel into a 56 x 48 image,
+  `menu_glass` draws the panel from it with a cubic B-spline; built by `compile-glass.sh`, bound by `mklsfg.py` under
+  `LSFG_FSRT` in place of `menu`; the normal build keeps `menu.bin`). In HDR upstream's `menu.comp` stores its text
+  as PQ codes 0.93 to 1.0, thousands of cd/m2; the glass reads UI word 2 (`g_hdr`) and puts its white at 203 cd/m2.
+  `tools/lpz/menu-preview.py` renders both menus from their SPIR-V on lavapipe over a synthetic scene, SDR and HDR.
+  Not run on the console yet. The sequence is `tools/fsr/sequence.py`, which `mklsfg.py` runs when
   `LSFG_FSRT` names it: `FSR_SEQ=of` (default) is the optical flow, `FSR_SEQ=fi` the flow plus the interpolation
   passes (the only one that changes the picture), `FSR_SEQ=luma` the flow's first pass alone; `mv` and `in` run no
   FSR pass and capture the game's motion vectors and depth (`mv`: read several ways, with a window of both frames;

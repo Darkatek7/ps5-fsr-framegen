@@ -226,6 +226,10 @@ static void ui_action(int row, int sel, const char *label) {
   char l[96]; snprintf(l, sizeof l, "   %s", label); ui_line(row, sel ? 2 : 0, l);
 }
 
+#ifdef LPZ_FSR
+static int g_hdr;   /* main.c's: the display buffers are HDR (2:10:10:10, PQ). The FSR build's menu kernel (menu_glass.comp)
+                     * reads it in UI word 2 (reserved in menu.comp) and maps its white to 203 cd/m2 there */
+#endif
 /* two pages: 0 = main (presets), 1 = advanced */
 enum { IT_FG, IT_PRESET, IT_FPS, IT_ADV, IT_CLOSE, NMAIN };
 enum { AV_MODO, AV_FLUXO, AV_RES, AV_GFX, AV_SHARP, AV_FILA, AV_CMENU, AV_CFG, AV_BACK, NADV };
@@ -235,6 +239,9 @@ static char g_msg[64];
 static void ui_build(void) {
   memset(g_ui, 0, sizeof g_ui);
   *(uint32_t *)g_ui = g_menu_open ? 1u : 0u;
+#ifdef LPZ_FSR
+  ((uint32_t *)g_ui)[2] = g_hdr ? 1u : 0u;
+#endif
   char v[64];
   ui_line(0, 5, g_page ? "  " MENU_TITLE "  >  Advanced" : "  " MENU_TITLE);
   ui_line(1, 3, "  GTA VI  ·  frame generation to 60 FPS");
