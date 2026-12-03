@@ -3785,7 +3785,7 @@ check, no crash line in the kernel log. Logs `out/keep/mihawk-run82-int4.txt`, `
   `out/keep/pldmgr-backup-2026-12-02/`).
 - Not judged: driving (the owner), any vehicle, water, night; the moving picture by eye.
 
-## The owner's drive with int5, and a slide of the still light (run 85, FSR_SLIDE=1, s1)
+## The owner's drive with int5, and a slide of the still light (run 85, FSR_SLIDE=1)
 
 **Run 85** (2026-12-02/03, HDR, the owner driving int5 in sun; recordings `out/keep/rec/owner-f/f1` to `f5`, log
 `out/keep/mihawk-run85-int5-owner.txt`): "not really fixed". Below the car in many generated frames: dark bars and
@@ -3813,31 +3813,42 @@ the current frame's light moved by 5 display pixels along either axis (four more
 point, only where the rule reads the path). The margin and `FSR_LIGHTZ`'s gate are unchanged. No constant of a vehicle,
 screen region or camera.
 
+Second part (af942c4, "s2" or "rel35" below): the still thresholds grow with the contrast the rule has to correct. With
+`fAlong` the light's difference along the vector (the quantity the margin already reads), the stillness counts as none
+above max(0.25, 0.35 fAlong) and as full below max(0.1, 0.175 fAlong); not where neither frame is painted (`bNeither`,
+z3's case keeps its thresholds). Found on drive-2: a lane marking's dash end moving through a block beside the shadow
+changes that block's light by 0.3 to 0.6 in |ln|, so the rule let go at a shadow whose contrast to the sunlit road is
+far larger (1 to 1.5), and the previous frame's shaded marking was painted below the shadow. A path that differs by
+little against a large correction is still "still enough" now; at low contrast (fences, foliage) nothing changes. 0.5
+(`rel5`) in place of 0.35: nearly the same on the drives (drive-5 24, drive-2 4 blocks over 0.3) and a little worse at
+fences (shv60's fence edges 15.54 -> 15.71, h61's silhouette band 22.29 -> 22.48).
+
 ### Numbers (PC, the whole chain from the console's inputs as int5 runs it: `FSR_BORDER=repair`, `FSR_OF=lite`)
 
 Light error below the car: 16 x 16 display blocks of the bottom 460 rows where the two frames' light agrees within |ln|
 0.1 (light standing still there), the output's block light against the frames' geometric mean; blocks off by more than
 0.15 / 0.3, and the mean |ln| (`out/keep/png/s1-run62-dN-bottom.png`: prev / int5 / s1 / cur):
 
-| run 62 | blocks | int5 | s1 |
-|---|---|---|---|
-| drive-1 | 4092 | 410 / 82 / 0.062 | 362 / 66 / 0.059 |
-| drive-2 | 5716 | 142 / 21 / 0.039 | 111 / 9 / 0.037 |
-| drive-3 | 6357 | 29 / 4 / 0.029 | 18 / 0 / 0.028 |
-| drive-4 | 5263 | 216 / 98 / 0.051 | 101 / 11 / 0.040 |
-| drive-5 | 5650 | 214 / 59 / 0.045 | 164 / 29 / 0.040 |
-| drive-6 | 5852 | 284 / 24 / 0.043 | 262 / 24 / 0.042 |
+| run 62 | blocks | int5 | s1 | s2 (af942c4) |
+|---|---|---|---|---|
+| drive-1 | 4092 | 410 / 82 / 0.062 | 362 / 66 / 0.059 | 355 / 64 / 0.058 |
+| drive-2 | 5716 | 142 / 21 / 0.039 | 111 / 9 / 0.037 | 108 / 6 / 0.037 |
+| drive-3 | 6357 | 29 / 4 / 0.029 | 18 / 0 / 0.028 | 18 / 0 / 0.028 |
+| drive-4 | 5263 | 216 / 98 / 0.051 | 101 / 11 / 0.040 | 78 / 6 / 0.039 |
+| drive-5 | 5650 | 214 / 59 / 0.045 | 164 / 29 / 0.040 | 157 / 27 / 0.040 |
+| drive-6 | 5852 | 284 / 24 / 0.043 | 262 / 24 / 0.042 | 262 / 23 / 0.042 |
 
-In drive-4 the bars are gone and the shadow is whole; in drive-5 the shadow under the bumper is nearly the real frame's.
+In drive-4 the bars are gone and the shadow is whole; in drive-5 the shadow under the bumper is nearly the real frame's;
+with s2 drive-2's marking runs through the shadow's edge unbroken (s1 still broke it).
 Synthetic third-person scenes with a true mid frame (`tp.py`, mean of the max channel error; the shadow zone):
 
-| scene | int5 all | s1 all | int5 shadow | s1 shadow |
-|---|---|---|---|---|
-| h61 (still character, fence at 61 px) | 3.66 | 3.89 | | |
-| nf36 (near fence, background at 36 px) | 2.99 | 3.24 | | |
-| sh61 (+ a still shadow) | 3.79 | 4.03 | 6.91 | 6.85 |
-| sh120 | 4.18 | 4.12 | 8.03 | 6.99 |
-| shv60 (diagonal) | 3.13 | 3.16 | 9.15 | 8.18 |
+| scene | int5 all | s1 all | s2 all | int5 shadow | s1 shadow | s2 shadow |
+|---|---|---|---|---|---|---|
+| h61 (still character, fence at 61 px) | 3.66 | 3.89 | 3.89 | | | |
+| nf36 (near fence, background at 36 px) | 2.99 | 3.24 | 3.24 | | | |
+| sh61 (+ a still shadow) | 3.79 | 4.03 | 4.03 | 6.91 | 6.85 | 6.83 |
+| sh120 | 4.18 | 4.12 | 4.09 | 8.03 | 6.99 | 6.58 |
+| shv60 (diagonal) | 3.13 | 3.16 | 3.14 | 9.15 | 8.18 | 7.96 |
 
 With the shadow sliding (`SHSLIDE`, the kernel with the same slide built beside `FSR_NEITHER`'s hunk, which is inert on
 these scenes): at 120 px of background motion the shadow zone 7.76 -> 6.70 (slide 4 px down), 8.22 -> 7.14 (8 px), 8.45
@@ -3845,7 +3856,7 @@ these scenes): at 120 px of background motion the shadow zone 7.76 -> 6.70 (slid
 7.70 at 4 px, 7.44 -> 7.41 at 8 px across). The cost is beside a still silhouette (h61's band 18.6 -> 22.2) and at a near
 fence (nf36 +0.25). On foot (run 69, int5 against s1): `sky-r2` 14093 display pixels change by more than 24 codes, half of
 them in the 400 columns at the edge the picture leaves through (frond pieces there a little more opaque); `railing-1`
-2303, nothing visible.
+2303, nothing visible. s2 against int5: `sky-r2` 15323, `railing-1` 2478.
 
 ### What did not work, on the way
 
@@ -3863,11 +3874,33 @@ them in the 400 columns at the edge the picture leaves through (frond pieces the
 - A thin dark line across the road in the PC runs was the PC run's own: it ran without `FSR_BORDER=repair`, and the
   current sample reached the frames' dark bottom rows. With the repair (as on the console) no such row in any drive.
 
-### Left (int5 and s1 alike)
+### Left (int5, s1 and s2 alike)
 
-- drive-2: a lane marking that runs through the shadow's lower edge breaks there, a dark band along the marking below the
-  shadow: a dash's end passing a point of the path changes its light, the rule lets go, and the previous frame's shaded
-  marking is painted below.
 - drive-6: a red marker on the ground that stands still on screen behind the car is drawn twice (the second, faint, about
   half the road's motion lower): too small for 16-pixel blocks.
 - On foot, sky-r2's frond pieces at the edge the picture leaves through (z4 already).
+
+## int6m and int6 on the console (run 86)
+
+int6 is int5 + `FSR_SLIDE=1` in its first form (the slide alone, e72bd50); int6m adds
+`FSR_CAP=pair,disocc,light,interp FSR_WIN=1152x288 FSR_WINY=1008` (the window down to the screen's bottom). Both
+2026-12-03, HDR, on foot at the deck house by day (agents cannot drive). Logs `out/keep/mihawk-run86-int6m.txt`,
+`mihawk-run86-int6.txt`; captures `out/keep/cap/run86-*`.
+
+- **int6m**: three captures at a fast turn, taken with `fsr_cap_norebuild` (the pair right in all three by `fsr: pair:`).
+  `disocc`, `lightz` (the gate bits equal in 100%, 287113 to 315439 set) and `light` (the rule in 100%) ok in all three.
+  `interp`: ok in captures 1 and 3, and **where the slide kernel and int5's differ (17040 and 6470 display pixels) the
+  console equals the slide kernel in 100%**. Capture 2 failed `interp` in 21140 pixels, all in the screen's bottom 30 rows:
+  the idle camera's letterbox bars were retracting (the character had stood idle for about three minutes), and the HUD
+  layer covered a full-width strip there in this frame and the one before; `check-fg.py` runs the kernel without the HUD
+  layer, the console with it. With the covered pixels left out, 98.3% equal and 98.7% within two codes, the rest in the
+  rows right above the strip (not looked into further; no HUD in the windows of 1 and 3). Capture 1 read the SPD counter
+  at 144 at the dump (0 in 2 and 3): the general check's FAIL, not the passes'.
+- **int6**: armed at t=36, 541 s, no failed check, a clean close (`game closing ... generated=17479`, `injector: session
+  ended (rc=0)`). One camera cut of the idle camera (the reset byte and a field-of-view jump together) gave one list with
+  the current frame. One capture with the HUD layer: "HUD left alone" at 279 px a frame (median half vector), the border
+  repaired, the edge line in 2% of the rows.
+- **Time.** The list 5.8 to 6.2 ms standing, 6.3 to 6.7 turning (8.5 at most). The game with frame generation off (the
+  first 36 s, standing): 33.3 ms a frame, **21 to 28% of its frames late** already. With it on, standing: 33.3 to 33.7 ms,
+  23 to 32% late; while the agent turned the camera in bursts: 34.5 to 35.5 ms, 44 to 67% late. Whether that is the list's
+  GPU time or the game's own cost of turning (it streams more) is the question of run 87.

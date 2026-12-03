@@ -158,7 +158,10 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   `test-cphook.c` with `-DFSR_CUT`; int4, run 82: every reset the probe saw gave one cut list), `FSR_LIGHTZ=1` (with `FSR_LIGHT=1 FSR_DM=1
   FSR_SIL=1 FSR_STILL=1`: `ffx-lightz.patch`, `FSR_LIGHT`'s rule gated by a depth bit the mask pass writes behind the
   light buffer and by the light over the whole vector; capture stage `lightz`, judged whenever `disocc` and `light` are
-  captured; z4, on the console in int5m and int5 (runs 83, 84), "The light rule gated by depth" under "Still open"). v0.1.0 (f1) is
+  captured; z4, on the console in int5m and int5 (runs 83, 84), "The light rule gated by depth" under "Still open"),
+  `FSR_SLIDE=1` (with `FSR_LIGHTZ=1`: `ffx-slide.patch`, the light rule's stillness tolerant of a 5-pixel slide of the
+  still light and its thresholds at least 0.35 of the contrast to correct; a vehicle's shadow slides with it; int6 / int7,
+  "The light rule's slide" under "Still open"). v0.1.0 (f1) is
   `FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy FSR_HUD=layer FSR_DM=1 FSR_BORDER=repair FSR_OF=lite`; v0.2.0 (h10) adds
   `FSR_HUDPREV=1 FSR_HUDFALL=1 FSR_SIL=1`. Every test build ends with `listlint.py`, which rebuilds
   the per-frame lists with the injector's own builder on the PC and checks packet framing, every address and every
@@ -957,6 +960,20 @@ Still open before anything useful runs:
     list 5.8 to 6.0 ms standing and 6.8 turning. **int5 is the build in the Payload Manager** (from 2026-12-02); the
     picture while driving is the owner's to judge. Runs 80 and 81 measured no turn (the MCP's `ps5_stick` ignores
     parameter names it does not know: `right_x` and `duration_ms`, not `stick`, `x`, `duration`).
+  - **The light rule's slide** (`FSR_SLIDE=1`, 2026-12-03; stream-measure.md, "The owner's drive with int5, and a slide
+    of the still light"). The owner drove int5 (run 85, HDR, sun): dark bars about half the road's motion below the car and
+    sunlit patches inside its shadow in many generated frames. Cause, on run 62's drives with int5's kernels: the car and
+    its shadow slide a few pixels on screen between the frames (drive-4: 6.5 display px), the 16 x 16 block light at the
+    shadow's edges then differs between the frames, and the light rule's path test let go wherever a sample lands near
+    that edge; stock FSR painted the shadow copy or the sunlit road. `ffx-slide.patch`: each point's stillness also with
+    the current light moved 5 px along either axis, and the still thresholds at least 0.35 of the contrast along the
+    vector (a lane marking's edge moving through a block beside the shadow, drive-2). Light error blocks below the car
+    over |ln| 0.3: drive-4 98 -> 6, drive-5 59 -> 27, drive-2 21 -> 6, drive-1 82 -> 64; synthetic scenes with a true
+    mid frame: +0.23 beside a still silhouette (h61), +0.25 at a near fence (nf36), better with a still shadow at 120 px
+    (sh120 4.18 -> 4.09). Tried and dropped: no path test (fences far worse), a trimmed path, an 8-px slide, the current
+    frame where unsure, `FSR_NEITHER`, `FSR_PREVZ=2`'s velocity test. Left: a red ground marker standing still behind the
+    car drawn twice (drive-6), frond pieces at the leaving edge of a very fast turn (sky-r2). int6 (the slide alone) ran
+    on the console in run 86 (int6m: the slide kernel equals the PC's in 100% where it differs from int5's).
   - **The light rule gated by depth** (`FSR_LIGHTZ=1`, z4, 2026-12-02, PC only; stream-measure.md, "The light rule gated
     by depth (FSR_LIGHTZ=1, z4)"). z3's open case: one frame rejected beside an occluder, the light here still by
     coincidence, and the rule paints the occluder. fi_disocclusion_mask writes one bit per render texel (the current depth
