@@ -3938,3 +3938,40 @@ to 36.2 ms apart, int6o's 33.6 to 34.8; the other shots 33.3 to 34.5 in both. No
 So `FSR_OF=lite` stays: dropping the flow buys nothing measurable in the frame rate here and costs quality in what the
 game's vectors do not describe (shadows, water, smoke: 3 to 8% mean error on the PC, "A cheaper optical flow" in
 CLAUDE.md).
+
+## int7m and int7 on the console, and frame generation off / on / off in one session (run 88)
+
+int7 is int6 with af942c4's `ffx-slide.patch` (the still thresholds that grow with the contrast to correct); int7m adds
+int6m's capture section. Their log lines and manifests are int6's byte for byte, so the ELF's sha256 was checked before
+every send (int7 a98edc4f..., int7m 197ba254...) and the captures were judged with `FSR_VARIANT_DIR=out/fsr-int6m`
+(`check-fg.py`'s new interp_variant: where the two builds' `fi_interpolate` differ by more than one code, which one the
+console is within one code of). 2026-12-03, HDR, on foot. Logs `out/keep/mihawk-run88-int7m{,-b}.txt`,
+`mihawk-run88-int7.txt`, `out/keep/run88/`; captures `out/keep/cap/run88-*`.
+
+- **The new kernel runs and equals the PC.** At the deck railing at dusk (captures 6 to 8): where int7m's and int6m's
+  kernels differ (4188, 3030 and 16183 pixels) the console is within one code of int7m's in 100.00 / 98.45 / 100.00% and
+  of int6m's in 0.00% each; `disocc`, `lightz`, `light`, `interp` ok in all three. Capture 7 has one patch of 636 pixels
+  beyond two codes (display rows 2055 to 2094, columns 1100 to 1151, no HUD there), not looked into further. Five captures
+  in a kitchen before (the save loaded indoors): 0 to 12 differing pixels each (not told apart: indoors the light
+  rule's contrast rarely reaches the new thresholds), interp ok in four; capture 2 failed on the game's "fridge"
+  prompt, which the HUD layer covers (18401 of its 19087 mismatching pixels; there the console shows the current frame,
+  as the HUD variant must; `check-fg.py` runs the kernel without the layer).
+- **int7**: a HUD capture at 413 px a frame "HUD left alone" (in the layer the current frame in 100.00%), the border
+  repaired. No failed check in any of the three sessions, each closed cleanly.
+- **Frame generation off / on / off in one session** (int7, by day on the deck; `/data/lpz/fsr_copy_em_teste` before the
+  start held it off, `fsr_copy_auto` armed it at t=278, `fsr_copy_off` ended it at t=578; each phase 100 s standing with
+  a nudge of the right stick every 25 s against the idle camera, twelve 8-second turns, 40 s standing). Lines wholly
+  inside a part:
+
+  | | stand | turn |
+  |---|---|---|
+  | OFF1 game time | 33.4 ms, 23.7 / 27.0% late | 33.3 to 33.4 ms, 17.0 / 19.8% late |
+  | ON game time | 33.3 to 33.4 ms, 26.4 / 26.7% late | 35.6 to 35.7 ms, 54.8 / 54.9% late (stumbles 8 to 11%) |
+  | ON GPU our list | 6.12 to 6.14 ms, max 6.27 | 6.89 to 6.95 ms, max 7.60 |
+  | OFF2 game time | 33.3 ms, 27.9 / 28.0% late | 33.4 ms, 20.0 / 23.6% late |
+
+  **Standing, the list costs the game nothing measurable; turning, it costs about 2.2 ms a frame** (35.6 against 33.4, the
+  late share 55% against 17 to 24%). The off phases on both sides agree, so the game's clock (16 minutes of its day) did
+  not move the baseline. Read with run 87 (1.2 ms less list turned into no measurable gain across two sessions, night
+  against day): the game itself is near its budget while turning, and how much of the list's time shows in its frame time
+  is not linear in the list's time; a within-session comparison of two lists has not been made (a build has one list).
