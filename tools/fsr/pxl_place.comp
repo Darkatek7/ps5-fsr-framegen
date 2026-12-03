@@ -1,7 +1,8 @@
 #version 450
 // SPDX-License-Identifier: GPL-3.0-or-later
-// FSR_PLACE=1: the light of the place below a followed vehicle (or beside a character), two passes after FSR's last write of
-// the generated frame (after pxl_apply).
+// FSR_PLACE=1: the light of the place below a followed vehicle, two passes after FSR's last write of the generated frame
+// (after pxl_apply). Beside a still character the depth test (6) keeps it off; on the ground below one it could act, but
+// in none of the frame generation lab's on-foot scenes did it.
 //
 // A vehicle the chase camera follows stands about still on screen, and so does its shadow, while the road under both moves
 // with the game's vectors. FSR paints a pixel x from the previous frame at x + f and the current one at x - f (f the game

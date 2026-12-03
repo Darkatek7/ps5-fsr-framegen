@@ -5204,3 +5204,40 @@ defines alone give int18's ELF again (`out/lpz_framegen_fsrtest_int18r.elf`, d86
 
 int19m's captures judge FSR's stages below the vehicle, not the place passes: no capture stage holds `place4`,
 `place16` or the picture after `pxl_place`. Scripts: `out/keep/run95/build19.sh`, `build19m.sh`, `build18r.sh`.
+
+### Checked after the build
+
+- **The committed tree gives the same ELFs.** int18 d862d6cfabc7, the normal build f5df9d5217e7, int19 92a23f909aaa,
+  int19m 2ddc54d9ae99; listlint ok on each.
+- **The kernels the console runs equal the ones the lab scored.** int19 runs `pxl_place_mean_hud` and `pxl_place_hud`;
+  the lab scores the non-HUD pair, its scenes having no HUD layer. The lab's `bin/lab placecheck` (lavapipe, int19's
+  kernel folder) runs on int17's picture of chase-car-140-s6, tri-d01 and tri-d03 (int18 makes the same picture):
+  - the non-HUD pair reproduces the preset int19 bit for bit;
+  - the HUD pair with an empty layer and coverage gives the same output and block images;
+  - a HUD-layer rectangle leaves its pixels untouched and nothing else changes;
+  - a kept-coverage rectangle makes its blocks invalid and no other 4 x 4 block changes.
+- **`check-fg.py --selftest` and `check-ovclean.py --selftest` pass.** `check-fg.py` names `FSR_PLACE` in its log. It
+  cannot judge an int19m capture as built: with `FSR_PREVZ=6` and the stage `disocc` it asks for `FSR_CAP=prevz`, the
+  kept images (12 MiB), which do not fit beside this window. int18m's current capture plan has the same limit. The
+  captures are for the branch map of `out/keep/run95/analysis/`, as int18m's were.
+- **Near LPZ's box.** With `FSR_OVCLEAN=1`, `pxl_place_mean_hud` leaves the box's marked pixels out of the light instead
+  of reading the clean saves. So `check-ovclean.py`'s "every pass equal to a run without the box" does not extend to the
+  place passes: blocks under the box are invalid, and the rule does not act where its light reads them.
+
+### How far this goes
+
+- **The target of a third is met on tri-d03 only** (-32%). tri-d01 and tri-d02 are at -21%, and relighting every pixel of
+  d02's box would give only -25%.
+- **The synthetic chase scenes:** their shadow regions are not clearly lower, and `onlyone` is worse on three held-out
+  ones (at errors under 0.6 codes).
+- **One vehicle.** The three drives with a real truth show the same pickup (the same plate), by night and by day. The
+  synthetic chase scenes have car, truck, motorbike and hull, but almost no error left below them.
+- **The held-out evidence is thinner than the table's labels.**
+  - Thresholds (1) to (5) were set before tri-d02 was looked at, and d02 scores the same with and without the depth gate,
+    so its -21.4% is held out for them.
+  - The gate's bounds were chosen with every on-foot scene's and d02's depth ratios on screen.
+- **On foot the rule does not act.** A character's shadow on the ground is not handled in any lab scene.
+- **The n93 night scenes:** the gate cost their 2 to 7% glow gain, because their road is a flat layer.
+- **HDR** is judged only on the PQ versions of SDR frames.
+- **The cost** of 0.4 to 0.55 ms adds to a list that already costs frames in turns (run 88: 35.6 ms a frame turning
+  with the list on, 33.4 without).
