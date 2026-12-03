@@ -4434,3 +4434,52 @@ capture of the texture as read at the flip (`flip_vectors`) is left out.
   frame, estimate), 20 texels more than int12 in the window. The first capture's SPD counter read 756 (`check-fg.py`: MISMATCH
   by that line alone, the next two 0): consts.bin is read from the live sequence while the next lists run, so a pyramid pass
   in flight at the dump; not seen before in any capture.
+
+### At night under street lights, and the band rule (FSR_PXBAND=1, int17)
+
+- **The owner's night drives with int16** (run 93, 2026-12-03, HDR; recordings `out/keep/rec/owner-h/` and run 93's `h1` to `h4`):
+  the copy of the car's rear is gone. Left, in his words: the cars drag a black bar behind them under street lights, in
+  turns and with long shadows, and sometimes red light from the lamps trails the car. The fps box flickers with frame
+  generation (a separate item, not looked into).
+- **What the console paints there** (int16n: int16 with `FSR_CAP=interp,light,pxl FSR_WIN=1152x160 FSR_WINY=1136`, six
+  captures while he drove at night, `n1` to `n6`; branch maps `out/keep/run93/anal.py`, the light rule ported to numpy
+  `lrule.py`). A street light behind the car throws the car's shadow far ahead of it, and that shadow slides 20 to 50 display
+  px a frame on screen while the road under it moves by 150 to 270. At the bottom of the screen the road leaves the picture:
+  there the current frame's sample `x - f` is off screen and FSR (with `FSR_EDGEFIELD`) paints from the previous frame alone,
+  at `x + f`, which carries the shadow, or a lamp's glow, half the road's motion down. The bar is that: the band of the
+  shadow's lower edge drawn lower (n1, n5), a yellow piece of a reflector's glow (n2). int16's light rule does not stop it:
+  its stillness gate needs the 16 x 16 block light to stand still along the vector, and a sliding shadow's edge does not;
+  the glow differs from the road in colour much more than in luma, and the rule reads luma.
+- **`FSR_PXBAND=1`** (`pxl_mean_rgb`: `pxl_mean.comp` with `PXL_RGB`, the 4 x 4 means per colour channel as well, RGBA16F, two
+  texels a block; `pxl_apply_band`: `pxl_apply.comp` with `PXL_BAND`; with the HUD layer `pxl_apply_band_hud`). Only where
+  one of FSR's two samples lies off screen. Per colour channel the foreign light `a` = the sample's light at its place
+  against the mean of both frames' light here, over the 4 x 4 blocks and over a 3 x 3 grid of them 8 px apart (a shadow's or
+  a lamp's light is wide, a lane marking is not); it must stand still at the sample's place (the other frame's light there
+  within 0.25 to 0.5 of `|a|`), and the road's own motion must not explain the frames (the other frame's light here and at
+  the sample's place against the sample frame's one whole vector further along, with the field's own vector at the sample's
+  place). Where all three hold, the pixel becomes the medoid of the sample, the current frame's own pixel and the previous
+  frame's own pixel by their light: a real frame's pixel where the sample is the odd one out. Where neither frame is usable
+  at such an edge (the other sample rejected), the current frame's own pixel where the light here stands still. Needs
+  `FSR_PXLIGHT=1`; the plain kernels are byte for byte what they were.
+- **On the console's own inputs** (the kernels on lavapipe over each capture's window, `kbar.py`; equal to the numpy model
+  `csim.py` where the model is defined): of the pixels where the sample is far darker than the current frame here (the
+  bar), the rule changes 82.7% in n1, 25.1% in n2, 42.2% in n3, 66.9% in n4, 93.0% in n5; in the rest of the band 8.7, 37.7,
+  32.1, 16.3 and 35.1% (in n5 the dark line across the road and the lighter patch; n2 has 46062 pixels where neither frame is
+  usable). Not run on the console yet.
+- **On synthetic night scenes with an exact mid frame** (`out/keep/run93/tpn.py`: `tpv.py`'s chase with a long street-light
+  shadow down to the screen's edge, sliding or not, a tail lamp's red glow on the road attached to the vehicle, reflectors and
+  light pools moving with the road; `bscore.py`, int16 against int17, pixels over 8 / over 24 codes in the whole frame): carw3
+  (by day) 66793 / 10903 -> 80611 / 9641, night1 156663 / 49319 -> 170488 / 47537, pool 112965 / 41103 -> 125420 / 38658, n3
+  without a slide 160082 / 25641 -> 168127 / 23128, without a shadow 200875 / 39858 -> 213959 / 38622, h61 and nf36 equal (rest
+  1396 -> 1185 and 48 -> 266 over 8, none over 24). The strong errors fall, and in every walking scene 9000 to 14000 more
+  pixels are off by more than 8: the band then shows a real frame's own road, the right light but the texture where that
+  frame had it. **Worse with the shadow sliding** (n3 with 40 px a frame: 176805 / 52102 -> 190148 / 56341): between the
+  mid frame's edge and the previous frame's, two of the three candidates are in shadow and the medoid picks the shadow.
+- **Tried and dropped:** the sample relit by the ratio of the 4 x 4 light here to the light at its place (worse in every
+  scene, carw3 107087 / 23309, night1 239906 / 79829: block means are not light where the road has texture at their scale; z1
+  met the same), and no fire where the light here changes between the frames (n1's bar from 92.7% covered to 38 to 48%: the
+  shadow slides across most of it).
+- **Not found on the console yet:** int16 draws the still red glow twice in the middle of the synthetic scene (the glow region
+  10.6 codes mean error without a shadow, int17 the same: the band rule does not act there). Run 90's night captures (the
+  plate lamp's glow below the bumper) show it single, no capture covers the screen above the band at night while driving, and
+  the h3 clip's most red frames (12.1 s) are a passing vehicle's lamps.

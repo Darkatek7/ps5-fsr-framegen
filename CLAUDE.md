@@ -169,7 +169,11 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   `FSR_PXLIGHT=1` (with `FSR_SEQ=fg`: `pxl_mean.comp` and `pxl_apply.comp` after the inpainting, where FSR keeps both
   samples and a light step lies between them, the blend of FSR's own two samples weighted by the frames' light along the
   whole vector, only where FSR's picture is the plain blend of the two (int10); capture stages `pxlmean`, `pxl`; int9, run 91;
-  int10, run 92; "The light of the place per pixel" under "Still open"). v0.1.0 (f1) is
+  int10, run 92; "The light of the place per pixel" under "Still open"), `FSR_PXBAND=1` (with `FSR_PXLIGHT=1`: `pxl_mean_rgb` keeps
+  the 4 x 4 light per colour channel too, `pxl_apply_band` acts in the band where one of FSR's samples lies off screen: where
+  that sample brings wide light that stands still at its place and the road's motion does not explain, the medoid of the sample
+  and both frames' own pixels by their light; the night bar below the car, run 93; int17; "At night under street lights" in
+  stream-measure.md). v0.1.0 (f1) is
   `FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy FSR_HUD=layer FSR_DM=1 FSR_BORDER=repair FSR_OF=lite`; v0.2.0 (h10) adds
   `FSR_HUDPREV=1 FSR_HUDFALL=1 FSR_SIL=1`. Every test build ends with `listlint.py`, which rebuilds
   the per-frame lists with the injector's own builder on the PC and checks packet framing, every address and every
