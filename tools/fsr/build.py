@@ -4,7 +4,7 @@
 them LPZ's sequence builder would accept.
 
   tools/fsr/docker-build.sh            every pass
-  tools/fsr/docker-build.sh fi of      only these groups (fi, of, up; fia, fih, fihm, fie, fiae, fihme, fihe, fidm, fiadm, fisil, fiasil, fistill, fiastill, fisilstill, fiasilstill, fihp, fihmp, fihf, fihmf, fis, fihfs, fihmfs, fisilstillh, fiasilstillh, fiho, fihmfh, fihfh, fisilstill2, fiasilstill2, fisilstill2h, fiasilstill2h, fisilpz, fisilpza, fisilpzb, fisilstillpz, fisilstillpza, fisilstillpzb, fiasilpz, fiasilstillpz, fishade, fihfshade, fief, filight, fihflight, fisilstilllz, fiasilstilllz, filightz, fihflightz, filightzs, fihflightzs, fihflightzsc, fihmflightzsc, hc only when named)
+  tools/fsr/docker-build.sh fi of      only these groups (fi, of, up; fia, fih, fihm, fie, fiae, fihme, fihe, fidm, fiadm, fisil, fiasil, fistill, fiastill, fisilstill, fiasilstill, fihp, fihmp, fihf, fihmf, fis, fihfs, fihmfs, fisilstillh, fiasilstillh, fiho, fihmfh, fihfh, fisilstill2, fiasilstill2, fisilstill2h, fiasilstill2h, fisilpz, fisilpza, fisilpzb, fisilstillpz, fisilstillpza, fisilstillpzb, fiasilpz, fiasilstillpz, fishade, fihfshade, fief, filight, fihflight, fisilstilllz, fiasilstilllz, filightz, fihflightz, filightzs, fihflightzs, fihflightzsc, fihmflightzsc, filightzsnf.., fihmflightzsnf.., fihflightzsnf.., hcnf, hc only when named)
   FSR_SDK_DIR, FSR_OUT_DIR    other directories than out/ffx-sdk, out/fsr (relative: to the repo); docker-build.sh
                               does not pass them on, so give them to its docker run with -e
 
@@ -47,7 +47,9 @@ the same with the hold's gate: <pass>_dm_sil_still2_hold and <pass>_atlas_dm_sil
 list's kept depth and vectors): <pass>_dm_sil[_still]_prevz and <pass>_atlas_dm_sil[_still]_prevz (FSR_PREVZ=2), and
 "fisil[still]pza" and "fisil[still]pzb" its tests one at a time (PC). "hc" is this directory's own GLSL kernels (*.comp), each <name>.* in
 the output, with its push constants, and the kernels of HC_VARIANTS: one of those sources again with a define
-(gate_copy_cut: gate_copy.comp with GATE_CUT, FSR_CUT=1).
+(gate_copy_cut: gate_copy.comp with GATE_CUT, FSR_CUT=1). "filightzsnf<f>[r<r>]", "fihmflightzsnf<f>[r<r>]",
+"fihflightzsnf<f>[r<r>]" and "hcnf" are FSR_NFILL's fills where neither frame is painted at a screen edge (ffx-nfill.patch, pxl_apply.comp's
+PXL_NFILL; NFILL_VARIANTS below), PC only so far.
 
 Output: out/fsr/<pass>.{spv,json,txt,bin,cache} and a table. The exit status is 0 only if every pass is accepted.
 Nothing here runs on the console and nothing under lpz/ is written."""
@@ -313,6 +315,35 @@ HC_VARIANTS = {'gate_copy_cut': ('gate_copy.comp', ['-DGATE_CUT=1']),   # FSR_CU
                'light_ov': ('light.comp', ['-DLIGHT_OV=1'] + OV_DEFS),
                'pxl_mean_ov': ('pxl_mean.comp', ['-DPXL_OV=1'] + OV_DEFS),
                'pxl_mean_rgb_ov': ('pxl_mean.comp', ['-DPXL_RGB=1', '-DPXL_OV=1'] + OV_DEFS)}
+# FSR_NFILL (PC only so far, tools/fsr/ffx-nfill.patch on top of ffx-slide.patch, and pxl_apply.comp's PXL_NFILL): the fill
+# where neither frame is painted because one sample lies off screen and the mask rejects the other (the band below a vehicle
+# the road leaves the screen through). Fill 1 the current frame's own pixel (int18's), 2 the mean of both frames' own pixels
+# here, 3 FSR's inpainting; ramp r: mixed from the off-screen frame's edge pixel over r display pixels beyond the edge.
+# Per (fill, ramp), suffix _nf<fill>[r<ramp>]: filightzsnf.. <pass>_lightz_slide_nf.. (PC, no HUD), fihmflightzsnf..
+# <pass>_hudfall_lightz_slide_nf.. (PC, HUD), fihflightzsnf.. <pass>_atlas_hudfall_lightz_slide_nf.. (console), and in hcnf
+# pxl_apply_band_nf.. (PC), pxl_apply_band_hud_nf.. (PC, HUD) and pxl_apply_band_hud_ov_nf.. (console). Fill 1 without a ramp is int18 itself: no group. Not in tools/fsr/build-test.sh.
+NFILL_VARIANTS = ((1, 8), (1, 16), (2, 0), (2, 8), (2, 16), (3, 0), (3, 8), (3, 16))
+NFILL_PATCH = SLIDE_PATCH + ('ffx-nfill.patch',)
+
+
+def nfill_suffix(fill, ramp):
+    return '_nf%d' % fill + ('r%d' % ramp if ramp else '')
+
+
+NFILL_HC = {}
+for _f, _r in NFILL_VARIANTS:
+    _s = nfill_suffix(_f, _r)
+    _d = ['-DFFX_FRAMEINTERPOLATION_NEITHER_FILL=%d' % _f, '-DFFX_FRAMEINTERPOLATION_NEITHER_RAMP=%d.0f' % _r]
+    GROUPS['filightzs' + _s[1:]] = dict(GROUPS['filightzs'], suffix='_lightz_slide' + _s, patch=NFILL_PATCH, defs=GROUPS['filightzs']['defs'] + _d)
+    GROUPS['fihflightzs' + _s[1:]] = dict(GROUPS['fihflightzs'], suffix='_atlas_hudfall_lightz_slide' + _s, patch=NFILL_PATCH,
+                                          defs=GROUPS['fihflightzs']['defs'] + _d)
+    GROUPS['fihmflightzs' + _s[1:]] = dict(GROUPS['fihmflightzs'], suffix='_hudfall_lightz_slide' + _s, patch=NFILL_PATCH,
+                                           defs=GROUPS['fihmflightzs']['defs'] + _d)
+    _p = ['-DPXL_NFILL=%d' % _f, '-DPXL_NRAMP=%d.0' % _r]
+    NFILL_HC['pxl_apply_band' + _s] = ('pxl_apply.comp', HC_VARIANTS['pxl_apply_band'][1] + _p)
+    NFILL_HC['pxl_apply_band_hud' + _s] = ('pxl_apply.comp', HC_VARIANTS['pxl_apply_band_hud'][1] + _p)
+    NFILL_HC['pxl_apply_band_hud_ov' + _s] = ('pxl_apply.comp', HC_VARIANTS['pxl_apply_band_hud_ov'][1] + _p)
+GROUPS['hcnf'] = dict(glsl=True, optional=True, variants=NFILL_HC)   # only these kernels of tools/fsr/*.comp
 RADV_ENV = dict(RADV_PERFTEST='cswave32', RADV_FORCE_FAMILY='navi21')
 
 
@@ -442,7 +473,9 @@ def main():
     bad = total = 0
     for group in want:
         g = GROUPS[group]
-        if g.get('glsl'):
+        if g.get('glsl') and 'variants' in g:
+            jobs = [(v, os.path.join(HERE, f), tuple(d)) for v, (f, d) in sorted(g['variants'].items())]
+        elif g.get('glsl'):
             jobs = [(f[:-len('.comp')], os.path.join(HERE, f), ()) for f in sorted(os.listdir(HERE)) if f.endswith('.comp')]
             jobs += [(v, os.path.join(HERE, f), tuple(d)) for v, (f, d) in sorted(HC_VARIANTS.items())]
         else:

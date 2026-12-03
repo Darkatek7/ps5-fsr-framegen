@@ -4709,6 +4709,19 @@ manifest's `tri` entry says so (`vectors: "scan"`).
    The scene refers to the capture's files and copies nothing: keep the folder. The `skip(space= bad= idx= wait=)` counters of
    `mihawk.txt` (cumulative) on the lines before and after the capture tell whether a flip went without a list.
 
+### On the console (run 95, 2026-12-03, SDR)
+
+The console's HDR switched to Off ("On When Supported" before), `fps_na_tela=0` in the config (the counter is drawn into
+the frames otherwise). The tri payload (c8d7f1fb) ran 15 minutes: the mode guard passed, `skip(...)` 0 from start to end,
+the list 0.7 to 1.1 ms. A capture is written about 25 s after `capturar` and downloads in seconds; one every 40 s while
+the owner drove. Five captures, four accepted by `bin/lab convert tri` (lists in a row, both strips equal, check-mv a
+vector field with the texture's convention): `tri-foot1` (on foot at the deck house, a stick turn, 28.8% of the frames'
+difference left), `tri-d01` (a pickup from behind on a bridge, night and rain, tail lights on wet road, 74.7%),
+`tri-d02` (an on-ramp curve at dusk, 66.4%), `tri-d03` (a parking garage under strip lights: a hard shadow below the
+pickup and a lane dash passing under it, 48.4%). The fifth was the pause menu, refused ("the vectors of k and k+1 are the
+same words"). The money display is in every frame and the minimap in the driving ones: a score must leave both out (tri
+captures no HUD layer). Captures under `out/keep/cap/tri-*` (game frames, not in the repository).
+
 ## A cheaper list (FSR_PXSPLIT=1, FSR_HUDCOARSE=1)
 
 int18p's profile (above) puts `fi_interpolate` at 2.34 / 2.62 ms (standing / turning) and `pxl_apply_band_hud_ov` at

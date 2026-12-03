@@ -75,6 +75,13 @@ hudcoarse=True (with slide=True, hud_fall=True; FSR_HUDCOARSE=1): before the mas
 'hud_coarse') writes two bits a cell of 8 x 8 display pixels behind the gate's bits in 'light' (hud_coarse_base), where
 the HUD tests can be true, and fi_interpolate runs as *_lightz_slide_hc (ffx-hudcoarse.patch, groups fihmflightzsc and
 fihflightzsc), which makes them only there: the same picture with fewer fetches (tools/fsr/check-same.py hudcoarse).
+nfill='own'|'blend'|'inpaint', nramp=0|8|16 (with slide=True; FSR_NFILL, PC only so far): the fill where neither frame is
+painted because one sample lies off screen and the mask rejects the other (the band below a vehicle the road leaves the
+screen through): the current frame's own pixel (the default, int18's), the mean of both frames' own pixels there, or FSR's
+inpainting; nramp > 0 mixes the fill from the off-screen frame's edge pixel over that many display pixels beyond the edge.
+fi_interpolate runs as *_lightz_slide_nf<1|2|3>[r<ramp>] (ffx-nfill.patch, build.py's groups filightzsnf..) and, with
+pxband=True, pxl_apply_band as pxl_apply_band[_hud][_ov]_nf.. (PXL_NFILL, group hcnf), whose fallback in that band would
+otherwise write the own pixel again.
 border=True: before everything, tools/fsr/border_repair.comp (build.py's group hc) replaces the two frames' outermost two
 rows and columns by the third, in place (FSR_BORDER=repair of sequence.py, which runs it at the start of the console's
 list): every later pass reads the repaired frames. Labels 'border_repair (prev)' and 'border_repair (cur)'.
@@ -270,11 +277,19 @@ def uniform_members(name, index=0):
     return [b for b in json.load(open(os.path.join(ref.FSR_DIR, name + '.json')))['bindings'] if b['kind'] == 'uniform'][index]
 
 
+NFILL = {'own': 1, 'blend': 2, 'inpaint': 3}                        # FSR_NFILL's fills (tools/fsr/build.py's NFILL_VARIANTS)
+
+
+def nfill_suffix(fill, ramp):
+    """The kernels' suffix of a fill and ramp: '' for int18's own pixel without a ramp, else build.py's nfill_suffix."""
+    return '' if (fill, ramp) == ('own', 0) else '_nf%d' % NFILL[fill] + ('r%d' % ramp if ramp else '')
+
+
 class Chain:
     def __init__(self, prev, cur, vectors, depth, game=None, given=None, log=print, snapshots=True, search='model', hud=None, edge=False, dm=False,
                  border=False, of='full', hud_prev=None, sil=False, hud_fall=False, still=False, shadow=False, hold=False, prevz=None,
                  prevz_test='', shade=False, edgefield=False, light=False, lightz=False, slide=False, stillfield=False,
-                 pxlight=False, pxband=False, ovclean=False, ov_saves=None, pxsplit=False, hudcoarse=False):
+                 pxlight=False, pxband=False, ovclean=False, ov_saves=None, pxsplit=False, hudcoarse=False, nfill='own', nramp=0):
         self.g = dict(GAME, **(game or {}))
         self.given, self.log, self.snapshots, self.search = dict(given or {}), log, snapshots, search
         for k, v in self.given.items():
@@ -321,6 +336,11 @@ class Chain:
         self.hudcoarse = hudcoarse                                       # fi_interpolate's HUD tests behind hud_coarse.comp's bits
         assert not hudcoarse or (slide and hud_fall), 'the FSR_HUDCOARSE kernel is built on FSR_SLIDE and FSR_HUDFALL'
         assert not stillfield or edgefield, 'the FSR_STILLFIELD kernel is built on FSR_EDGEFIELD'
+        # FSR_NFILL (ffx-nfill.patch, pxl_apply.comp's PXL_NFILL): the fill where neither frame is painted at a screen edge
+        assert nfill in NFILL and nramp in (0, 8, 16), (nfill, nramp)
+        self.nfill = nfill_suffix(nfill, nramp)
+        assert not self.nfill or (slide and not hudcoarse and not pxsplit), \
+            'the FSR_NFILL kernels are built on FSR_SLIDE, not with FSR_HUDCOARSE or FSR_PXSPLIT'
         assert not lightz or (light and dm and sil and still and (prevz is None or prevz_test in ('b', 'h', 'v', 'j', 'k'))), \
             'the FSR_LIGHTZ kernels are built on FSR_LIGHT, FSR_DM, FSR_SIL and FSR_STILL, with FSR_PREVZ only as its velocity test (b, h, v)'
         assert not shade or not (hold or shadow or edge), 'the FSR_SHADE kernels are not built with the hold, the shadow or the edge (PC: fi_interpolate_shade, no HUD)'
@@ -637,7 +657,7 @@ class Chain:
                           dict({'prev_color': 'prev_color', 'cur_color': 'cur_color', 'rw_light': 'light'}, **self.ov_binds()),
                           'light', 'tools/fsr/light.comp (FSR_LIGHT=1)', push=[dw, dh, lgw, lgh, (lgw + 63) & ~63, 2])
             sb = {'r_light': 'light'}
-        self.dispatch('fi_interpolate' + hud + hp + ('_edge' if self.edge else '') + ('_shadow' if self.shadow else '') + ('_hold' if self.hold else '') + ('_shade' if self.shade else '') + ('_lightz' + ('_slide' if self.slide else '') if self.lightz else '_light' if self.light else '') + ('_hc' if self.hudcoarse else ''), (dgx, dgy),
+        self.dispatch('fi_interpolate' + hud + hp + ('_edge' if self.edge else '') + ('_shadow' if self.shadow else '') + ('_hold' if self.hold else '') + ('_shade' if self.shade else '') + ('_lightz' + ('_slide' if self.slide else '') if self.lightz else '_light' if self.light else '') + ('_hc' if self.hudcoarse else '') + self.nfill, (dgx, dgy),
                       dict({'r_game_motion_vector_field_x': 'game_motion_vector_field_x', 'r_game_motion_vector_field_y': 'game_motion_vector_field_y',
                             'r_optical_flow_motion_vector_field_x': 'optical_flow_motion_vector_field_x',
                             'r_optical_flow_motion_vector_field_y': 'optical_flow_motion_vector_field_y',
@@ -679,7 +699,7 @@ class Chain:
                 self.dispatch('pxl_band' + hud + ov, (cd(dw, 8), cd(dh, 8)), binds,
                               'pxl_band', 'tools/fsr/pxl_apply.comp (FSR_PXBAND=1, FSR_PXSPLIT=1: the band rule)', push=[dw, dh, rw, rh, mw, mh])
             else:
-                self.dispatch('pxl_apply' + ('_band' if self.pxband else '') + hud + ov, (cd(dw, 8), cd(dh, 8)), binds,
+                self.dispatch('pxl_apply' + ('_band' if self.pxband else '') + hud + ov + (self.nfill if self.pxband else ''), (cd(dw, 8), cd(dh, 8)), binds,
                               'pxl_apply', 'tools/fsr/pxl_apply.comp (FSR_PXLIGHT=1)', push=[dw, dh, rw, rh, mw, mh])
 
     def ov_binds(self):

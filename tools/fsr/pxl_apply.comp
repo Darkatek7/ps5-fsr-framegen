@@ -43,6 +43,12 @@
 // neighbourhood, the car's lamps included; there the current frame's own pixel where the light here stands still. The
 // band leaves the step rule above untouched (it ran only where both whole-vector samples are on screen). Tuned in numpy on
 // run 93's night captures (out/keep/run93/csim.py).
+// PXL_NFILL (FSR_NFILL, PC only so far; with PXL_BAND): the fill of the band rule's fallback where neither frame is usable
+// (one sample off screen, the other rejected), as tools/fsr/ffx-nfill.patch does in fi_interpolate: 1 the current frame's
+// own pixel (as without it), 2 the mean of both frames' own pixels here (the previous one's left out on LPZ's box or the
+// game's HUD of that frame, PXL_OV), 3 FSR's picture as it is (its inpainting). PXL_NRAMP > 0 (display pixels): the fill
+// mixed from the off-screen frame's edge pixel at the screen's edge (the sample clamped to the screen) to the fill over
+// that distance beyond the edge, so the band's border has no step; with 3 that mixes the edge pixel over FSR's inpainting.
 // PXL_OV (FSR_OVCLEAN=1, pxl_apply_hud_ov and pxl_apply_band_hud_ov): the previous frame keeps LPZ's counter box and menu
 // panel (no restore on the frame on screen), which ov_mark.comp marks in the kept HUD coverage. FSR's own samples leave
 // them out; the step rule would pull a pixel back towards a previous sample there (where the box is the light step), and
@@ -72,6 +78,14 @@ layout(binding = 7) uniform texture2D hud_layer;
 layout(binding = 8) uniform texture2D hud_prev;
 #endif
 layout(push_constant) uniform Params { int dw, dh, rw, rh, mw, mh; } pc;
+#ifdef PXL_NFILL
+#ifndef PXL_BAND
+#error PXL_NFILL (FSR_NFILL) changes the band rule's fallback, which exists with PXL_BAND only
+#endif
+#ifndef PXL_NRAMP
+#define PXL_NRAMP 0.0
+#endif
+#endif
 
 const float TAU0 = 0.10, TAU1 = 0.25;
 const float KC = 0.5;                                 // (1) how closely b and c must fit one step
@@ -193,7 +207,30 @@ void main() {
 				// neither frame usable here: the current frame's own pixel where the light here stands still
 				const vec3 dl = abs(hc - hp);
 				const float wn = 1.0 - ramp(max(max(dl.r, dl.g), dl.b), B_N0, B_N1);
+#ifdef PXL_NFILL
+				// FSR_NFILL: another fill there (above), and the ramp from the edge pixel
+				if (wn > 0.0) {
+					const vec2 qo = offC ? x - f : x + f;          // the off-screen sample's place
+					const vec2 beyond = max(-qo, qo - dims);
+					const float r = PXL_NRAMP > 0.0 ? clamp(max(beyond.x, beyond.y) / PXL_NRAMP, 0.0, 1.0) : 1.0;
+					const ivec2 ie = clamp(ivec2(floor(qo)), ivec2(0), ivec2(pc.dw - 1, pc.dh - 1));
+					const vec3 edge = offC ? texelFetch(cur_color, ie, 0).rgb : texelFetch(prev_color, ie, 0).rgb;
+#if PXL_NFILL == 3
+					if (r < 1.0) imageStore(rw_output, p, vec4(mix(o.rgb, edge, wn * (1.0 - r)), o.a));
+#else
+					vec3 fill = own;
+#if PXL_NFILL == 2
+#ifdef PXL_OV
+					if (texelFetch(hud_prev, p >> 1, 0).r <= 0.5)
+#endif
+						fill = 0.5 * (own + texelFetch(prev_color, p, 0).rgb);
+#endif
+					imageStore(rw_output, p, vec4(mix(o.rgb, mix(edge, fill, r), wn), o.a));
+#endif
+				}
+#else
 				if (wn > 0.0) imageStore(rw_output, p, vec4(mix(o.rgb, own, wn), o.a));
+#endif
 				return;
 			}
 			const vec2 q = offC ? x + f : x - f;           // the one usable sample's place
