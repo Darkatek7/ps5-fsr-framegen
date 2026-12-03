@@ -214,9 +214,11 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   write the current frame's own pixel there): 1 own, 2 the mean of both frames' own pixels, 3 FSR's inpainting; a ramp
   mixes from the off-screen frame's edge pixel within r pixels of the edge, as far as that pixel's light matches the light
   here (unguarded it drew sunlit road into a still shadow). Inert without it (int18 rebuilt byte for byte). On run 95's
-  capture 3 the ramp takes the band's top seam from 24 to 2.5 codes (floor 6.8; captures 1, 2 and 4 unchanged), and on ten
-  synthetic chase scenes with an exact mid frame the blend with the 16-pixel ramp is the best variant against the truth in
-  every one; "The band where neither frame is painted: its fill (FSR_NFILL)" in stream-measure.md. v0.1.0 (f1) is
+  capture 3 the ramp takes the band's top seam from 24 to 2.5 codes (floor 6.8; captures 1, 2 and 4 unchanged), at the
+  price of a short smear of vertical streaks (the edge row stretched), and on thirteen synthetic chase scenes with an exact
+  mid frame (three in HDR) the blend with the 16-pixel ramp is the best variant against the truth, tied with the plain blend
+  where a shadow lies at the border, by small margins; not on the console. "The band where neither frame is painted: its
+  fill (FSR_NFILL)" in stream-measure.md. v0.1.0 (f1) is
   `FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy FSR_HUD=layer FSR_DM=1 FSR_BORDER=repair FSR_OF=lite`; v0.2.0 (h10) adds
   `FSR_HUDPREV=1 FSR_HUDFALL=1 FSR_SIL=1`. Every test build ends with `listlint.py`, which rebuilds
   the per-frame lists with the injector's own builder on the PC and checks packet framing, every address and every

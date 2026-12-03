@@ -4979,8 +4979,10 @@ picture moves by 35 to 37 codes on average with the fill of the unknown texels (
 are approximate. The bottom step of capture 3 is not the fill's: below the band FSR paints the previous frame's sample alone
 (the current one off screen, the previous one beside the car), and that picture is about 70 codes darker than both frames'
 own pixels there (the car's shadow, displaced); the band is at the frames' own level in every variant but the inpainting
-ones, which pull it towards the dark. Crops: `out/keep/run95/neither/cap3_band*.png`, `cap5_band*.png` (not in the
-repository).
+ones, which pull it towards the dark. **What the ramp costs:** over its rows the off-screen frame's edge row is stretched
+into vertical streaks (capture 3 at 4x, `cap3_top_zoom4.png`): the seam goes, a short smear of streaks takes its place. A top
+step under the floor (2.5 against 6.8) is that smoothing, not texture. Crops: `out/keep/run95/neither/cap3_band*.png`,
+`cap3_top_zoom4.png`, `cap5_band*.png` (not in the repository).
 
 ### On synthetic chase scenes with an exact mid frame
 
@@ -5005,11 +5007,17 @@ largest channel's error against the truth over the band, 8-bit codes:
 | truck, no shadow | 76348 | 13.36 | 12.59 | 12.81 | 12.43 | **12.10** | 13.06 | 12.5 / 3.9 / 3.8 |
 | car forward, no shadow | 48149 | 13.87 | 13.32 | 12.53 | 12.36 | **12.21** | 12.53 | 9.9 / 2.6 / 4.2 |
 
-The blend with the 16-pixel ramp has the smallest error in every scene; the pixels more than 24 codes off in the whole frame
+The blend with the 16-pixel ramp has the smallest error in every scene (tied with the plain blend in six of the seven with a
+shadow, where the guard keeps the ramp off); the pixels more than 24 codes off in the whole frame
 fall with it too (car 15596 -> 15229, car without shadow 6183 -> 5052, truck without shadow 8244 -> 6052). The gain is small
 where the shadow lies at the border (the blend of two textures that both miss the truth), larger where the ramp acts. The
 inpainting fill is a smear (texture 0.2 to 0.6 of the surroundings') and the worst in the seven scenes with a shadow. What
 no fill restores: a lane marking that runs through the band (no frame shows it there).
+
+**In HDR** (the same generator's 2:10:10:10 PQ frames, the SDR white at 203 cd/m2; 10-bit codes; int18, own r16, blend,
+blend r16, inpaint): car 21.12 / 21.12 / 19.82 / **19.82** / 42.03, truck 15.34 / 15.34 / 14.41 / **14.41** / 33.37, car
+without shadow 28.59 / 26.28 / 26.68 / **24.85** / 32.95, the last one's top step 29.5 -> 2.3 (truth 7.2). PQ flattens the
+shadow's contrast, and still the guard keeps the ramp off in both shadow scenes (the picture equal to the plain blend's).
 
 ### The ramp without the light match (first form, dropped)
 
@@ -5021,6 +5029,8 @@ on the truck, 11.76 -> 15.87 / 19.75 with the slide. On the outputs, at the band
 against the own pixel's (16-pixel means) was under 0.1 in 98% of capture 3's border pixels and in 0 to 3% of the shadow
 scenes' (median 1.0): the match separates the two. With it the ramp gives exactly the picture without a ramp in six of the
 seven shadow scenes (in the boat's, ramp 16 is a little better) and keeps capture 3's cure (2.8 / 2.7 against 2.4 / 2.1).
+The match was added after those shadow scenes had shown the fault; its thresholds are the light rule's own (0.1 / 0.25), not
+tuned, and the scenes without a shadow and the HDR ones were run only after it was fixed.
 
 ### The earlier `FSR_NEITHER`
 
@@ -5031,8 +5041,13 @@ equal to int5 on every score; it did not have the blend, the ramp or `pxl_apply`
 ### Recommendation
 
 The blend with the guarded 16-pixel ramp (`nfill='blend', nramp=16`; `FFX_FRAMEINTERPOLATION_NEITHER_FILL=2`,
-`..._RAMP=16`, `PXL_NFILL=2`, `PXL_NRAMP=16`): it removes capture 3's top seam (24.1 -> 2.5, floor 6.8), is the best of all
-variants against the truth in all ten synthetic scenes, and where the light does not match it is the plain blend. It costs a
-few hundred bytes of code in each of the two kernels and one more light read in `pxl_apply`'s fallback, in the band only.
+`..._RAMP=16`, `PXL_NFILL=2`, `PXL_NRAMP=16`): it removes capture 3's top seam (24.1 -> 2.5, floor 6.8), is the best variant
+against the truth in all thirteen synthetic scenes (ten SDR, three HDR; tied with the plain blend where a shadow lies at the
+border), and where the light does not match it is the plain blend. The gain is small (0.25 to 1.8 codes of mean error
+against int18 with a shadow, 1.3 to 1.7 without; in HDR 0.9 to 1.3 and 3.7 10-bit codes), and the ramp trades the seam for a
+short smear of streaks: which of
+the two shows less in motion needs the owner's eye on the console; the plain blend (`nfill='blend'`) is the choice without
+the ramp. It costs a few hundred bytes of code in each of the two kernels and one more light read in `pxl_apply`'s fallback,
+in the band only.
 Not done: a console build (a `build-test.sh` define, `sequence.py`'s kernel names, `FSR_PXSPLIT`'s and `FSR_HUDCOARSE`'s
 kernels), and the side borders (capture 3's 29 to 31, floor 6), which none of these fills touches.
