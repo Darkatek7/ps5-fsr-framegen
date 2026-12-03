@@ -3818,7 +3818,9 @@ Second part (af942c4, "s2" or "rel35" below): the still thresholds grow with the
 above max(0.25, 0.35 fAlong) and as full below max(0.1, 0.175 fAlong); not where neither frame is painted (`bNeither`,
 z3's case keeps its thresholds). Found on drive-2: a lane marking's dash end moving through a block beside the shadow
 changes that block's light by 0.3 to 0.6 in |ln|, so the rule let go at a shadow whose contrast to the sunlit road is
-far larger (1 to 1.5), and the previous frame's shaded marking was painted below the shadow. A path that differs by
+far larger (the bottom 460 rows' block light spans 1.1 to 1.6 in ln between its 5th and 95th percentile on the six drives,
+and a step over two blocks reaches 1.1 to 1.4 at the 99th), and the previous frame's shaded marking was painted below the
+shadow. A path that differs by
 little against a large correction is still "still enough" now; at low contrast (fences, foliage) nothing changes. 0.5
 (`rel5`) in place of 0.35: nearly the same on the drives (drive-5 24, drive-2 4 blocks over 0.3) and a little worse at
 fences (shv60's fence edges 15.54 -> 15.71, h61's silhouette band 22.29 -> 22.48).
@@ -3904,3 +3906,35 @@ int6 is int5 + `FSR_SLIDE=1` in its first form (the slide alone, e72bd50); int6m
   first 36 s, standing): 33.3 ms a frame, **21 to 28% of its frames late** already. With it on, standing: 33.3 to 33.7 ms,
   23 to 32% late; while the agent turned the camera in bursts: 34.5 to 35.5 ms, 44 to 67% late. Whether that is the list's
   GPU time or the game's own cost of turning (it streams more) is the question of run 87.
+
+## The optical flow's cost against the game's frame time (run 87, int6p and int6o)
+
+2026-12-03, HDR, on foot at the deck house, the same spot and starting view in both sessions; int6p is int6 +
+`FSR_PROF=1`, int6o is int6 with `FSR_OF=off` (no optical flow; a 224 MiB pool cut in place of 256). One protocol in both:
+30 s standing, four 8-second turns, then after frame generation came on (t=36 in both) 60 s standing, eight 8-second
+turns, 30 s standing. Logs `out/keep/mihawk-run87-int6{p,o}.txt`, the snapshots at each phase boundary in
+`out/keep/run87/`, profiles `out/keep/prof-run87-int6p-{standing,turning}.labelled.txt`.
+
+| | int6p (flow lite) | int6o (no flow) |
+|---|---|---|
+| GPU our list, standing (normal camera) | 6.12 ms, max 6.26 | 4.97 ms, max 5.11 |
+| GPU our list, turning | 6.84 to 6.90 ms, max 7.58 | 5.62 to 5.66 ms, max 6.38 |
+| game time, turning (the one line wholly inside the turns) | 35.1 ms, max 42.9, 53.6% late | 35.3 ms, max 44.3, 54.7% late |
+| game time, standing (normal camera) | 33.3 ms, 24.0% late | 33.3 ms, 27.8% late |
+
+**1.2 ms less GPU time a list did not change the game's frame time while turning.** The flow costs 1.1 to 1.25 ms (as
+`FSR_OF=lite`'s profile says: of 6.91 ms turning, 1.13 the flow and 5.22 the interpolation, `fi_interpolate` alone 2.64,
+the game vector field with `FSR_EDGEFIELD` 0.79, the disocclusion mask 0.49, inpainting 0.35; lean barriers, so a figure is
+a barrier group's). What this does not show: whether the game turns at 35 ms without frame generation at all. In both
+sessions frame generation came on during the second or third turn before the "off" phase ended, so there is no turning
+line with it off; standing with it off the game was already 21 to 31% late at 33.3 ms. Run 88 measures off / on / off in
+one session.
+
+What weakens the comparison: session A loaded at night, B by day (same place); the whole 60 s of standing ran in the
+game's idle camera in both (it starts after about 45 s without input; different shots); with identical holds A ended
+facing the water, B facing the house. In the idle camera's slowest shot (field of view 0.559) int6p's frames were 35.0
+to 36.2 ms apart, int6o's 33.6 to 34.8; the other shots 33.3 to 34.5 in both. No failed check, no crash, a clean close.
+
+So `FSR_OF=lite` stays: dropping the flow buys nothing measurable in the frame rate here and costs quality in what the
+game's vectors do not describe (shadows, water, smoke: 3 to 8% mean error on the PC, "A cheaper optical flow" in
+CLAUDE.md).
