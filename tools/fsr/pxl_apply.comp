@@ -17,6 +17,9 @@
 // entry (FSR inpaints its vector there), where a sample of the whole vector lies off screen, nor (PXL_HUD) on the game's
 // HUD layer. The light comes from pxl_mean (blk x blk means, read bilinearly). Tuned on the PC (out/keep/run90): synthetic
 // chase scenes with an exact mid frame (car, truck, motorbike, a turn) and the on-foot scenes (unchanged there).
+// Only where FSR's picture is the plain blend of its two samples (|O - (P + C) / 2| within G of their difference): where
+// FSR's own rules chose otherwise this rule does not overrule them. Without that guard it brightened a band below a car's
+// rear at night (run 90, HDR: the plate lamp's glow under the bumper is a smooth gradient, not a step).
 // The generated frame is read and written through the display buffer's own descriptor (imageLoad, imageStore, as
 // border_repair.comp does). Nearest texels and a bilinear filter of our own. Six push dwords, every one used.
 #extension GL_EXT_samplerless_texture_functions : require
@@ -34,6 +37,8 @@ layout(binding = 7) uniform texture2D hud_layer;
 layout(push_constant) uniform Params { int dw, dh, rw, rh, mw, mh; } pc;
 
 const float TAU0 = 0.10, TAU1 = 0.25;
+const float G = 0.5, G_FLOOR = 0.004;                                  // the plain-blend guard
+float maxc(vec3 v) { return max(max(v.r, v.g), v.b); }
 
 // a bilinear sample at x in display pixels (texel centres at i + 0.5, clamped to the screen), one function per frame:
 // no function takes a resource (tools/fsr/access.py follows bindings only through flat code)
@@ -79,7 +84,9 @@ void main() {
 	vec4 h = texelFetch(hud_layer, p, 0);
 	if (max(max(h.a, h.r), max(h.g, h.b)) > 0.02) return;
 #endif
-	vec3 r = mix(bilerp_prev(x + f), bilerp_cur(x - f), tc);
+	vec3 ps = bilerp_prev(x + f), cs = bilerp_cur(x - f);
 	vec4 o = imageLoad(rw_output, p);
-	imageStore(rw_output, p, vec4(mix(o.rgb, r, w), o.a));
+	w *= clamp(1.0 - maxc(abs(o.rgb - 0.5 * (ps + cs))) / (G * maxc(abs(ps - cs)) + G_FLOOR), 0.0, 1.0);
+	if (w <= 0.0) return;
+	imageStore(rw_output, p, vec4(mix(o.rgb, mix(ps, cs, tc), w), o.a));
 }
