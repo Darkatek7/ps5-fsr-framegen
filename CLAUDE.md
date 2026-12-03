@@ -204,8 +204,9 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   step rule at 64 VGPRs and the band rule alone, `PXL_BAND_ONLY`) and `FSR_HUDCOARSE=1` (with `FSR_SLIDE=1 FSR_HUDFALL=1`:
   `hud_coarse.comp` writes two bits a cell of 8 x 8 pixels behind the gate's bits, and `ffx-hudcoarse.patch` runs
   `fi_interpolate`'s HUD tests only where a bit is set): both leave the picture bit for bit as it was
-  (`check-same.py pxsplit|hudcoarse` on lavapipe, with negative controls), not run on the console; "A cheaper list" in
-  stream-measure.md. v0.1.0 (f1) is
+  (`check-same.py pxsplit|hudcoarse` on lavapipe, with negative controls); on the console (perf1p against int18p, run 95,
+  HDR, the same place) the list 6.35 / 7.20 ms standing / turning against 6.81 / 8.08, no failed check, the picture not
+  captured there; "A cheaper list" in stream-measure.md. v0.1.0 (f1) is
   `FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy FSR_HUD=layer FSR_DM=1 FSR_BORDER=repair FSR_OF=lite`; v0.2.0 (h10) adds
   `FSR_HUDPREV=1 FSR_HUDFALL=1 FSR_SIL=1`. Every test build ends with `listlint.py`, which rebuilds
   the per-frame lists with the injector's own builder on the PC and checks packet framing, every address and every

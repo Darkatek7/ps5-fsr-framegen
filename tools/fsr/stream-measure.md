@@ -4709,7 +4709,7 @@ manifest's `tri` entry says so (`vectors: "scan"`).
    The scene refers to the capture's files and copies nothing: keep the folder. The `skip(space= bad= idx= wait=)` counters of
    `mihawk.txt` (cumulative) on the lines before and after the capture tell whether a flip went without a list.
 
-## A cheaper list (FSR_PXSPLIT=1, FSR_HUDCOARSE=1; PC only)
+## A cheaper list (FSR_PXSPLIT=1, FSR_HUDCOARSE=1)
 
 int18p's profile (above) puts `fi_interpolate` at 2.34 / 2.62 ms (standing / turning) and `pxl_apply_band_hud_ov` at
 0.47 / 0.74 ms, the latter at 128 VGPRs over the whole 4K picture. Two options make the list cheaper and leave every pixel
@@ -4847,7 +4847,22 @@ and perf1m's own manifests on run 62's drive-1 (a capture written as the injecto
 unknown inputs at the window's edge), and a block of 4 codes in `interpolated` or `pxlout` fails that stage and only
 that.
 
-### On the console (left to do)
+### On the console (run 95, 2026-12-03, HDR, on foot at the deck house)
+
+perf1p and int18p one after the other at the same place, the game closed in between, each armed at t=36, every list in
+play with a fresh copy, no failed check in either. `FSR_PROF=1`, about 200 lists a profile, standing and turning
+(`right_x=1` for 10 s):
+
+| | list standing (mean / max) | list turning (mean / max) | `fi_interpolate` standing / turning | the band rule standing / turning |
+|---|---|---|---|---|
+| int18p | 6.81 / 7.00 ms | 8.08 / 8.92 ms | 2.09 / 2.65 ms | 0.43 / 0.75 ms (`pxl_apply_band_hud_ov`) |
+| perf1p | **6.35 / 6.53 ms** | **7.20 / 8.08 ms** | **1.50 / 1.85 ms** (`_hc`) | 0.25 + 0.12 / 0.32 + 0.25 ms (`pxl_apply_rgb_hud_ov` + `pxl_band_hud_ov`) |
+
+`hud_coarse` costs 0.16 ms. So the list is 0.46 ms cheaper standing and 0.88 ms turning, more than the estimate below; the
+pictures were not captured in this run (perf1n, perf1m and perf1h not run). The merged branch rebuilds int18 (d862d6cf),
+perf1 (f192c6f9), perf1p (3de27d77) and tri (c8d7f1fb) byte for byte, and the normal build (f5df9d52).
+
+### On the console (left to do before run 95)
 
 - perf1 against int18 in one session, standing and turning: the first log line, armed and fresh, no failed check, and
   "GPU our list" (int18: 6.7 / 7.7 ms). Expected from the static counts: `fi_interpolate` 20 fetches fewer a pixel
