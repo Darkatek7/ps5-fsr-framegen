@@ -4346,3 +4346,9 @@ car140tl 46610 / 6165 -> 46630 / 6241, truck in a turn 166484 / 63497 -> 167788 
 +0.3%, **the boat in a turn 108315 / 18944 -> 110905 / 22663** (its wake and hull edge move with the flow, not the game's
 vectors). The owner has shown the fault below boats, so lite stays the default; lite2 is there if a heavy scene needs the
 half millisecond.
+
+Run 62's six whole drive captures (SDR, sun, a pickup, straight; int8's chain output with int12's pxl_apply port,
+`out/keep/run92/drivecrop.py`): below the car no copy of the plate or the bumper in int8 or int12, the shadow in place with a
+single edge; int12 changes 69 to 1162 pixels of the zone by over 16 codes against int8, none by over 64 in the shadow crops.
+Left in both: a faint 16-pixel block step inside the shadow where the previous frame has tyre dust (drive-4) and a faint
+corner line in the shadow (drive-5). No turn is among these captures.
