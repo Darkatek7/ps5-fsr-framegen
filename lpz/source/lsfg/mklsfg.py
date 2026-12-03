@@ -214,6 +214,7 @@ if NONE:   # without LSFG: the third buffer gets a copy of the current one; full
     passes.append(dict(k=K('rawdpf'), gx=cd(EW, 8), gy=cd(EH, 8), binds=[T(-21), S(PREVD)], mode=2, push=[EW, EH]))
     CAPW, CAPH = 1600, 1000
 CONSTS_RAW = None; NEED_EXT = 0
+PREV_OVERLAY = True    # the tail draws counter and menu on the previous frame again; an FSR test sequence may say no (FSR_OVCLEAN)
 if FSRT:   # FSR test sequences live outside lpz/: LSFG_FSRT names the script (tools/fsr/sequence.py), which runs here and
            # replaces passes, images, CAP and CONSTS_RAW
     exec(compile(open(FSRT).read(), FSRT, 'exec'))
@@ -306,8 +307,9 @@ MNW, MNH = 44 * 32 + 64, 16 * 64 + 64
 UIB = ('B', -11)
 P('overlay', cd(OVW, 8), cd(OVH, 8), [S(GAME_GEN)])
 P('menu', cd(MNW, 8), cd(MNH, 8), [S(GAME_GEN), UIB])
-P('overlay', cd(OVW, 8), cd(OVH, 8), [S(GAME_PREV)])          # again on the previous (cleaned before generate)
-P('menu', cd(MNW, 8), cd(MNH, 8), [S(GAME_PREV), UIB])
+if PREV_OVERLAY:
+    P('overlay', cd(OVW, 8), cd(OVH, 8), [S(GAME_PREV)])      # again on the previous (cleaned before generate)
+    P('menu', cd(MNW, 8), cd(MNH, 8), [S(GAME_PREV), UIB])
 PB(OVX, OVY, 0, 0, OVW_, OVH_, GAME_CUR, SAVE_OV); PB(MNX, MNY, 0, 0, MNW_, MNH_, GAME_CUR, SAVE_MN)
 P('overlay', cd(OVW, 8), cd(OVH, 8), [S(GAME_CUR)])
 P('menu', cd(MNW, 8), cd(MNH, 8), [S(GAME_CUR), UIB])

@@ -879,6 +879,9 @@ def check(folder, manifest, log=print, hdr=False):
     if dm: log('FSR_DM=1: the disocclusion mask is judged with its half-vector kernel (fi_disocclusion_mask_dm)')
     if M.get('border'): log('FSR_BORDER=%s: the frames as captured are the repaired ones, what every stage read (the repair runs '
                             'first in the list; tools/fsr/check-border.py)' % M['border']['mode'])
+    if M.get('ovclean'): log('FSR_OVCLEAN=1: every stage is judged with the kernels without the option (%s run as their *_ov variants on the '
+                             'console), which compute the same where nothing is marked: a capture taken with LPZ\'s counter off and '
+                             'its menu closed (tools/fsr/check-ovclean.py)' % ', '.join(M['ovclean'].get('kernels', [])))
     if of != 'full': log('FSR_OF=%s: %s' % (of, 'the flow is level 1\'s scale output: every vector even' if of == 'lite' else
                                              'no optical flow; its vector field must be the clear\'s, 0'))
     if M.get('copy', {}).get('feed'): log('FSR_MV=copy: FSR\'s passes read the copy of the game\'s vectors; game_vectors is that copy as they read it')

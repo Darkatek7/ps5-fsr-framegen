@@ -544,7 +544,10 @@ def selftest(d, man):
                                                               x['lists'][0]['words'].__setitem__(first(0x40, lambda w: w[1] & 0xf in (1, 2)) + 3, 0)),
         'a table pointer of another pass': lambda x: x['lists'][0]['words'].__setitem__(next(o + 2 + 2 for o, q, w in P if q == 0x76 and w[1] == (0xb900 - 0xb000) // 4), (va + d['off_tables'] + 7 * tsz) & 0xffffffff),
         'a dispatch with other group counts': lambda x: x['lists'][0]['words'].__setitem__(first(0x15) + 1, words[first(0x15) + 1] + 1),
-        'a dispatch of another kernel': lambda x: x['lists'][0]['words'].__setitem__(next(o + 2 for o, q, w in P if q == 0x76 and w[1] == (0xb830 - 0xb000) // 4), ((va + d['kernels'][0][0] + 0x100) >> 8) & 0xffffffff),
+        # the first dispatch's code moved by 0x100 bytes: never its own kernel (kernel 0 + 0x100 was, once FSR_OVCLEAN=1 left
+        # boxcopy, a 256-byte kernel 0, out of the list's start)
+        'a dispatch of another kernel': (lambda o: lambda x: x['lists'][0]['words'].__setitem__(o, (x['lists'][0]['words'][o] + 1) & 0xffffffff))(
+            next(o + 2 for o, q, w in P if q == 0x76 and w[1] == (0xb830 - 0xb000) // 4)),
         'an image descriptor with base 0x20000': lambda x: (x['tables'].__setitem__(tword(i_img, 0), 0x200), x['tables'].__setitem__(tword(i_img, 0) + 1, x['tables'][tword(i_img, 0) + 1] & ~0xff)),
         'an image descriptor of another size': lambda x: x['tables'].__setitem__(tword(i_img, 0) + 2, x['tables'][tword(i_img, 0) + 2] ^ (1 << 14)),
         'a pass whose bindings differ from its kernel': lambda x: x['passes'][i_img].__setitem__('type', x['passes'][i_img]['type'][::-1]),

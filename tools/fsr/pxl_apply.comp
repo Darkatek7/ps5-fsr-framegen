@@ -43,6 +43,11 @@
 // neighbourhood, the car's lamps included; there the current frame's own pixel where the light here stands still. The
 // band leaves the step rule above untouched (it ran only where both whole-vector samples are on screen). Tuned in numpy on
 // run 93's night captures (out/keep/run93/csim.py).
+// PXL_OV (FSR_OVCLEAN=1, pxl_apply_hud_ov and pxl_apply_band_hud_ov): the previous frame keeps LPZ's counter box and menu
+// panel (no restore on the frame on screen), which ov_mark.comp marks in the kept HUD coverage. FSR's own samples leave
+// them out; the step rule would pull a pixel back towards a previous sample there (where the box is the light step), and
+// the band rule could pick the previous frame's sample or own pixel there. Where it would, the pixel stays FSR's. Without
+// marks (counter off, menu closed) the kernel does what pxl_apply_hud (pxl_apply_band_hud) does.
 #extension GL_EXT_samplerless_texture_functions : require
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(binding = 0) uniform texture2D prev_color;
@@ -54,6 +59,14 @@ layout(binding = 5) uniform texture2D pxl_mean;      // PXL_RGB: RGBA16F, two te
 layout(binding = 6, rgba8) uniform image2D rw_output;
 #ifdef PXL_HUD
 layout(binding = 7) uniform texture2D hud_layer;
+#endif
+#ifdef PXL_OV
+#ifndef PXL_HUD
+#error PXL_OV (FSR_OVCLEAN=1) reads the kept HUD coverage, which exists with the HUD layer only
+#endif
+// FSR_OVCLEAN=1: the kept HUD coverage of the previous frame (hud_keep.comp, half the display's size), where ov_mark.comp
+// marked LPZ's counter box and menu panel, which that frame shows (MARK 0.75 there, hud_keep's game HUD is 1.0)
+layout(binding = 8) uniform texture2D hud_prev;
 #endif
 layout(push_constant) uniform Params { int dw, dh, rw, rh, mw, mh; } pc;
 
@@ -74,6 +87,19 @@ float maxc(vec3 v) { return max(max(v.r, v.g), v.b); }
 	return mix(mix(a, b, f.x), mix(c, d, f.x), f.y); }
 BILERP(bilerp_prev, prev_color)
 BILERP(bilerp_cur, cur_color)
+#ifdef PXL_OV
+// whether the previous frame's display pixel p lies on LPZ's box or menu as ov_mark.comp marked them, and whether one of the
+// four texels bilerp_prev(x) reads does: such a sample is LPZ's drawing, not the scene. fi_interpolate already left those
+// taps out of its own samples (ffx-hudprev.patch); the rules below would otherwise blend them back in.
+bool ov_box(ivec2 p) {
+	const float v = texelFetch(hud_prev, clamp(p, ivec2(0), ivec2(pc.dw - 1, pc.dh - 1)) >> 1, 0).r;
+	return v > 0.6 && v < 0.9;
+}
+bool ov_box_bilerp(vec2 x) {
+	const ivec2 i = ivec2(floor(clamp(x - 0.5, vec2(0.0), vec2(pc.dw - 1, pc.dh - 1) - 0.001)));
+	return ov_box(i) || ov_box(i + ivec2(1, 0)) || ov_box(i + ivec2(0, 1)) || ov_box(i + ivec2(1, 1));
+}
+#endif
 #ifdef PXL_RGB
 // block i of pxl_mean_rgb: (previous, current) ln luma from texels (2 i.x, i.y) and (2 i.x + 1, i.y), the values the plain
 // kernel's RG16F texel holds
@@ -157,6 +183,10 @@ void main() {
 				return;
 			}
 			const vec2 q = offC ? x + f : x - f;           // the one usable sample's place
+#ifdef PXL_OV
+			// candidates of the previous frame: its sample (offC) and its own pixel here; on LPZ's box the pixel stays FSR's
+			if (ov_box(p) || (offC && ov_box_bilerp(q))) return;
+#endif
 			vec3 qp, qc;
 			light_rgb(q, qp, qc);
 			const vec3 ls = offC ? qp : qc, lo = offC ? qc : qp;
@@ -216,6 +246,9 @@ void main() {
 #ifdef PXL_HUD
 	vec4 h = texelFetch(hud_layer, p, 0);
 	if (max(max(h.a, h.r), max(h.g, h.b)) > 0.02) return;
+#endif
+#ifdef PXL_OV
+	if (ov_box_bilerp(x + f)) return;                // the previous sample on LPZ's box: the pixel stays FSR's
 #endif
 	vec3 ps = bilerp_prev(x + f), cs = bilerp_cur(x - f);
 	vec4 o = imageLoad(rw_output, p);

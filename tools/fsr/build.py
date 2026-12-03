@@ -260,6 +260,25 @@ SLIDE = ['-DFFX_FRAMEINTERPOLATION_LIGHT_SLIDE=5.0f']
 SLIDE_PATCH = LIGHTZ_PATCH + ('ffx-slide.patch',)
 GROUPS['filightzs'] = dict(GROUPS['filightz'], suffix='_lightz_slide', patch=SLIDE_PATCH, defs=GROUPS['filightz']['defs'] + SLIDE)
 GROUPS['fihflightzs'] = dict(GROUPS['fihflightz'], suffix='_atlas_hudfall_lightz_slide', patch=SLIDE_PATCH, defs=GROUPS['fihflightz']['defs'] + SLIDE)
+# and the same with the HUD on the mip chain for lavapipe: fihmflightzs <pass>_hudfall_lightz_slide, int16's fi_interpolate as
+# tools/fsr/fichain.py runs it with hud=, hud_prev=, hud_fall=, lightz= and slide= (tools/fsr/check-ovclean.py)
+GROUPS['fihmflightzs'] = dict(GROUPS['fihmf'], suffix='_hudfall_lightz_slide', patch=SLIDE_PATCH,
+                              defs=GROUPS['fihmf']['defs'] + LIGHT + LIGHTZ + SLIDE)
+# FSR_OVCLEAN=1: LPZ's counter box and menu panel at 4K (lpz/source/lsfg/mklsfg.py's OVX, OVY, OVW_, OVH_ and MNX, MNY, MNW_,
+# MNH_; tools/fsr/sequence.py asserts they are equal), compiled into light_ov and pxl_mean[_rgb]_ov (a pass holds six push
+# dwords, and those kernels use all six), which read the previous frame there from the clean copies saved under them
+OV_RECTS = ((48, 48, 273, 112), (1184, 536, 1472, 1088))
+OV_DEFS = ['-DOV_A=ivec4(%d,%d,%d,%d)' % OV_RECTS[0], '-DOV_B=ivec4(%d,%d,%d,%d)' % OV_RECTS[1]]
+# and the two field passes reading the previous frame from the same copies where the box changed it (ffx-ovclean.patch):
+# fiefsov fi_game_motion_vector_field_edgefield_stillfield_ov (int16's game vector field: FSR_OVCLEAN=1 needs FSR_EDGEFIELD=1
+# FSR_STILLFIELD=1) and fiov fi_optical_flow_vector_field_ov, for the PC and the console alike (neither pass has an atlas or
+# HUD variant)
+OV_HLSL = ['-DFFX_FRAMEINTERPOLATION_OV_CLEAN=1', '-DFFX_FRAMEINTERPOLATION_OV_A=int4(%d,%d,%d,%d)' % OV_RECTS[0],
+           '-DFFX_FRAMEINTERPOLATION_OV_B=int4(%d,%d,%d,%d)' % OV_RECTS[1]]
+GROUPS['fiefsov'] = dict(GROUPS['fiefs'], suffix='_edgefield_stillfield_ov', patch=GROUPS['fiefs']['patch'] + ('ffx-ovclean.patch',),
+                         defs=GROUPS['fiefs']['defs'] + OV_HLSL)
+GROUPS['fiov'] = dict(GROUPS['fi'], name='fi', suffix='_ov', patch='ffx-ovclean.patch', optional=True, defs=GROUPS['fi']['defs'] + OV_HLSL,
+                      only=['optical_flow_vector_field_pass'])
 GROUPS['hc'] = dict(glsl=True, optional=True)             # tools/fsr/*.comp
 # hc: a kernel built from another one's source with defines (name -> source, defines); the source's own kernel is built
 # as before, without them
@@ -268,7 +287,14 @@ HC_VARIANTS = {'gate_copy_cut': ('gate_copy.comp', ['-DGATE_CUT=1']),   # FSR_CU
                # FSR_PXBAND=1: the light per colour channel and pxl_apply's band rule at the edge one sample lies beyond
                'pxl_mean_rgb': ('pxl_mean.comp', ['-DPXL_RGB=1']),
                'pxl_apply_band': ('pxl_apply.comp', ['-DPXL_RGB=1', '-DPXL_BAND=1']),
-               'pxl_apply_band_hud': ('pxl_apply.comp', ['-DPXL_RGB=1', '-DPXL_BAND=1', '-DPXL_HUD=1'])}
+               'pxl_apply_band_hud': ('pxl_apply.comp', ['-DPXL_RGB=1', '-DPXL_BAND=1', '-DPXL_HUD=1']),
+               # FSR_OVCLEAN=1: and the previous frame's samples on LPZ's counter box or menu (ov_mark.comp's marks) left out
+               'pxl_apply_hud_ov': ('pxl_apply.comp', ['-DPXL_HUD=1', '-DPXL_OV=1']),
+               'pxl_apply_band_hud_ov': ('pxl_apply.comp', ['-DPXL_RGB=1', '-DPXL_BAND=1', '-DPXL_HUD=1', '-DPXL_OV=1']),
+               # and the light and pxl_mean's light with the previous frame inside those rectangles from SAVE_OV, SAVE_MN
+               'light_ov': ('light.comp', ['-DLIGHT_OV=1'] + OV_DEFS),
+               'pxl_mean_ov': ('pxl_mean.comp', ['-DPXL_OV=1'] + OV_DEFS),
+               'pxl_mean_rgb_ov': ('pxl_mean.comp', ['-DPXL_RGB=1', '-DPXL_OV=1'] + OV_DEFS)}
 RADV_ENV = dict(RADV_PERFTEST='cswave32', RADV_FORCE_FAMILY='navi21')
 
 

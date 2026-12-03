@@ -169,7 +169,15 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   `FSR_PXLIGHT=1` (with `FSR_SEQ=fg`: `pxl_mean.comp` and `pxl_apply.comp` after the inpainting, where FSR keeps both
   samples and a light step lies between them, the blend of FSR's own two samples weighted by the frames' light along the
   whole vector, only where FSR's picture is the plain blend of the two (int10); capture stages `pxlmean`, `pxl`; int9, run 91;
-  int10, run 92; "The light of the place per pixel" under "Still open"). v0.1.0 (f1) is
+  int10, run 92; "The light of the place per pixel" under "Still open"), `FSR_OVCLEAN=1` (with `FSR_HUDPREV=1
+  FSR_EDGEFIELD=1 FSR_STILLFIELD=1`, not with `FSR_HOLD`, `FSR_SHADOW`, `FSR_SHADE`: the previous frame on screen is no
+  longer written, so LPZ's counter box and menu no longer flicker or tear; there is no restore of the pixels under them at
+  the list's start and no second drawing at its end (`mklsfg.py`'s `PREV_OVERLAY`). `ov_mark.comp` marks the box in the
+  kept HUD coverage, and FSR's HUD-aware passes and `pxl_apply_*_ov` leave it out. `light_ov`, `pxl_mean[_rgb]_ov` and
+  both field passes (`ffx-ovclean.patch`) read the clean pixels saved under it; the rectangles are compiled in
+  (`build.py`'s `OV_RECTS`). `check-ovclean.py --selftest` on lavapipe: every pass equal to a run without the box, and
+  nothing changes without it. Not run on the console; capture with the counter off and the menu closed. "The counter box
+  without a restore" in stream-measure.md). v0.1.0 (f1) is
   `FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy FSR_HUD=layer FSR_DM=1 FSR_BORDER=repair FSR_OF=lite`; v0.2.0 (h10) adds
   `FSR_HUDPREV=1 FSR_HUDFALL=1 FSR_SIL=1`. Every test build ends with `listlint.py`, which rebuilds
   the per-frame lists with the injector's own builder on the PC and checks packet framing, every address and every
