@@ -81,7 +81,7 @@ index 89f9ab0..966b0a3 100644
 +#endif
          return LoadReconstructedDepthPreviousFrame(iSamplePos + iDistortionPixelOffset);
      }
-@@ -213,4 +238,44 @@ void computeDisocclusionMask(FfxInt32x2 iPxPos)
+@@ -213,4 +238,61 @@ void computeDisocclusionMask(FfxInt32x2 iPxPos)
  #endif
  
 +#if defined(FFX_FRAMEINTERPOLATION_PREVZ) && FFX_FRAMEINTERPOLATION_PREVZ_VELOCITY
@@ -115,7 +115,24 @@ index 89f9ab0..966b0a3 100644
 +                const FfxFloat32x2 fMotionPx = 2.0f * gameMv.fMotionVector * FfxFloat32x2(RenderSize());
 +                const FfxFloat32x2 fKeptPx   = fKept.xy * FfxFloat32x2(RenderSize());
 +                const FfxFloat32   fAllowed  = ffxMax(FFX_FRAMEINTERPOLATION_PREVZ_ABS, FFX_FRAMEINTERPOLATION_PREVZ_REL * length(fMotionPx));
-+                if (!bMaybeFar && length(fKeptPx - fMotionPx) > fAllowed)
++#if defined(FFX_FRAMEINTERPOLATION_PREVZ_HERE)
++                // Only where FSR keeps the current frame (FSR_PREVZ=4): the test never turns a one-sided texel into one with
++                // neither frame (inpainted). Beside the leading edge of a vehicle sliding on screen the field holds the
++                // vehicle's vector over the road it is about to cover; both samples are road then, the current one rejected,
++                // and the previous one, though not the entry's surface, is the best this texel has.
++#if FFX_FRAMEINTERPOLATION_PREVZ_HERE >= 2
++                // and (FSR_PREVZ=5) where the current frame shows at this texel the surface of the entry (its own dilated
++                // vector within the same bound): not on a vehicle's lower rim, where the entry is the road scattered into the
++                // outline and the previous sample the vehicle's body (rejecting it paints the rim as road, opaque)
++                const FfxFloat32x2 fHerePx   = LoadDilatedMotionVector(iPxPos) * FfxFloat32x2(RenderSize());
++                const FfxBoolean   bHere     = fDisocclusionMask.y > 0.0f && length(fHerePx - fMotionPx) <= fAllowed;
++#else
++                const FfxBoolean   bHere     = fDisocclusionMask.y > 0.0f;
++#endif
++#else
++                const FfxBoolean   bHere     = true;
++#endif
++                if (!bMaybeFar && bHere && length(fKeptPx - fMotionPx) > fAllowed)
 +                {
 +                    fDisocclusionMask.x = 0.0f;
 +                }

@@ -166,8 +166,10 @@ STILL = os.environ.get('FSR_STILL', '') not in ('', '0')  # FSR_STILL=1: the pre
 assert os.environ.get('FSR_STILL', '') in ('', '0', '1', '2'), 'FSR_STILL: 1, 2, 0 or nothing'
 assert not STILL or DM, 'FSR_STILL=1 needs FSR_DM=1 (its kernel is built on the half-vector one)'
 PREVZ = os.environ.get('FSR_PREVZ', '') not in ('', '0')    # FSR_PREVZ=1: this list's dilated depth and vectors kept for the next (prevz_keep.comp)
-assert os.environ.get('FSR_PREVZ', '') in ('', '0', '1'), 'FSR_PREVZ: 1, 0 or nothing'
-assert not PREVZ or SEQ == 'fg', 'FSR_PREVZ=1 needs FSR_SEQ=fg'
+assert os.environ.get('FSR_PREVZ', '') in ('', '0', '1', '4', '5'), 'FSR_PREVZ: 1, 4, 5, 0 or nothing'
+assert not PREVZ or SEQ == 'fg', 'FSR_PREVZ needs FSR_SEQ=fg'
+PREVZH = {'4': 'h', '5': 'v'}.get(os.environ.get('FSR_PREVZ', ''))   # FSR_PREVZ=4: and the mask's velocity test on it (ffx-prevz.patch,
+                                                          # *_lightz_prevzh); 5: only where the texel shows the entry's surface (*_prevzv)
 STILL2 = os.environ.get('FSR_STILL', '') == '2'           # FSR_STILL=2: the still occluder told by the projection (ffx-still2.patch)
 assert not STILL2 or SIL, 'FSR_STILL=2 needs FSR_SIL=1 (its kernel is built on the silhouette one)'
 SHADOW = os.environ.get('FSR_SHADOW', '') not in ('', '0')  # FSR_SHADOW=1: still content under moving vectors (shadow_decide.comp)
@@ -203,8 +205,9 @@ assert not LIGHT or (SEQ == 'fg' and HUDFALL and not HOLD and not SHADOW and not
     'FSR_LIGHT=1 needs FSR_SEQ=fg and FSR_HUDFALL=1 (its console kernel is built on fi_interpolate_atlas_hudfall), not FSR_HOLD=1, FSR_SHADOW=1 or FSR_SHADE=1'
 LIGHTZ = os.environ.get('FSR_LIGHTZ', '') not in ('', '0')  # FSR_LIGHTZ=1: FSR_LIGHT's rule gated by depth (ffx-lightz.patch)
 assert os.environ.get('FSR_LIGHTZ', '') in ('', '0', '1'), 'FSR_LIGHTZ: 1, 0 or nothing'
-assert not LIGHTZ or (LIGHT and DM and SIL and STILL and not STILL2 and not PREVZ), \
-    'FSR_LIGHTZ=1 needs FSR_LIGHT=1, FSR_DM=1, FSR_SIL=1 and FSR_STILL=1 (its mask kernel is built on fi_disocclusion_mask_atlas_dm_sil_still), not FSR_PREVZ=1'
+assert not LIGHTZ or (LIGHT and DM and SIL and STILL and not STILL2 and (not PREVZ or PREVZH)), \
+    'FSR_LIGHTZ=1 needs FSR_LIGHT=1, FSR_DM=1, FSR_SIL=1 and FSR_STILL=1 (its mask kernel is built on fi_disocclusion_mask_atlas_dm_sil_still), not FSR_PREVZ=1 (4 and 5 are its mask)'
+assert not PREVZH or LIGHTZ, 'FSR_PREVZ=4 and 5 need FSR_LIGHTZ=1 (their mask kernels are fi_disocclusion_mask_atlas_dm_sil_still_lightz_prevz[hv])'
 SLIDE = os.environ.get('FSR_SLIDE', '') not in ('', '0')  # FSR_SLIDE=1: FSR_LIGHT's stillness with a small slide (ffx-slide.patch)
 assert os.environ.get('FSR_SLIDE', '') in ('', '0', '1'), 'FSR_SLIDE: 1, 0 or nothing'
 assert not SLIDE or LIGHTZ, 'FSR_SLIDE=1 needs FSR_LIGHTZ=1 (its kernel is built on fi_interpolate_atlas_hudfall_lightz)'
@@ -497,7 +500,8 @@ else:
         rec = fgcap.record(G, hud=bool(HUD), edge=EDGE, dm=DM, of=OF, sil=SIL, **({'still': STILLARG} if STILL else {}), **({'hold': True} if HOLD else {}), **({'hudprev': True} if HUDPREV else {}), **({'hudfall': True} if HUDFALL else {}),
                            **({'shadow': True} if SHADOW else {}), **({'shade': True} if SHADE else {}),
                            **({'edgefield': True} if EDGEFIELD else {}), **({'light': True} if LIGHT else {}), **({'lightz': True} if LIGHTZ else {}),
-                           **({'slide': True} if SLIDE else {}), **({'stillfield': True} if STILLFIELD else {}), **({'pxlight': True} if PXLIGHT else {}))
+                           **({'slide': True} if SLIDE else {}), **({'stillfield': True} if STILLFIELD else {}), **({'pxlight': True} if PXLIGHT else {}),
+                           **({'prevzh': PREVZH} if PREVZH else {}))
         # constants: cbOF per level and cbOF_SPD (the optical flow above reads slots 0..7), cbFI, the two
         # cbInpaintingPyramid, the counters. Every block packed by fichain; with fichain's defaults its cbOF are this
         # file's CB_OF, which the console has run.
@@ -602,7 +606,7 @@ else:
                 RES['light'] = LIGHT_BUF = IMG(LPW, LPH, FMT_R32UI, lin=True)
         RFMT = dict(r32f=FMT_R32F, rg16f=FMT_RG16F, r32ui=FMT_R32UI, rg8=FMT_RG8, r8=FMT_R8, r8ui=FMT_R8UI)
         for n, r in rec.res.items():
-            if n in RES or n in ('dummy', 'counters', 'inpainting_pyramid') or n.startswith(('luma_', 'flow_')): continue
+            if n in RES or n in ('dummy', 'counters', 'inpainting_pyramid', 'prevz_kept') or n.startswith(('luma_', 'flow_')): continue
             assert r.fmt in RFMT and r.mips == 1, (n, r.fmt, r.mips)
             RES[n] = IMG(r.w, r.h, RFMT[r.fmt])
         assert (rec.res['output'].w, rec.res['output'].h) == (W, H) and (OF == 'off') == ('optical_flow' not in rec.res)
@@ -631,9 +635,17 @@ else:
                 if r == 'still_shadow': assert b['kind'] == 'buffer'; b_.append(('B', RES[r])); continue     # FSR_SHADOW=1
                 if r == 'hold_gate': assert b['kind'] == 'buffer'; b_.append(('B', HOLD_BUF)); continue      # FSR_HOLD=1
                 if r == 'light': assert b['kind'] == 'buffer'; b_.append(('B', LIGHT_BUF)); continue         # FSR_LIGHT=1 (and the mask's with FSR_LIGHTZ=1)
+                if r == 'prevz_kept': assert b['kind'] == 'texture'; b_.append(None); continue               # FSR_PREVZ=4, 5: per history variant, below
                 assert b['kind'] in ('texture', 'image') and isinstance(r, str), (kern, b['name'], r)
                 b_.append(T(RES[r]) if b['kind'] == 'texture' else S(RES[r]))
             assert used == set(e['binds']), (kern, set(e['binds']) - used)
+            if None in b_:
+                # FSR_PREVZ=4, 5: the mask reads the kept image of the list before, KEPT[(h + 2) % 3] in variant h (prevz_keep's
+                # passes below write KEPT[h] after the FSR passes): one pass a history variant (mode 5 + h), as shadow_decide
+                assert PREVZH and b_.count(None) == 1, kern
+                for h in range(3):
+                    FP(kern, e['groups'][0], e['groups'][1], [T(KEPT[(h + 2) % 3]) if q is None else q for q in b_], 5 + h, cap)
+                return passes[-1]
             FP(kern, e['groups'][0], e['groups'][1], b_, 2, cap)
             return passes[-1]
         def clears(names):                                 # vg_clear zeroes two buffers of n words, n a multiple of 512
@@ -705,6 +717,9 @@ else:
             assert len(b_) == len(e['binds']) and len(e['push']) == 6
             passes.append(dict(k=K('fsr_' + e['name']), gx=e['groups'][0], gy=e['groups'][1], binds=b_, mode=2, push=list(e['push'])))
             return passes[-1]
+        if PREVZH:                                         # FSR_PREVZ=4, 5: the kept images exist before the mask that reads them
+            KW, KH = cd(RW, 2), cd(RH, 2)
+            KEPT = [IMG(KW, KH, FMT_RGBA16F) for _ in range(3)]
         pending, BY_LABEL = [], {}
         for e in rec.passes:
             if e['name'] == 'clear':
@@ -762,7 +777,7 @@ else:
                 if HUDFALL: f.write('/* FSR_HUDFALL=1: the current pixel where one frame is on the HUD, the other off screen (ffx-hudfall.patch) */\n#define FSR_SEQ_HUDFALL 1\n')
                 if SHADOW: f.write('/* FSR_SHADOW=1: still content under moving vectors decided per block (shadow_decide.comp, ffx-shadow.patch) */\n#define FSR_SEQ_SHADOW 1\n')
             COPYINFO = dict(images=CP_IMG, control=CP_CTL, passes=CP_PASS, size=[RW, RH])
-            if FEED: COPYINFO.update(feed=True, alias=CP_ALIAS, fed='game_vectors', flip='flip_vectors')
+            if FEED: COPYINFO.update(feed=True, alias=CP_ALIAS, fed='game_vectors', flip=None if PREVZH else 'flip_vectors')
         GATE_PASS = None
         if GATE:
             # FSR_GATE=1: a list that finds no copy newer than the list before (tools/fsr/gate_copy.comp says how it tells)
@@ -820,7 +835,8 @@ else:
                         '#define FSR_PAIR_SLOT %d\n#define FSR_PAIR_RING %d\n' % (PAIR_SLOT, PAIR_RING))
         if PREVZ:
             with open(os.path.join(OUT_DIR, 'fsr_copy.h'), 'a') as f:
-                f.write('/* FSR_PREVZ=1: the dilated depth and vectors kept for the next list (prevz_keep.comp) */\n#define FSR_SEQ_PREVZ 1\n')
+                f.write('/* FSR_PREVZ=1: the dilated depth and vectors kept for the next list (prevz_keep.comp); 4: and the mask\'s velocity test on them */\n'
+                        '#define FSR_SEQ_PREVZ %d\n' % {None: 1, 'h': 4, 'v': 5}[PREVZH])
             # FSR_PREVZ=1 (stream-measure.md, "The previous frame's depth and vectors kept (FSR_PREVZ)"): per history variant
             # an RGBA16F image at half the render size (tools/fsr/prevz_keep.comp: the nearest of 2 x 2 dilated texels' vector
             # in UV, its depth, the farthest depth), written by variant h after its FSR passes: the next list (variant h + 1)
@@ -829,8 +845,9 @@ else:
             kj = json.load(open(os.path.join(FSR_DIR, 'prevz_keep.json')))
             assert not kj['rejected'] and kj['push_bytes'] == 24 and [b['kind'] for b in kj['bindings']] == ['texture', 'texture', 'image'], (kj['rejected'], kj['push_bytes'])
             EXTRA['fsr_prevz_keep'] = (6, [b['vk'] for b in kj['bindings']])
-            KW, KH = cd(RW, 2), cd(RH, 2)
-            KEPT = [IMG(KW, KH, FMT_RGBA16F) for _ in range(3)]
+            if not PREVZH:
+                KW, KH = cd(RW, 2), cd(RH, 2)
+                KEPT = [IMG(KW, KH, FMT_RGBA16F) for _ in range(3)]
             PREVZ_PASSES = []
             for h in range(3):
                 PREVZ_PASSES.append(len(passes))
@@ -929,7 +946,8 @@ else:
         for nm, kern, ref in (('game_vectors', 'rawmvf', RES['game_vectors']), ('game_depth', 'rawdpf', -21)):
             if nm in have:
                 passes.append(dict(k=K(kern), gx=cd(RW, 8), gy=cd(RH, 8), binds=[T(ref), S(CAPS[(nm, 'all')])], mode=2, push=[RW, RH], cap=1))
-        if FEED and not HUDCAP and not SCREENCAP:          # and the texture as read at the flip, for check-copy.py (in HDR: garbage)
+        if FEED and not HUDCAP and not SCREENCAP and not PREVZH:   # and the texture as read at the flip, for check-copy.py (in HDR:
+                                                   # garbage; not with FSR_PREVZ=4 or 5, whose 17 MiB of kept images leave no room for it)
             FLIPV = named(IMG(RW, RH, lin=True), 'flip_vectors', kind='raw_mv')
             passes.append(dict(k=K('rawmvf'), gx=cd(RW, 8), gy=cd(RH, 8), binds=[T(-20), S(FLIPV)], mode=2, push=[RW, RH], cap=1))
         for nm in have:                                    # what the frame's passes left
@@ -994,7 +1012,7 @@ else:
             CAP = notframe[:1] or [named(LIN(64, 1, FMT_R32UI), 'capture_trigger')]
         CAPW, CAPH = images[CAP[0]]['w'], images[CAP[0]]['h']
         if COPYINFO: CAP += COPYINFO['images']               # bit containers too (LPZ's cap_img: they stay 8-bit in HDR)
-        if FEED and not HUDCAP and not SCREENCAP: CAP.append(FLIPV)
+        if FEED and not HUDCAP and not SCREENCAP and not PREVZH: CAP.append(FLIPV)
         assert len(CAP) <= 8, CAP
         if HUDPREV:
             # FSR_HUDPREV=1: in the capture frame, hud_pair (tools/fsr/hud_pair.comp) stores both coverages of the frame, this
@@ -1051,6 +1069,7 @@ else:
         if STILLFIELD: INFO['stillfield'] = 1            # FSR_STILLFIELD: fi_game_motion_vector_field_edgefield_stillfield
         if PXLIGHT: INFO['pxlight'] = 1                  # FSR_PXLIGHT: pxl_mean and pxl_apply after fi_inpainting
         if SLIDE: INFO['slide'] = 1                      # FSR_SLIDE: fi_interpolate_atlas_hudfall_lightz_slide (absent without it)
+        if PREVZH: INFO['prevzh'] = PREVZH               # FSR_PREVZ=4, 5: fi_disocclusion_mask_atlas_dm_sil_still_lightz_prevzh, _prevzv on the kept image (absent without it)
         if EDGEFIELD: INFO['edgefield'] = 1              # FSR_EDGEFIELD: fi_game_motion_vector_field_edgefield (absent without it)
         if HOLD: INFO['hold'] = 1                        # FSR_HOLD: fi_disocclusion_mask_*_hold and fi_interpolate_atlas_hudfall_hold (absent without it)
         if SHADOW: INFO['shadow'] = 1                    # FSR_SHADOW: shadow_decide and fi_interpolate_atlas_hudfall_shadow (absent without it)

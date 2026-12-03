@@ -217,6 +217,29 @@ GROUPS['fiasilstilllz'] = dict(GROUPS['fiasilstill'], suffix='_atlas_dm_sil_stil
                                defs=GROUPS['fiasilstill']['defs'] + LIGHTZ)
 GROUPS['filightz'] = dict(GROUPS['filight'], suffix='_lightz', patch=LIGHTZ_PATCH, defs=GROUPS['filight']['defs'] + LIGHTZ)
 GROUPS['fihflightz'] = dict(GROUPS['fihflight'], suffix='_atlas_hudfall_lightz', patch=LIGHTZ_PATCH, defs=GROUPS['fihflight']['defs'] + LIGHTZ)
+# FSR_LIGHTZ's mask with FSR_PREVZ's velocity test alone (ffx-prevz.patch on top of ffx-lightz.patch; FSR_PREVZ=3): the
+# previous frame rejected where the previous list's kept vector at its sample is another surface's (a vehicle that slid on
+# screen in a turn). fisilstilllzpzb <pass>_dm_sil_still_lightz_prevzb (PC), fiasilstilllzpzb
+# <pass>_atlas_dm_sil_still_lightz_prevzb (console).
+PREVZ_LZ_PATCH = LIGHTZ_PATCH + ('ffx-prevz.patch',)
+GROUPS['fisilstilllzpzb'] = dict(GROUPS['fisilstilllz'], suffix='_dm_sil_still_lightz_prevzb', patch=PREVZ_LZ_PATCH,
+                                 defs=GROUPS['fisilstilllz']['defs'] + PREVZ + PREVZ_B)
+GROUPS['fiasilstilllzpzb'] = dict(GROUPS['fiasilstilllz'], suffix='_atlas_dm_sil_still_lightz_prevzb', patch=PREVZ_LZ_PATCH,
+                                  defs=GROUPS['fiasilstilllz']['defs'] + PREVZ + PREVZ_B)
+# and the velocity test only where FSR keeps the current frame (FSR_PREVZ=4; never a texel with neither frame):
+# fisilstilllzpzh <pass>_dm_sil_still_lightz_prevzh (PC), fiasilstilllzpzh <pass>_atlas_dm_sil_still_lightz_prevzh (console)
+PREVZ_HERE = ['-DFFX_FRAMEINTERPOLATION_PREVZ_HERE=1']
+GROUPS['fisilstilllzpzh'] = dict(GROUPS['fisilstilllz'], suffix='_dm_sil_still_lightz_prevzh', patch=PREVZ_LZ_PATCH,
+                                 defs=GROUPS['fisilstilllz']['defs'] + PREVZ + PREVZ_B + PREVZ_HERE)
+GROUPS['fiasilstilllzpzh'] = dict(GROUPS['fiasilstilllz'], suffix='_atlas_dm_sil_still_lightz_prevzh', patch=PREVZ_LZ_PATCH,
+                                  defs=GROUPS['fiasilstilllz']['defs'] + PREVZ + PREVZ_B + PREVZ_HERE)
+# and only where the current frame also shows at the texel the surface of the field entry (FSR_PREVZ=5): fisilstilllzpzv
+# <pass>_dm_sil_still_lightz_prevzv (PC), fiasilstilllzpzv <pass>_atlas_dm_sil_still_lightz_prevzv (console)
+PREVZ_HERE2 = ['-DFFX_FRAMEINTERPOLATION_PREVZ_HERE=2']
+GROUPS['fisilstilllzpzv'] = dict(GROUPS['fisilstilllz'], suffix='_dm_sil_still_lightz_prevzv', patch=PREVZ_LZ_PATCH,
+                                 defs=GROUPS['fisilstilllz']['defs'] + PREVZ + PREVZ_B + PREVZ_HERE2)
+GROUPS['fiasilstilllzpzv'] = dict(GROUPS['fiasilstilllz'], suffix='_atlas_dm_sil_still_lightz_prevzv', patch=PREVZ_LZ_PATCH,
+                                  defs=GROUPS['fiasilstilllz']['defs'] + PREVZ + PREVZ_B + PREVZ_HERE2)
 # FSR_LIGHT's stillness with a small slide (ffx-slide.patch on top of ffx-lightz.patch; FSR_SLIDE=1): a vehicle's shadow that
 # slides a few pixels on screen with it still counts as still. filightzs <pass>_lightz_slide (PC, no HUD) and fihflightzs
 # <pass>_atlas_hudfall_lightz_slide (console); the mask is FSR_LIGHTZ's.

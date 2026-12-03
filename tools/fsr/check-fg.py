@@ -118,7 +118,7 @@ that everything after it is consistent with it, as a broken kernel on the consol
 that stage and only that one. Output under the folder given by FG_TEST (default ./fgtest). With --hdr the synthetic
 scene's frames are 10-bit words (8-bit values scaled, with a code of noise) and the capture is written as the console
 writes an HDR one."""
-import importlib.util, json, os, struct, sys, time
+import glob, importlib.util, json, os, struct, sys, time
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -326,6 +326,9 @@ class Capture:
         return lv, kn
 
 
+KEPT_PREV = [None]                                         # FSR_PREVZ=4: the capture's kept previous frame (check)
+
+
 def run_stage(rec, stage, cap, counters, fill, kernel=None):
     """The stage's pass on the PC with the capture's inputs (the unknown texels by fill). Returns its outputs by item.
     kernel: another kernel than the recorded one, with the same bindings (the mask's other variant, see judge)."""
@@ -342,6 +345,8 @@ def run_stage(rec, stage, cap, counters, fill, kernel=None):
         if isinstance(r, ref.Buf): continue
         for l in r.levels: l[...] = 0
     rec.res['counters'] = ref.Buf(struct.pack('<2I', *counters))
+    if 'prevz_kept' in bound:                             # FSR_PREVZ=4: the kept image the capture list read
+        rec.res['prevz_kept'].levels[0][...] = KEPT_PREV[0].reshape(rec.res['prevz_kept'].levels[0].shape)
     for i, n in enumerate(d['inputs']):
         it = cap.items[n]
         pyr = n.startswith('pyramid_')
@@ -826,10 +831,12 @@ def check(folder, manifest, log=print, hdr=False):
     stillfield = bool(M.get('stillfield', 0))              # FSR_STILLFIELD=1: the field's *_edgefield_stillfield (ffx-stillfield.patch)
     slide = bool(M.get('slide', 0))                        # FSR_SLIDE=1: the interpolation's *_lightz_slide (ffx-slide.patch)
     pxlight = bool(M.get('pxlight', 0))                    # FSR_PXLIGHT=1: pxl_mean and pxl_apply after fi_inpainting (stages pxlmean, pxl)
+    prevzh = M.get('prevzh', 0)                            # FSR_PREVZ=4, 5: the mask's *_prevzh, *_prevzv on the kept image (FSR_CAP=prevz's prevz_prev)
+    prevzh = 'h' if prevzh in (1, True) else prevzh
     fgcap.STAGE = fgcap.stage_table(still, shadow, hold, light, lightz, pxlight)   # whose mask stage also reads the dilated motion vectors
     shade = bool(M.get('shade', 0))                        # FSR_SHADE=1: fi_interpolate*_shade (ffx-shade.patch)
     edgefield = bool(M.get('edgefield', 0))                # FSR_EDGEFIELD=1: fi_game_motion_vector_field_edgefield (ffx-edgefield.patch)
-    rec = fgcap.record(game, hdr=hdr, dm=dm, of=of, sil=sil, still=still, shadow=shadow, hold=hold, shade=shade, edgefield=edgefield, light=light, lightz=lightz, slide=slide, stillfield=stillfield, pxlight=pxlight)
+    rec = fgcap.record(game, hdr=hdr, dm=dm, of=of, sil=sil, still=still, shadow=shadow, hold=hold, shade=shade, edgefield=edgefield, light=light, lightz=lightz, slide=slide, stillfield=stillfield, pxlight=pxlight, **({'prevzh': prevzh} if prevzh else {}))
     if pxlight: log('FSR_PXLIGHT=1: stage pxlmean is pxl_mean on the frames\' window, stage pxl is %s run again in the capture on the second run of fi_interpolate\'s picture'
                     % [p['name'] for p in rec.recorded if p['label'] == 'pxl_apply'][0])
     if lightz: log('FSR_LIGHTZ=1: stage lightz is the gate bits of %s in the light buffer\'s rows from %d on, stage light the rows before them'
@@ -858,6 +865,14 @@ def check(folder, manifest, log=print, hdr=False):
     elif hdr: log('NOTE  HDR without FSR_MV=copy: FSR\'s passes read the game\'s vectors at the flip, which hold no vector field in HDR')
     if hdr: log('HDR: the frames, the interpolated picture and the output are 10-bit words; unorm compares 10-bit codes')
     cap = Capture(folder, M, rec)
+    if prevzh:                                             # FSR_PREVZ=4: the kept image the capture list read (FSR_CAP=prevz)
+        if not M.get('prevz', {}).get('capture'): raise SystemExit('FSR_PREVZ=4 or 5: the mask reads the kept previous frame; capture it with FSR_CAP=prevz')
+        e = [x for x in M['images'] if x['name'] == 'prevz_prev'][0]          # as check-prevz.py's load
+        f = glob.glob(os.path.join(folder, 'img%d_*.bin' % e['index']))[0]
+        a = np.fromfile(f, '<f2')[:e['stored_w'] * e['stored_h'] * 4].reshape(e['stored_h'], e['stored_w'], 4)
+        KEPT_PREV[0] = np.ascontiguousarray(a[:e['h'], :e['w']])
+        log('FSR_PREVZ=%d: the disocclusion mask is judged as %s, on the kept image the capture list read (prevz_prev)'
+            % ({'h': 4, 'v': 5}[prevzh], [p['name'] for p in rec.recorded if p['label'] == fgcap.STAGE['disocc']['label']][0]))
     results, ok = {}, True
     consts = open(os.path.join(folder, 'consts.bin'), 'rb').read()
     word = lambda s, n: struct.unpack_from('<%dI' % n, consts, s * 48)
