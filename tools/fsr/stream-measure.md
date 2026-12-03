@@ -4212,3 +4212,42 @@ kernel is int8's, ok in run 90's nine captures). On foot `pxl_apply` changes 1.5
 than 4 codes, 0.1 to 0.3% by more than 64: at the character's silhouette against the railing, where FSR's blend lets the
 railing show through the shirt, less of it with the rule (`out/keep/png/run91-pxl-cap0-zoom.png`). The list 6.84 to 7.13
 ms there (int5 at the same place 5.8 to 6.0 standing, 6.8 turning, runs 82 to 84); per pass not measured.
+
+### At night in HDR, and the plain-blend guard (int10, runs 91 and 92)
+
+On run 90's nine HDR captures below the car (int8m's inputs, the rule run on the PC, `out/keep/run91/pxlvar.py`), int9's
+rule misfires at night: below the plate the lamp's glow on the road is a smooth light gradient, not a step, and the
+single-step model reads it as one and brightens a band about as wide as the plate (capture 3). Measure on window captures,
+where no true frame exists: places where both frames agree within 8 codes over 9 x 9 pixels, and among them the pixels the
+rule moves more than 16 codes away from the current frame while FSR's picture was within ("made off"). int9's rule: 2 to
+1253 a capture (capture 3 1253, captures 1 and 4 447 and 232).
+
+The guard: the rule mixes in only where FSR's picture is the plain blend of its two samples, w *= clamp(1 - max_c|O - (P +
+C) / 2| / (0.5 max_c|P - C| + 0.004)). Where FSR's own rules chose something else (`FSR_LIGHT`'s sample, `FSR_STILL`'s
+rejection, inpainting) this one does not overrule them. Made off then 0 to 244, capture 3 70, as single pixels scattered
+over the glow. On the run 75 and 76 day captures it changes the shadow's doubled edge to one (run76-z1m-1: 28263 pixels by
+over 16 codes, `out/keep/run91/hdr/z1m1z.png`) and nothing where both frames agree (made off 0 to 8). On the scenes with a
+true mid frame (pixels over 8 / over 24 codes):
+
+| scene | int8 | int9 | int10 |
+|---|---|---|---|
+| car140tl (a turn) | 46610 / 6165 | 22986 / 4341 | 30284 / 5338 |
+| car140 | 14247 / 4757 | 9280 / 2270 | 6432 / 2217 |
+| car140cm | 16204 / 5682 | 9633 / 2308 | 7739 / 2597 |
+| truck140 | 36486 / 2122 | 2326 / 190 | 14412 / 648 |
+| bike140 | 8126 / 1956 | 3610 / 1598 | 3398 / 1649 |
+| h61, nf36, sh61, h25 (on foot) | 595811, 595839, 597905, 178097 | | 595643, 595934, 597446, 177781 |
+
+The truck and the turn keep less of int9's gain (there FSR's own rules had chosen a sample and int9 overruled them, mostly
+for the better on these scenes); safety at night wins. The kernel on lavapipe gives 6434 where the port gives 6432 (car140).
+Tried on the same set and dropped: a bound on the raw ratios b/a and c/a (no effect), the samples' own luma ratio as the
+step (no effect), a fade towards places where the rule cannot act (no effect), and a one-sided form where FSR keeps one
+frame (harm on foot).
+
+Not cured by it, int8's own: at night right below the plate blocky bright patches, where the field holds the car's small
+vector (3.5 px) on road texels beside the plate's edge, and one-sided regions whose current sample comes from 66 to 79 px
+away under another light. The rule does not touch them.
+
+On the console (run 92, int10m, HDR, on foot at the deck house at night): armed at t=36, the list 6.8 ms (mean of 98
+frames), one capture while turning with every stage ok (`pxl` 100% equal to int10's kernel, 99.996% to int9's: the console
+ran the guarded kernel).

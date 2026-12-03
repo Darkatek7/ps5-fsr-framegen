@@ -168,7 +168,8 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   so the road from under a car is no longer drawn over the car's rim; int8, run 90; "The car's rim" under "Still open"),
   `FSR_PXLIGHT=1` (with `FSR_SEQ=fg`: `pxl_mean.comp` and `pxl_apply.comp` after the inpainting, where FSR keeps both
   samples and a light step lies between them, the blend of FSR's own two samples weighted by the frames' light along the
-  whole vector; capture stages `pxlmean`, `pxl`; int9, run 91; "The light of the place per pixel" under "Still open"). v0.1.0 (f1) is
+  whole vector, only where FSR's picture is the plain blend of the two (int10); capture stages `pxlmean`, `pxl`; int9, run 91;
+  int10, run 92; "The light of the place per pixel" under "Still open"). v0.1.0 (f1) is
   `FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy FSR_HUD=layer FSR_DM=1 FSR_BORDER=repair FSR_OF=lite`; v0.2.0 (h10) adds
   `FSR_HUDPREV=1 FSR_HUDFALL=1 FSR_SIL=1`. Every test build ends with `listlint.py`, which rebuilds
   the per-frame lists with the injector's own builder on the PC and checks packet framing, every address and every
@@ -1016,8 +1017,14 @@ Still open before anything useful runs:
     frame the pixels more than 8 codes off fall by a third to a half (car in a turn 46610 -> 22986, truck 36486 -> 2326),
     the on-foot scenes equal (sh61 better). On the console (run 91, int9m, HDR, on foot): both kernels equal the PC in
     three captures, 1.5 to 2% of the window changed at the character's silhouette, the list 6.8 to 7.1 ms at the deck.
-    Not judged while driving yet; its thresholds act on PQ codes in HDR and were tuned in SDR. int9 and int9m are built
-    (`out/lpz_framegen_fsrtest_int9.elf`, `..._int9m.elf`).
+    **int9 misfires at night in HDR** (run 90's captures, the rule on the PC): the plate lamp's glow below the bumper is
+    a smooth gradient, and the single-step model brightened a band there. **int10** (ee6947b) mixes the rule in only where
+    FSR's picture is the plain blend of its two samples, so it never overrules FSR's own rules: at night single scattered
+    pixels left (capture 3: 1253 -> 70 made off), the chase scenes still better than int8 (car 14247 -> 6432, truck 36486 ->
+    14412, the turn 46610 -> 30284), on foot equal. int10m ran in run 92 (HDR, on foot: every stage ok, the console ran
+    the guarded kernel, the list 6.8 ms). Not judged while driving yet. stream-measure.md, "At night in HDR, and the
+    plain-blend guard (int10, runs 91 and 92)". int10 and int10m are built (`out/lpz_framegen_fsrtest_int10.elf`,
+    `..._int10m.elf`).
   - **The light rule gated by depth** (`FSR_LIGHTZ=1`, z4, 2026-12-02, PC only; stream-measure.md, "The light rule gated
     by depth (FSR_LIGHTZ=1, z4)"). z3's open case: one frame rejected beside an occluder, the light here still by
     coincidence, and the rule paints the occluder. fi_disocclusion_mask writes one bit per render texel (the current depth
