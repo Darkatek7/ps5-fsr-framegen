@@ -1,0 +1,88 @@
+#version 450
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The FSR build's FPS counter: LPZ-Framegen's overlay.comp (Menoli overlay) with English labels, drawn into the display
+// buffer (4K, RGBA8 or 2:10:10:10, tiled). Same box, same push constants, same colours; only the labels differ.
+//   row 1: "FPS  30.0"  (the game's own frames per second)
+//   row 2: "GEN  60.0"  (frames on the display, the game's and the generated ones)
+// Font 3x5, each pixel of the font becomes a block of S x S pixels. Dark translucent background.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0, rgba8) uniform image2D target;
+layout(push_constant) uniform Params {
+	uint real10;   // real FPS x10
+	uint tela10;   // FPS on the display x10
+	uint on;       // 0: does not draw
+} pc;
+
+const int S = 7;                     // font scale (4K)
+const int X0 = 48, Y0 = 48;          // corner of the frame
+const int CW = 4 * S, LH = 7 * S;    // character width (3 + space) and row height
+const int NCH = 9, NLN = 2;
+const int PAD = 2 * S;
+const int W = NCH * CW + 2 * PAD - S, H = NLN * LH + 2 * PAD - 2 * S;
+
+// glyphs 3x5, 15 bits (top row in the high bits)
+uint glyph(int c) {
+	switch (c) {
+	case 0: return 0x7B6Fu;  // 0
+	case 1: return 0x2C97u;  // 1
+	case 2: return 0x73E7u;  // 2
+	case 3: return 0x73CFu;  // 3
+	case 4: return 0x5BC9u;  // 4
+	case 5: return 0x79CFu;  // 5
+	case 6: return 0x79EFu;  // 6
+	case 7: return 0x7249u;  // 7
+	case 8: return 0x7BEFu;  // 8
+	case 9: return 0x7BCFu;  // 9
+	case 10: return 0x0002u; // .
+	case 11: return 0x79A4u; // F
+	case 12: return 0x7BE4u; // P
+	case 13: return 0x79CFu; // S (the same as 5 in 3x5)
+	case 14: return 0x796Fu; // G
+	case 15: return 0x79E7u; // E
+	case 16: return 0x6B6Du; // N
+	default: return 0u;      // space
+	}
+}
+int digit(uint v, int place) { return int((v / place) % 10u); }
+// character at position i in row l
+int charAt(int l, int i) {
+	uint v = l == 0 ? pc.real10 : pc.tela10;
+	if (v > 9999u) v = 9999u;
+	if (i == 0) return l == 0 ? 11 : 14;   // F / G
+	if (i == 1) return l == 0 ? 12 : 15;   // P / E
+	if (i == 2) return l == 0 ? 13 : 16;   // S / N
+	if (i == 3 || i == 4) return 18;       // spaces
+	if (i == 5) return v >= 1000u ? digit(v, 1000) : 18;
+	if (i == 6) return digit(v, 100);
+	if (i == 7) return digit(v, 10);
+	return -1;                             // i == 8 handled below (".x")
+}
+void main() {
+	if (pc.on == 0u) return;
+	ivec2 q = ivec2(gl_GlobalInvocationID.xy);
+	if (q.x >= W || q.y >= H) return;
+	ivec2 p = ivec2(X0, Y0) + q;
+	vec4 bg = imageLoad(target, p);
+	vec4 c = mix(bg, vec4(0.0, 0.0, 0.0, 1.0), 0.6);
+	ivec2 t = q - ivec2(PAD);
+	if (t.x >= 0 && t.y >= 0) {
+		int l = t.y / LH, i = t.x / CW;
+		int fx = (t.x % CW) / S, fy = (t.y % LH) / S;
+		if (l < NLN && i < NCH && fx < 3 && fy < 5) {
+			uint g = 0u;
+			if (i == 8) {
+				// ".d": point at the start of the next cell and the tenth
+				uint v = l == 0 ? pc.real10 : pc.tela10;
+				g = glyph(digit(min(v, 9999u), 1));
+			} else {
+				g = glyph(charAt(l, i));
+			}
+			bool on = ((g >> uint(14 - (fy * 3 + fx))) & 1u) != 0u;
+			if (on) c = l == 0 ? vec4(1.0, 1.0, 1.0, 1.0) : vec4(0.35, 1.0, 0.45, 1.0);
+		}
+		// decimal point between cell 7 and 8
+		int dx = t.x - 8 * CW + S, dy = t.y % LH;
+		if (t.y / LH < NLN && dx >= 0 && dx < S && dy >= 4 * S && dy < 5 * S) c = t.y / LH == 0 ? vec4(1.0) : vec4(0.35, 1.0, 0.45, 1.0);
+	}
+	imageStore(target, p, c);
+}
