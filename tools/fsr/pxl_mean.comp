@@ -6,11 +6,19 @@
 // pxl_apply reads it with a bilinear filter of its own, so a ratio of two such values is the ratio of the frames' light
 // over about 2 blk display pixels. Nearest texels (texelFetch), not the texture filter: the console's and lavapipe's
 // filters differ (CLAUDE.md, "lavapipe is the coarser one"). Six push dwords, every one used (hud_window.comp says why).
+// PXL_RGB (FSR_PXBAND=1, pxl_mean_rgb): the light per colour channel as well, for pxl_apply's band rule, which must see light
+// that differs in colour and hardly in luma (a tail lamp's glow on the road). An RGBA16F image twice as wide: texel (2 m.x,
+// m.y) the previous frame's (ln(mean r + EPS), ln(mean g + EPS), ln(mean b + EPS), ln(mean luma + EPS)), texel (2 m.x + 1,
+// m.y) the current frame's. The luma value is the one the plain kernel stores, so pxl_apply's step rule is unchanged.
 #extension GL_EXT_samplerless_texture_functions : require
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(binding = 0) uniform texture2D prev_color;
 layout(binding = 1) uniform texture2D cur_color;
+#ifdef PXL_RGB
+layout(binding = 2, rgba16f) uniform writeonly image2D rw_pxl_mean;
+#else
 layout(binding = 2, rg16f) uniform writeonly image2D rw_pxl_mean;
+#endif
 layout(push_constant) uniform Params { int dw, dh, mw, mh, blk, unused_guard; } pc;
 
 const float EPS = 0.02;
@@ -32,5 +40,12 @@ void main() {
 	float sp = 0.0, sc = 0.0;
 	for (int k = 0; k < BLK * BLK; k++) { sp += luma(cp[k]); sc += luma(cc[k]); }   // the same order of sums as before
 	float n = float(BLK * BLK);
+#ifdef PXL_RGB
+	vec3 rp = vec3(0.0), rc = vec3(0.0);
+	for (int k = 0; k < BLK * BLK; k++) { rp += cp[k]; rc += cc[k]; }
+	imageStore(rw_pxl_mean, ivec2(2 * m.x, m.y), vec4(log(rp / n + EPS), log(sp / n + EPS)));
+	imageStore(rw_pxl_mean, ivec2(2 * m.x + 1, m.y), vec4(log(rc / n + EPS), log(sc / n + EPS)));
+#else
 	imageStore(rw_pxl_mean, m, vec4(log(sp / n + EPS), log(sc / n + EPS), 0.0, 0.0));
+#endif
 }

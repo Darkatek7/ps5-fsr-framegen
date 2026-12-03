@@ -216,6 +216,10 @@ STILLFIELD = os.environ.get('FSR_STILLFIELD', '') not in ('', '0')  # FSR_STILLF
 assert os.environ.get('FSR_STILLFIELD', '') in ('', '0', '1'), 'FSR_STILLFIELD: 1, 0 or nothing'
 assert not STILLFIELD or EDGEFIELD, 'FSR_STILLFIELD=1 needs FSR_EDGEFIELD=1 (its kernel is built on fi_game_motion_vector_field_edgefield)'
 PXLIGHT = os.environ.get('FSR_PXLIGHT', '') not in ('', '0')  # FSR_PXLIGHT=1: the light of the place per pixel (pxl_mean, pxl_apply)
+PXBAND = os.environ.get('FSR_PXBAND', '') not in ('', '0')    # FSR_PXBAND=1: and its band rule where one sample lies off screen
+assert os.environ.get('FSR_PXBAND', '') in ('', '0', '1'), 'FSR_PXBAND: 1, 0 or nothing'
+assert not PXBAND or PXLIGHT, 'FSR_PXBAND=1 needs FSR_PXLIGHT=1 (pxl_apply_band is pxl_apply with the band rule)'
+fgcap.set_pxband(PXBAND)
 assert os.environ.get('FSR_PXLIGHT', '') in ('', '0', '1'), 'FSR_PXLIGHT: 1, 0 or nothing'
 assert not PXLIGHT or SEQ == 'fg', 'FSR_PXLIGHT=1 needs FSR_SEQ=fg'
 GATE = os.environ.get('FSR_GATE', '') not in ('', '0')    # FSR_GATE=1: no fresh copy, the current frame (gate_copy.comp)
@@ -502,7 +506,7 @@ else:
                            **({'shadow': True} if SHADOW else {}), **({'shade': True} if SHADE else {}),
                            **({'edgefield': True} if EDGEFIELD else {}), **({'light': True} if LIGHT else {}), **({'lightz': True} if LIGHTZ else {}),
                            **({'slide': True} if SLIDE else {}), **({'stillfield': True} if STILLFIELD else {}), **({'pxlight': True} if PXLIGHT else {}),
-                           **({'prevzh': PREVZH} if PREVZH else {}))
+                           **({'prevzh': PREVZH} if PREVZH else {}), **({'pxband': True} if PXBAND else {}))
         # constants: cbOF per level and cbOF_SPD (the optical flow above reads slots 0..7), cbFI, the two
         # cbInpaintingPyramid, the counters. Every block packed by fichain; with fichain's defaults its cbOF are this
         # file's CB_OF, which the console has run.
@@ -605,7 +609,7 @@ else:
                 RES['light'], LIGHT_BUF = len(images) - 1, F2[0]
             else:
                 RES['light'] = LIGHT_BUF = IMG(LPW, LPH, FMT_R32UI, lin=True)
-        RFMT = dict(r32f=FMT_R32F, rg16f=FMT_RG16F, r32ui=FMT_R32UI, rg8=FMT_RG8, r8=FMT_R8, r8ui=FMT_R8UI)
+        RFMT = dict(r32f=FMT_R32F, rg16f=FMT_RG16F, r32ui=FMT_R32UI, rg8=FMT_RG8, r8=FMT_R8, r8ui=FMT_R8UI, **({'rgba16f': FMT_RGBA16F} if PXBAND else {}))
         for n, r in rec.res.items():
             if n in RES or n in ('dummy', 'counters', 'inpainting_pyramid', 'prevz_kept') or n.startswith(('luma_', 'flow_')): continue
             assert r.fmt in RFMT and r.mips == 1, (n, r.fmt, r.mips)
@@ -769,6 +773,7 @@ else:
                 if SLIDE: f.write('/* FSR_SLIDE=1: FSR_LIGHT\'s stillness with a small slide of the still light (ffx-slide.patch) */\n#define FSR_SEQ_SLIDE 1\n')
                 if STILLFIELD: f.write('/* FSR_STILLFIELD=1: a thing standing still on screen kept in the game vector field (ffx-stillfield.patch) */\n#define FSR_SEQ_STILLFIELD 1\n')
                 if PXLIGHT: f.write('/* FSR_PXLIGHT=1: the light of the place per pixel after fi_inpainting (pxl_mean.comp, pxl_apply.comp) */\n#define FSR_SEQ_PXLIGHT 1\n')
+                if PXBAND: f.write('/* FSR_PXBAND=1: and its band rule where one sample lies off screen (pxl_apply.comp, PXL_BAND) */\n#define FSR_SEQ_PXBAND 1\n')
                 if EDGEFIELD: f.write('/* FSR_EDGEFIELD=1: the game vector field continued past the edge the picture leaves through (ffx-edgefield.patch) */\n#define FSR_SEQ_EDGEFIELD 1\n')
                 if EDGE: f.write('/* FSR_EDGE=1: fi_interpolate leaves the frames\' outermost %d rows and columns out */\n#define FSR_SEQ_EDGE %d\n' % (2, 2))
                 if BORDER: f.write('/* FSR_BORDER=repair: the game frames\' outermost 2 rows and columns replaced by the third */\n#define FSR_SEQ_BORDER 1\n')
@@ -1069,6 +1074,7 @@ else:
         if LIGHTZ: INFO['lightz'] = 1                    # FSR_LIGHTZ: fi_disocclusion_mask_atlas_dm_sil_still_lightz and fi_interpolate_atlas_hudfall_lightz (absent without it)
         if STILLFIELD: INFO['stillfield'] = 1            # FSR_STILLFIELD: fi_game_motion_vector_field_edgefield_stillfield
         if PXLIGHT: INFO['pxlight'] = 1                  # FSR_PXLIGHT: pxl_mean and pxl_apply after fi_inpainting
+        if PXBAND: INFO['pxband'] = 1                    # FSR_PXBAND: pxl_mean_rgb and pxl_apply_band (absent without it)
         if SLIDE: INFO['slide'] = 1                      # FSR_SLIDE: fi_interpolate_atlas_hudfall_lightz_slide (absent without it)
         if PREVZH: INFO['prevzh'] = PREVZH               # FSR_PREVZ=4, 5: fi_disocclusion_mask_atlas_dm_sil_still_lightz_prevzh, _prevzv on the kept image (absent without it)
         if EDGEFIELD: INFO['edgefield'] = 1              # FSR_EDGEFIELD: fi_game_motion_vector_field_edgefield (absent without it)

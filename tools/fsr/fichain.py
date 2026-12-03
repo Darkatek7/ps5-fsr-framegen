@@ -257,7 +257,7 @@ class Chain:
     def __init__(self, prev, cur, vectors, depth, game=None, given=None, log=print, snapshots=True, search='model', hud=None, edge=False, dm=False,
                  border=False, of='full', hud_prev=None, sil=False, hud_fall=False, still=False, shadow=False, hold=False, prevz=None,
                  prevz_test='', shade=False, edgefield=False, light=False, lightz=False, slide=False, stillfield=False,
-                 pxlight=False):
+                 pxlight=False, pxband=False):
         self.g = dict(GAME, **(game or {}))
         self.given, self.log, self.snapshots, self.search = dict(given or {}), log, snapshots, search
         for k, v in self.given.items():
@@ -297,6 +297,8 @@ class Chain:
         assert not slide or lightz, 'the FSR_SLIDE kernel is built on FSR_LIGHTZ'
         self.stillfield = stillfield                                     # a thing standing still on screen kept in the field (ffx-stillfield.patch)
         self.pxlight = pxlight                                           # the light of the place per pixel after fi_inpainting (pxl_mean, pxl_apply)
+        self.pxband = pxband                                             # and its band rule at a screen edge (pxl_mean_rgb, pxl_apply_band)
+        assert not pxband or pxlight, 'FSR_PXBAND is built on FSR_PXLIGHT'
         assert not stillfield or edgefield, 'the FSR_STILLFIELD kernel is built on FSR_EDGEFIELD'
         assert not lightz or (light and dm and sil and still and (prevz is None or prevz_test in ('b', 'h', 'v', 'j', 'k'))), \
             'the FSR_LIGHTZ kernels are built on FSR_LIGHT, FSR_DM, FSR_SIL and FSR_STILL, with FSR_PREVZ only as its velocity test (b, h, v)'
@@ -611,11 +613,13 @@ class Chain:
             # FSR_PXLIGHT=1: tools/fsr/pxl_mean.comp (both frames' local light, one texel a 4 x 4 block) and pxl_apply.comp (the
             # generated frame's pixels, where FSR's two samples lie on either side of a light edge, from the side x is on);
             # after FSR's last write of the output, before anything reads it. With the HUD layer pxl_apply_hud.
+            # FSR_PXBAND=1: pxl_mean_rgb (the light per colour channel too: an RGBA16F image twice as wide, two texels a
+            # block) and pxl_apply_band (the band rule where one sample lies off screen)
             mw, mh = dw // 4, dh // 4
-            self.img('pxl_mean', 'rg16f', size=(mw, mh))
-            self.dispatch('pxl_mean', (cd(mw, 8), cd(mh, 8)), {'prev_color': 'prev_color', 'cur_color': 'cur_color', 'rw_pxl_mean': 'pxl_mean'},
+            self.img('pxl_mean', 'rgba16f' if self.pxband else 'rg16f', size=(2 * mw if self.pxband else mw, mh))
+            self.dispatch('pxl_mean_rgb' if self.pxband else 'pxl_mean', (cd(mw, 8), cd(mh, 8)), {'prev_color': 'prev_color', 'cur_color': 'cur_color', 'rw_pxl_mean': 'pxl_mean'},
                           'pxl_mean', 'tools/fsr/pxl_mean.comp (FSR_PXLIGHT=1)', push=[dw, dh, mw, mh, 4, 0])
-            self.dispatch('pxl_apply' + hud, (cd(dw, 8), cd(dh, 8)),
+            self.dispatch('pxl_apply' + ('_band' if self.pxband else '') + hud, (cd(dw, 8), cd(dh, 8)),
                           dict({'prev_color': 'prev_color', 'cur_color': 'cur_color', 'game_motion_vector_field_x': 'game_motion_vector_field_x',
                                 'game_motion_vector_field_y': 'game_motion_vector_field_y', 'disocclusion_mask': 'disocclusion_mask',
                                 'pxl_mean': 'pxl_mean', 'rw_output': 'output'}, **({'hud_layer': 'hud_layer'} if self.hud else {})),

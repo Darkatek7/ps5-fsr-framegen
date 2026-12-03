@@ -26,6 +26,23 @@
 // the other side, the rule acts.
 // The generated frame is read and written through the display buffer's own descriptor (imageLoad, imageStore, as
 // border_repair.comp does). Nearest texels and a bilinear filter of our own. Six push dwords, every one used.
+// PXL_BAND (FSR_PXBAND=1, pxl_apply_band; pxl_mean_rgb's image, PXL_RGB): the band at a screen edge where one of FSR's two
+// samples lies off screen (the road's bottom rows while driving: FSR paints them from the previous frame alone). Where that
+// one sample brings light this pixel does not have (a = the sample's light at its place against the mean of both frames'
+// light here, per colour channel) and that light stands still on screen at the sample's place (s = how much the other
+// frame's light differs there, small against |a|), the sample shows something that stays where it is: a vehicle's shadow
+// under a street light, a tail lamp's glow. FSR carried it half the road's motion down (a black bar behind the car, red
+// light trailing it). The pixel then becomes the medoid of three candidates by their local light: the sample, the current
+// frame's own pixel and the previous frame's own pixel; one of the real frames' pixels here wherever the sample is the odd
+// one out, the sample wherever it is not, so a road stud that only the current frame has here is not copied either. A
+// road marking that moves with the road is not still at the sample's place and keeps the sample, and where the road's own
+// pattern explains the frames (the other frame's light here and at the sample's place is the sample frame's one whole
+// vector further along: a fence or a regular texture moving about one period a frame looks still) so does the pixel; a
+// shadow or a glow standing on screen fails that test at its edge, here or at the sample's place. Where neither frame is
+// usable at such an edge (the other sample rejected by FSR's mask: it lands on the car), FSR inpaints from the
+// neighbourhood, the car's lamps included; there the current frame's own pixel where the light here stands still. The
+// band leaves the step rule above untouched (it ran only where both whole-vector samples are on screen). Tuned in numpy on
+// run 93's night captures (out/keep/run93/csim.py).
 #extension GL_EXT_samplerless_texture_functions : require
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(binding = 0) uniform texture2D prev_color;
@@ -33,7 +50,7 @@ layout(binding = 1) uniform texture2D cur_color;
 layout(binding = 2) uniform utexture2D game_motion_vector_field_x;
 layout(binding = 3) uniform utexture2D game_motion_vector_field_y;
 layout(binding = 4) uniform texture2D disocclusion_mask;
-layout(binding = 5) uniform texture2D pxl_mean;
+layout(binding = 5) uniform texture2D pxl_mean;      // PXL_RGB: RGBA16F, two texels a block (previous, current)
 layout(binding = 6, rgba8) uniform image2D rw_output;
 #ifdef PXL_HUD
 layout(binding = 7) uniform texture2D hud_layer;
@@ -57,15 +74,57 @@ float maxc(vec3 v) { return max(max(v.r, v.g), v.b); }
 	return mix(mix(a, b, f.x), mix(c, d, f.x), f.y); }
 BILERP(bilerp_prev, prev_color)
 BILERP(bilerp_cur, cur_color)
+#ifdef PXL_RGB
+// block i of pxl_mean_rgb: (previous, current) ln luma from texels (2 i.x, i.y) and (2 i.x + 1, i.y), the values the plain
+// kernel's RG16F texel holds
+vec2 mean_luma(ivec2 i) { return vec2(texelFetch(pxl_mean, ivec2(2 * i.x, i.y), 0).w, texelFetch(pxl_mean, ivec2(2 * i.x + 1, i.y), 0).w); }
+#define MEAN(I) mean_luma(I)
+#else
+#define MEAN(I) texelFetch(pxl_mean, I, 0).xy
+#endif
 vec2 light(vec2 x) {                                  // (previous, current) ln light at display position x
 	vec2 s = vec2(pc.dw, pc.dh) / vec2(pc.mw, pc.mh);
 	vec2 y = clamp(x / s - 0.5, vec2(0.0), vec2(pc.mw - 1, pc.mh - 1) - 0.001);
 	ivec2 i = ivec2(floor(y));
 	vec2 f = y - vec2(i);
-	vec2 a = texelFetch(pxl_mean, i, 0).xy, b = texelFetch(pxl_mean, i + ivec2(1, 0), 0).xy;
-	vec2 c = texelFetch(pxl_mean, i + ivec2(0, 1), 0).xy, d = texelFetch(pxl_mean, i + ivec2(1, 1), 0).xy;
+	vec2 a = MEAN(i), b = MEAN(i + ivec2(1, 0));
+	vec2 c = MEAN(i + ivec2(0, 1)), d = MEAN(i + ivec2(1, 1));
 	return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
+
+#ifdef PXL_BAND
+const float B_TAU0 = 0.15, B_TAU1 = 0.30;             // |a|: the sample's light foreign here, from none to full
+const float B_K0 = 0.25, B_K1 = 0.5;                  // s against |a|: the light at the sample's place still, full to none
+const float B_N0 = 0.3, B_N1 = 0.6;                   // neither frame usable: the light here still, full to none
+float ramp(float v, float lo, float hi) { return clamp((v - lo) / max(hi - lo, 1e-6), 0.0, 1.0); }
+float l1(vec3 v) { return abs(v.r) + abs(v.g) + abs(v.b); }
+// (previous, current) ln light per colour channel at display position x, bilinear as light()
+void light_rgb(vec2 x, out vec3 lp, out vec3 lc) {
+	vec2 s = vec2(pc.dw, pc.dh) / vec2(pc.mw, pc.mh);
+	vec2 y = clamp(x / s - 0.5, vec2(0.0), vec2(pc.mw - 1, pc.mh - 1) - 0.001);
+	ivec2 i = ivec2(floor(y));
+	vec2 f = y - vec2(i);
+	ivec2 i0 = ivec2(2 * i.x, i.y);
+	vec3 pa = texelFetch(pxl_mean, i0, 0).rgb, pb = texelFetch(pxl_mean, i0 + ivec2(2, 0), 0).rgb;
+	vec3 pc_ = texelFetch(pxl_mean, i0 + ivec2(0, 1), 0).rgb, pd = texelFetch(pxl_mean, i0 + ivec2(2, 1), 0).rgb;
+	vec3 ca = texelFetch(pxl_mean, i0 + ivec2(1, 0), 0).rgb, cb = texelFetch(pxl_mean, i0 + ivec2(3, 0), 0).rgb;
+	vec3 cc = texelFetch(pxl_mean, i0 + ivec2(1, 1), 0).rgb, cd = texelFetch(pxl_mean, i0 + ivec2(3, 1), 0).rgb;
+	lp = mix(mix(pa, pb, f.x), mix(pc_, pd, f.x), f.y);
+	lc = mix(mix(ca, cb, f.x), mix(cc, cd, f.x), f.y);
+}
+// the light over a 3 x 3 grid of the 4 x 4 means 8 display pixels apart: a shadow's or a lamp's light is wide, a lane marking or a
+// reflector is not
+void light_wide(vec2 x, out vec3 lp, out vec3 lc) {
+	lp = vec3(0.0); lc = vec3(0.0);
+	for (int j = -1; j <= 1; j++)
+		for (int i = -1; i <= 1; i++) {
+			vec3 a, b;
+			light_rgb(x + 8.0 * vec2(i, j), a, b);
+			lp += a; lc += b;
+		}
+	lp *= 1.0 / 9.0; lc *= 1.0 / 9.0;
+}
+#endif
 
 void main() {
 	ivec2 p = ivec2(gl_GlobalInvocationID.xy);
@@ -75,8 +134,76 @@ void main() {
 	uint fx = texelFetch(game_motion_vector_field_x, t, 0).r, fy = texelFetch(game_motion_vector_field_y, t, 0).r;
 	if (((fx >> 21) & 1023u) == 0u) return;
 	vec2 m = texelFetch(disocclusion_mask, t, 0).xy;
+#ifdef PXL_BAND
+	vec2 f = vec2(unpackHalf2x16(fx & 0xffffu).x, unpackHalf2x16(fy & 0xffffu).x) * vec2(pc.dw, pc.dh);
+	{
+		const vec2 dims = vec2(pc.dw, pc.dh);
+		const bool offC = any(lessThan(x - f, vec2(0.0))) || any(greaterThan(x - f, dims));
+		const bool offP = any(lessThan(x + f, vec2(0.0))) || any(greaterThan(x + f, dims));
+		if (offC != offP) {
+#ifdef PXL_HUD
+			vec4 h = texelFetch(hud_layer, p, 0);
+			if (max(max(h.a, h.r), max(h.g, h.b)) > 0.02) return;
+#endif
+			vec3 hp, hc;
+			light_rgb(x, hp, hc);
+			const vec3 own = texelFetch(cur_color, p, 0).rgb;
+			const vec4 o = imageLoad(rw_output, p);
+			if (offC ? m.x <= 0.0 : m.y <= 0.0) {
+				// neither frame usable here: the current frame's own pixel where the light here stands still
+				const vec3 dl = abs(hc - hp);
+				const float wn = 1.0 - ramp(max(max(dl.r, dl.g), dl.b), B_N0, B_N1);
+				if (wn > 0.0) imageStore(rw_output, p, vec4(mix(o.rgb, own, wn), o.a));
+				return;
+			}
+			const vec2 q = offC ? x + f : x - f;           // the one usable sample's place
+			vec3 qp, qc;
+			light_rgb(q, qp, qc);
+			const vec3 ls = offC ? qp : qc, lo = offC ? qc : qp;
+			const vec3 a = ls - 0.5 * (hp + hc), sd = abs(lo - ls);
+			// the foreign light over a wider area too: only a shadow's or a lamp's wide light, not a marking the sample carries
+			vec3 whp, whc, wqp, wqc;
+			light_wide(x, whp, whc);
+			light_wide(q, wqp, wqc);
+			const vec3 aw = abs((offC ? wqp : wqc) - 0.5 * (whp + whc));
+			// the road: where the other frame's light here and at the sample's place is the sample frame's light one whole
+			// vector further along the motion, the ground's own pattern explains the frames (a pattern that moves about one
+			// period a frame looks still at the sample's place: a fence in a turn, a regular texture), and the sample stays
+			// (at the sample's place with the field's own vector there: in perspective it is shorter than this pixel's)
+			const vec2 d = offC ? f : -f;
+			const ivec2 tq = clamp(ivec2(floor(q * vec2(pc.rw, pc.rh) / dims)), ivec2(0), ivec2(pc.rw - 1, pc.rh - 1));
+			const uint qx = texelFetch(game_motion_vector_field_x, tq, 0).r, qy = texelFetch(game_motion_vector_field_y, tq, 0).r;
+			const vec2 fq = ((qx >> 21) & 1023u) != 0u ? vec2(unpackHalf2x16(qx & 0xffffu).x, unpackHalf2x16(qy & 0xffffu).x) * dims : f;
+			const vec2 p2 = x + 2.0 * d, p3 = q + 2.0 * (offC ? fq : -fq);
+			vec3 rp, rc, r3p, r3c;
+			light_rgb(p2, rp, rc);
+			light_rgb(p3, r3p, r3c);
+			const bool on2 = all(greaterThanEqual(p2, vec2(0.0))) && all(lessThanEqual(p2, dims));
+			const bool on3 = all(greaterThanEqual(p3, vec2(0.0))) && all(lessThanEqual(p3, dims));
+			const vec3 rx = on2 ? abs((offC ? hc : hp) - (offC ? rp : rc)) : vec3(9.0);
+			const vec3 rq = on3 ? abs(lo - (offC ? r3p : r3c)) : vec3(9.0);
+			float w = 0.0;
+			for (int k = 0; k < 3; k++) {
+				const float aa = abs(a[k]);
+				w = max(w, ramp(min(aa, aw[k]), B_TAU0, B_TAU1) * (1.0 - ramp(sd[k], B_K0 * aa, B_K1 * aa)) * ramp(max(rx[k], rq[k]), B_K0 * aa, B_K1 * aa));
+			}
+			if (w <= 0.0) return;
+			// the medoid of (sample, current here, previous here) by their local light, the first of equal ones
+			const float dSc = l1(ls - hc), dSp = l1(ls - hp), dCp = l1(hc - hp);
+			const float cS = dSc + dSp, cC = dSc + dCp, cP = dSp + dCp;
+			vec3 pick;
+			if (cS <= cC && cS <= cP) pick = offC ? bilerp_prev(q) : bilerp_cur(q);
+			else if (cC <= cP) pick = own;
+			else pick = texelFetch(prev_color, p, 0).rgb;
+			imageStore(rw_output, p, vec4(mix(o.rgb, pick, w), o.a));
+			return;
+		}
+	}
+	if (m.x <= 0.0 || m.y <= 0.0) return;
+#else
 	if (m.x <= 0.0 || m.y <= 0.0) return;
 	vec2 f = vec2(unpackHalf2x16(fx & 0xffffu).x, unpackHalf2x16(fy & 0xffffu).x) * vec2(pc.dw, pc.dh);
+#endif
 	if (any(greaterThanEqual(abs(2.0 * f) + 5.0, min(x, vec2(pc.dw, pc.dh) - x)))) return;
 	float a = light(x - f).y - light(x + f).x;
 	if (abs(a) <= TAU0) return;

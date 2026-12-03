@@ -264,7 +264,11 @@ GROUPS['hc'] = dict(glsl=True, optional=True)             # tools/fsr/*.comp
 # hc: a kernel built from another one's source with defines (name -> source, defines); the source's own kernel is built
 # as before, without them
 HC_VARIANTS = {'gate_copy_cut': ('gate_copy.comp', ['-DGATE_CUT=1']),   # FSR_CUT=1: the gate also shows a camera cut
-               'pxl_apply_hud': ('pxl_apply.comp', ['-DPXL_HUD=1'])}   # FSR_PXLIGHT=1 with FSR_HUD=layer: HUD pixels left alone
+               'pxl_apply_hud': ('pxl_apply.comp', ['-DPXL_HUD=1']),   # FSR_PXLIGHT=1 with FSR_HUD=layer: HUD pixels left alone
+               # FSR_PXBAND=1: the light per colour channel and pxl_apply's band rule at the edge one sample lies beyond
+               'pxl_mean_rgb': ('pxl_mean.comp', ['-DPXL_RGB=1']),
+               'pxl_apply_band': ('pxl_apply.comp', ['-DPXL_RGB=1', '-DPXL_BAND=1']),
+               'pxl_apply_band_hud': ('pxl_apply.comp', ['-DPXL_RGB=1', '-DPXL_BAND=1', '-DPXL_HUD=1'])}
 RADV_ENV = dict(RADV_PERFTEST='cswave32', RADV_FORCE_FAMILY='navi21')
 
 

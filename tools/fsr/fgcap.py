@@ -149,7 +149,7 @@ ITEMS = {
     'light': ('light', 'light', 'r32ui', 'full'),
     # FSR_PXLIGHT=1: pxl_mean's image (space 'pxlmean': a texel a 4 x 4 display block), whole; pxl_apply's result on the
     # capture's second run of fi_interpolate (the display buffer, a window)
-    'pxl_mean': ('pxl_mean', 'pxlmean', 'rg16f', 'full'),
+    'pxl_mean': ('pxl_mean', 'pxlmean', 'rg16f', 'full'),   # FSR_PXBAND=1: rgba16f, twice as wide (set_pxband)
     'pxlout': ('output', 'display', 'rgba8', 'win'),
 }
 # what wrote an item that no stage writes
@@ -232,6 +232,11 @@ def hold_grid(RW, RH):
     return (64, cd(cd(RW, 8) * cd(RH, 8) * 2, 64))
 
 
+def set_pxband(on):
+    """FSR_PXBAND=1: pxl_mean is pxl_mean_rgb's image (RGBA16F, two texels a 4 x 4 block: previous, current)."""
+    ITEMS['pxl_mean'] = ('pxl_mean', 'pxlmean', 'rgba16f' if on else 'rg16f', 'full')
+
+
 def plan(W, H, RW, RH, stages, window, of='full', still=False, shadow=False, hold=False, light=False, lightz=False, pxlight=False):
     """The items a capture of these stages holds: every item a stage reads or writes, once. Per item a list of parts
     (part name, x, y, w, h) in its space (display, render, flow: cd(W, 8) x cd(H, 8), or the atlas). of: FSR_OF (stages_of).
@@ -250,7 +255,7 @@ def plan(W, H, RW, RH, stages, window, of='full', still=False, shadow=False, hol
         if how == 'full':
             size = dict(render=(RW, RH), flow=(cd(W, 8), cd(H, 8)), luma3=(W >> 3, H >> 3), luma4=(W >> 4, H >> 4),
                         shadow=shadow_grid(W, H)[0], hold=hold_grid(RW, RH), light=light_grid(W, H, (RW, RH) if lightz else None)[0],
-                        pxlmean=(W // 4, H // 4))[space]
+                        pxlmean=(W // 4 * (2 if ITEMS['pxl_mean'][2] == 'rgba16f' else 1), H // 4))[space]
             parts = [('all', 0, 0) + size]
         elif how == 'win':
             parts = [('all',) + (R if space == 'render' else D)]
@@ -272,7 +277,7 @@ def plan(W, H, RW, RH, stages, window, of='full', still=False, shadow=False, hol
 
 def record(game, log=None, hdr=False, hud=False, edge=False, dm=False, of='full', hudprev=False, sil=False, hudfall=False, still=False,
            shadow=False, hold=False, shade=False, edgefield=False, light=False, lightz=False, slide=False, stillfield=False,
-           pxlight=False, prevzh=False):
+           pxlight=False, prevzh=False, pxband=False):
     """fichain's interpolation for this game (fichain.GAME with these values), recorded and not run: a Chain whose
     .passes are dict(name, label, groups, binds, src) for a dispatch and dict(name='clear', resource, value) for a
     clear, in the host's order (also in .recorded), and whose .res, .cb_fi, .cb_pyr_rows are fichain's. hdr: the frames and the
@@ -305,7 +310,7 @@ def record(game, log=None, hdr=False, hud=False, edge=False, dm=False, of='full'
     c = Recorder(frame(), frame(), np.zeros((rh, rw, 2), np.float16),
                  np.zeros((rh, rw), np.float32), game=game, given={'optical_flow': np.zeros((cd(dh, 8), cd(dw, 8), 2), np.int16)},
                  log=log or (lambda *a: None), snapshots=False, hud=np.zeros((dh, dw, 4), np.uint8) if hud else None, edge=edge, dm=dm, of=of, sil=sil,
-                 **({'still': still if still == 2 else True} if still else {}), **({'hold': True} if hold else {}), **({'shade': True} if shade else {}), **({'edgefield': True} if edgefield else {}), **({'light': True} if light else {}), **({'lightz': True} if lightz else {}), **({'slide': True} if slide else {}), **({'stillfield': True} if stillfield else {}), **({'pxlight': True} if pxlight else {}), **({'prevz': np.zeros((cd(rh, 2), cd(rw, 2), 4), np.float16), 'prevz_test': prevzh if prevzh in ('h', 'v', 'j', 'k') else 'h'} if prevzh else {}), **({'shadow': True} if shadow else {}), **({'hud_prev': np.zeros((dh // 2, dw // 2), np.uint8)} if hudprev else {}), **({'hud_fall': True} if hudfall else {}))
+                 **({'still': still if still == 2 else True} if still else {}), **({'hold': True} if hold else {}), **({'shade': True} if shade else {}), **({'edgefield': True} if edgefield else {}), **({'light': True} if light else {}), **({'lightz': True} if lightz else {}), **({'slide': True} if slide else {}), **({'stillfield': True} if stillfield else {}), **({'pxlight': True} if pxlight else {}), **({'pxband': True} if pxband else {}), **({'prevz': np.zeros((cd(rh, 2), cd(rw, 2), 4), np.float16), 'prevz_test': prevzh if prevzh in ('h', 'v', 'j', 'k') else 'h'} if prevzh else {}), **({'shadow': True} if shadow else {}), **({'hud_prev': np.zeros((dh // 2, dw // 2), np.uint8)} if hudprev else {}), **({'hud_fall': True} if hudfall else {}))
     c.run()                                               # the optical flow is given: only its image is made
     if shadow:                                            # what shadow_decide reads of it (fichain makes them only for a flow it runs)
         for l in (3, 4): c.img('luma_cur_%d' % l, 'r8ui', size=(dw >> l, dh >> l))

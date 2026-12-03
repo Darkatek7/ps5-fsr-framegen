@@ -933,6 +933,9 @@ int main(void) {
 #ifdef FSR_SEQ_PXLIGHT                                 /* named only when set, as FSR_INSET */
           ", FSR_PXLIGHT=1"
 #endif
+#ifdef FSR_SEQ_PXBAND                                  /* named only when set, as FSR_INSET */
+          ", FSR_PXBAND=1"
+#endif
 #ifdef FSR_SEQ_SHADOW                                  /* named only when set, as FSR_INSET */
           ", FSR_SHADOW=1"
 #endif
