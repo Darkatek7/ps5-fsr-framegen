@@ -255,7 +255,7 @@ def plan(W, H, RW, RH, stages, window, of='full', still=False, shadow=False, hol
 
 
 def record(game, log=None, hdr=False, hud=False, edge=False, dm=False, of='full', hudprev=False, sil=False, hudfall=False, still=False,
-           shadow=False, hold=False, shade=False, edgefield=False, light=False, lightz=False, slide=False):
+           shadow=False, hold=False, shade=False, edgefield=False, light=False, lightz=False, slide=False, stillfield=False):
     """fichain's interpolation for this game (fichain.GAME with these values), recorded and not run: a Chain whose
     .passes are dict(name, label, groups, binds, src) for a dispatch and dict(name='clear', resource, value) for a
     clear, in the host's order (also in .recorded), and whose .res, .cb_fi, .cb_pyr_rows are fichain's. hdr: the frames and the
@@ -269,7 +269,7 @@ def record(game, log=None, hdr=False, hud=False, edge=False, dm=False, of='full'
     tools/fsr/ffx-hudfall.patch; needs hudprev). shadow: shadow_decide and fi_interpolate*_shadow (fichain's shadow=,
     tools/fsr/ffx-shadow.patch); the luma pyramid levels it reads are then made too (empty), for a pass run afterwards. hold:
     the mask and the interpolation as their *_hold variants (fichain's hold=, tools/fsr/ffx-hold.patch). still=2: the mask's
-    *_still2 variant (ffx-still2.patch). shade: fi_interpolate as its *_shade variant (fichain's shade=, tools/fsr/ffx-shade.patch). edgefield: fi_game_motion_vector_field as its *_edgefield variant (fichain's edgefield=, ffx-edgefield.patch). light: light.comp and fi_interpolate as its *_light variant (fichain's light=, ffx-light.patch). lightz: the mask and fi_interpolate as their *_lightz variants (fichain's lightz=, ffx-lightz.patch). slide: fi_interpolate as its *_lightz_slide variant (fichain's slide=, ffx-slide.patch). The optical flow is not recorded (the console's is tools/fsr/sequence.py's, proven by tools/fsr/check-of.py). fichain.Chain.dispatch(c, ...) runs one
+    *_still2 variant (ffx-still2.patch). shade: fi_interpolate as its *_shade variant (fichain's shade=, tools/fsr/ffx-shade.patch). edgefield: fi_game_motion_vector_field as its *_edgefield variant (fichain's edgefield=, ffx-edgefield.patch). light: light.comp and fi_interpolate as its *_light variant (fichain's light=, ffx-light.patch). lightz: the mask and fi_interpolate as their *_lightz variants (fichain's lightz=, ffx-lightz.patch). slide: fi_interpolate as its *_lightz_slide variant (fichain's slide=, ffx-slide.patch). stillfield: fi_game_motion_vector_field as its *_edgefield_stillfield variant (fichain's stillfield=, ffx-stillfield.patch). The optical flow is not recorded (the console's is tools/fsr/sequence.py's, proven by tools/fsr/check-of.py). fichain.Chain.dispatch(c, ...) runs one
     of the passes afterwards."""
     import numpy as np
     import fichain
@@ -288,7 +288,7 @@ def record(game, log=None, hdr=False, hud=False, edge=False, dm=False, of='full'
     c = Recorder(frame(), frame(), np.zeros((rh, rw, 2), np.float16),
                  np.zeros((rh, rw), np.float32), game=game, given={'optical_flow': np.zeros((cd(dh, 8), cd(dw, 8), 2), np.int16)},
                  log=log or (lambda *a: None), snapshots=False, hud=np.zeros((dh, dw, 4), np.uint8) if hud else None, edge=edge, dm=dm, of=of, sil=sil,
-                 **({'still': still if still == 2 else True} if still else {}), **({'hold': True} if hold else {}), **({'shade': True} if shade else {}), **({'edgefield': True} if edgefield else {}), **({'light': True} if light else {}), **({'lightz': True} if lightz else {}), **({'slide': True} if slide else {}), **({'shadow': True} if shadow else {}), **({'hud_prev': np.zeros((dh // 2, dw // 2), np.uint8)} if hudprev else {}), **({'hud_fall': True} if hudfall else {}))
+                 **({'still': still if still == 2 else True} if still else {}), **({'hold': True} if hold else {}), **({'shade': True} if shade else {}), **({'edgefield': True} if edgefield else {}), **({'light': True} if light else {}), **({'lightz': True} if lightz else {}), **({'slide': True} if slide else {}), **({'stillfield': True} if stillfield else {}), **({'shadow': True} if shadow else {}), **({'hud_prev': np.zeros((dh // 2, dw // 2), np.uint8)} if hudprev else {}), **({'hud_fall': True} if hudfall else {}))
     c.run()                                               # the optical flow is given: only its image is made
     if shadow:                                            # what shadow_decide reads of it (fichain makes them only for a flow it runs)
         for l in (3, 4): c.img('luma_cur_%d' % l, 'r8ui', size=(dw >> l, dh >> l))

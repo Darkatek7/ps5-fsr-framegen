@@ -758,11 +758,12 @@ def check(folder, manifest, log=print, hdr=False):
     hold = bool(M.get('hold', 0))                          # FSR_HOLD=1: the mask's and the interpolation's *_hold (ffx-hold.patch)
     light = bool(M.get('light', 0))                        # FSR_LIGHT=1: light.comp and fi_interpolate*_light (ffx-light.patch)
     lightz = bool(M.get('lightz', 0))                      # FSR_LIGHTZ=1: the mask's and the interpolation's *_lightz (ffx-lightz.patch)
+    stillfield = bool(M.get('stillfield', 0))              # FSR_STILLFIELD=1: the field's *_edgefield_stillfield (ffx-stillfield.patch)
     slide = bool(M.get('slide', 0))                        # FSR_SLIDE=1: the interpolation's *_lightz_slide (ffx-slide.patch)
     fgcap.STAGE = fgcap.stage_table(still, shadow, hold, light, lightz)   # whose mask stage also reads the dilated motion vectors
     shade = bool(M.get('shade', 0))                        # FSR_SHADE=1: fi_interpolate*_shade (ffx-shade.patch)
     edgefield = bool(M.get('edgefield', 0))                # FSR_EDGEFIELD=1: fi_game_motion_vector_field_edgefield (ffx-edgefield.patch)
-    rec = fgcap.record(game, hdr=hdr, dm=dm, of=of, sil=sil, still=still, shadow=shadow, hold=hold, shade=shade, edgefield=edgefield, light=light, lightz=lightz, slide=slide)
+    rec = fgcap.record(game, hdr=hdr, dm=dm, of=of, sil=sil, still=still, shadow=shadow, hold=hold, shade=shade, edgefield=edgefield, light=light, lightz=lightz, slide=slide, stillfield=stillfield)
     if lightz: log('FSR_LIGHTZ=1: stage lightz is the gate bits of %s in the light buffer\'s rows from %d on, stage light the rows before them'
                    % ([p['name'] for p in rec.recorded if p['label'] == 'fi_disocclusion_mask'][0], fgcap.cd(M['height'], 16)))
     if light: log('FSR_LIGHT=1: stage light is light.comp\'s buffer, and fi_interpolate is judged as %s'

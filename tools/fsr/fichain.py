@@ -254,7 +254,7 @@ def uniform_members(name, index=0):
 class Chain:
     def __init__(self, prev, cur, vectors, depth, game=None, given=None, log=print, snapshots=True, search='model', hud=None, edge=False, dm=False,
                  border=False, of='full', hud_prev=None, sil=False, hud_fall=False, still=False, shadow=False, hold=False, prevz=None,
-                 prevz_test='', shade=False, edgefield=False, light=False, lightz=False, slide=False):
+                 prevz_test='', shade=False, edgefield=False, light=False, lightz=False, slide=False, stillfield=False):
         self.g = dict(GAME, **(game or {}))
         self.given, self.log, self.snapshots, self.search = dict(given or {}), log, snapshots, search
         for k, v in self.given.items():
@@ -292,6 +292,8 @@ class Chain:
         self.lightz = lightz                                             # the light rule gated by depth (ffx-lightz.patch)
         self.slide = slide                                               # its stillness with a small slide (ffx-slide.patch)
         assert not slide or lightz, 'the FSR_SLIDE kernel is built on FSR_LIGHTZ'
+        self.stillfield = stillfield                                     # a thing standing still on screen kept in the field (ffx-stillfield.patch)
+        assert not stillfield or edgefield, 'the FSR_STILLFIELD kernel is built on FSR_EDGEFIELD'
         assert not lightz or (light and dm and sil and still and not prevz), 'the FSR_LIGHTZ kernels are built on FSR_LIGHT, FSR_DM, FSR_SIL and FSR_STILL, not FSR_PREVZ'
         assert not shade or not (hold or shadow or edge), 'the FSR_SHADE kernels are not built with the hold, the shadow or the edge (PC: fi_interpolate_shade, no HUD)'
         self.prevz = prevz is not None                                   # the mask reads the previous list's kept image (ffx-prevz.patch)
@@ -515,7 +517,7 @@ class Chain:
                       {'r_dilated_motion_vectors': 'dilated_motion_vectors', 'r_dilated_depth': 'dilated_depth',
                        'r_current_interpolation_source': 'cur_color', 'r_input_distortion_field': 'distortion_field',
                        'rw_reconstructed_depth_interpolated_frame': 'reconstructed_depth_interpolated_frame', 'cb0': cb}, src=FI_CPP + ':1250')
-        self.dispatch('fi_game_motion_vector_field' + ('_edgefield' if self.edgefield else ''), (rgx, rgy),
+        self.dispatch('fi_game_motion_vector_field' + ('_edgefield' + ('_stillfield' if self.stillfield else '') if self.edgefield else ''), (rgx, rgy),
                       {'r_dilated_motion_vectors': 'dilated_motion_vectors', 'r_dilated_depth': 'dilated_depth',
                        'r_previous_interpolation_source': 'prev_color', 'r_current_interpolation_source': 'cur_color',
                        'r_input_distortion_field': 'distortion_field', 'rw_game_motion_vector_field_x': 'game_motion_vector_field_x',

@@ -3989,3 +3989,81 @@ kernels differ in a few patches of sky between the posts, both pictures there ar
 visibly better; the railing's torn posts and doubled fragments at that speed are the same in both (not compared with
 stock FSR or a build without the light rule and the edge field here). The 5-pixel slide and the 0.35 were chosen on the six SDR captures of one vehicle they are
 scored on.
+
+## Vehicles with a true mid frame, and the car's rim (FSR_STILLFIELD=1)
+
+2026-12-03, PC only (the console was off). Every driving number so far came from captures of one pickup without a true
+mid frame. `out/keep/run89/tpv.py` (not in the repository) is a chase-camera scene with an exact mid frame: tp.py's
+machinery with a vehicle standing still on screen in place of the character (a textured rounded box: body, plate, two rear
+lamps, a bumper), its own shadow (factor 0.35, extending below and beside it) and a road in place of the fence (asphalt
+grain, a dashed centre line, a solid edge line, a verge). The vehicle is a little farther than the road (device depth 0.011
+against 0.012), as the car's rear is against the road scattered from below in the game (run 62: 4.40 against 4.00 m).
+Four shapes (display px, centre and half sizes): car 1920,1150 / 430 x 230, motorbike 1920,1250 / 120 x 320, truck
+1920,1000 / 820 x 420, a boat-like hull 1920,1450 / 620 x 170; three motions (60 and 140 px a frame towards the camera,
+and 40 x -100 diagonal); three slides of vehicle and shadow together (none, 6 px down, 4 x -3). 36 scenes; the score is
+tp.score's (pixels off the true mid frame by more than 24 codes, mean of the max channel error).
+
+int7 against int5 and g1, the mean over each shape's nine scenes (all / below the vehicle (silband) / shadow):
+
+| shape | g1 | int5 | int7 |
+|---|---|---|---|
+| car | 44621 / 11473 / 9501 | 26559 / 6280 / 1920 | 24074 / 5675 / 1693 |
+| motorbike | 28389 / 4629 / 13590 | 12674 / 2653 / 4737 | 11133 / 2463 / 3931 |
+| truck | 102402 / 15095 / 17839 | 48729 / 9440 / 4722 | 43949 / 8610 / 4594 |
+| hull | 72760 / 25317 / 27142 | 38061 / 9354 / 5336 | 34414 / 8376 / 4064 |
+
+int7 is the best of the three for every shape and region (and in the mean error, not shown). What is left, in a debug map of
+the light rule (`out/keep/run86/lightdbg2.patch` on af942c4) and per region (`out/keep/run89/errreg.py`, the car at 140 px a
+frame with a 6 px slide): most of it is not below the car but in it. The bottom of the car, half the road's motion high, is
+drawn as road (the lane marking runs over the bumper): 23598 pixels beyond 24 codes there (mean 31), against 1706 in the
+band below the car and 1378 at the shadow's lower edge. A lane dash that runs through the shadow's lower edge still breaks
+up into dark fragments there (the light rule lets go in the dash's column: the dash moving through the 16 x 16 blocks reads
+as light that moves; block light at a fixed place cannot tell moving paint from standing light).
+
+### The cause of the rim
+
+`fi_game_motion_vector_field` scatters each current pixel half way along its vector, with its current depth as the
+priority. The road that comes out from under the car lands half way inside the car's outline, and its current depth is
+nearer than the car's rear (the road comes towards the camera by the car's travel each frame), so it wins there and
+`fi_interpolate` samples road for the car's bottom. In run 62's notes this was "the car's lower rim drawn as road (stock)",
+left open since g1. A depth rule alone would also cut a near thing that really passes in front of the still one (a pole
+before the character, only a little nearer).
+
+### The rule (`ffx-stillfield.patch`, on `fi_game_motion_vector_field_edgefield`; `FSR_STILLFIELD=1`, needs `FSR_EDGEFIELD=1`)
+
+A primary entry is not written at a target texel where the current frame shows something standing still (its dilated
+vector shorter than 0.15 of this pixel's and more than 4 render pixels different: FSR_STILL's rule) and not clearly farther
+(view depth at most 1.25 times this pixel's), and only if this pixel's surface came out from behind: the previous frame's
+colour at its vector (FSR's own sample for the low priority) differs from its own by more than 0.06 in a channel. A pole
+passing in front shows itself in the previous frame and is written as before. Same bindings, 4284 bytes; no constant of a
+vehicle.
+
+### Numbers (PC)
+
+The 36 vehicle scenes, int7 against int7 + `FSR_STILLFIELD` (all / below / shadow, the mean over nine scenes):
+
+| shape | int7 | + stillfield |
+|---|---|---|
+| car | 24074 / 5675 / 1693 | 12369 / 4940 / 1693 |
+| motorbike | 11133 / 2463 / 3931 | 8837 / 2259 / 3930 |
+| truck | 43949 / 8610 / 4594 | 34589 / 7712 / 4594 |
+| hull | 34414 / 8376 / 4064 | 15176 / 6849 / 4064 |
+
+Better in every one of the 36 scenes, worse in none. The car at 140 px with a 6 px slide: the rim 23598 -> 4932 pixels beyond
+24 codes (mean 31.1 -> 5.1), the whole frame 32745 -> 10243 (`out/keep/png/run89-c140s6-sf.png`: mid / int7 / stillfield /
+cur). With the vehicle nearer than the road (0.014, car and hull at 140 px): identical to int7. A pole 1.5 m before the
+still character (1.67 m), moving 1.3 times the fence's 61 px either way (`out/keep/run89/tpp.py`): the pole over the
+character 9.63 -> 8.84 and 14.76 -> 13.72 (better, not cut). tp.py's on-foot scenes (h61, sh61, nf36, sh120, shv60):
+equal or better by at most 0.03. Run 62's six real drives: 0 to 5465 display pixels change by more than 24 codes, all in
+rows 1567 to 1884 across the car's width; drive-4 (`out/keep/png/run89-d4-sf.png`: prev / int7 / stillfield / cur): with
+int7 the lower half of the plate and the bumper's lower edge are smeared with road, with the rule they are whole. The light
+error below the car (lighterr.py) is unchanged (d2 6 -> 5 blocks, the others equal). Run 69's on-foot captures: 0 to 98
+pixels change.
+
+Build int8 = int7 + `FSR_STILLFIELD=1` and int8m (+ `FSR_CAP=pair,gfield,disocc,light,interp`), `out/fsrtest_int8_READY.txt`:
+lists 2157 / 3366 words as int7's, listlint ok; the log's variant line names `FSR_STILLFIELD=1`. **Not run on the console.**
+A dry run of int8m's check on run 88's capture 8 (int7m's capture section is int8m's): `gfield` passes only by gfield_model
+(99.99%; the rule against lavapipe 92.6% with edgefield), which `check-fg.py` reads as "inconclusive" on 10-bit frames.
+
+Left: the lane dash broken at the shadow's lower edge (the light rule's block light), the band below the vehicle and the
+shadow's lower edge (each about a tenth of what the rim was).

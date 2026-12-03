@@ -1,0 +1,71 @@
+Changes to AMD FidelityFX SDK v2.4.0's FSR shader sources (MIT, see the SDK's docs/license.md), on top of
+ffx-edgefield.patch. tools/fsr/build.py applies this to the SDK only for the group "fiefs" (FSR_STILLFIELD=1).
+
+fi_game_motion_vector_field keeps a thing that stands still on screen where it is. Driving in the chase camera, the
+road that comes out from under the car is scattered half way into the car's outline with its current depth, which is
+nearer than the car's rear, so the interpolated frame drew road (and a lane marking) over the bottom of the car, half
+the road's motion high ("the car's lower rim drawn as road", stock FSR). A primary entry is not written where the
+current frame shows something standing still and not clearly farther, if this pixel's surface came out from behind it
+(the previous frame's colour at its vector is another). Measured: stream-measure.md, "The car's rim (FSR_STILLFIELD=1)".
+Everything is behind FFX_FRAMEINTERPOLATION_STILL_FIELD; without it the shader preprocesses to the same text.
+
+diff --git a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_game_motion_vector_field.h b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_game_motion_vector_field.h
+--- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_game_motion_vector_field.h
++++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_game_motion_vector_field.h
+@@ -41,6 +41,31 @@
+     return ffxMax(FfxUInt32(1), uPriorityFactor);
+ }
+ 
++#if defined(FFX_FRAMEINTERPOLATION_STILL_FIELD) && FFX_FRAMEINTERPOLATION_STILL_FIELD
++#ifndef FFX_FRAMEINTERPOLATION_STILL_FIELD_COLOUR
++#define FFX_FRAMEINTERPOLATION_STILL_FIELD_COLOUR 0.06f   // the previous frame's colour at the vector differs by more (a channel)
++#endif
++// FSR_STILLFIELD (ffx-stillfield.patch). Something that stands still on screen (the car a chase camera follows, a
++// third-person character) stays where it is in the interpolated frame. A surface that moves and comes out from behind it
++// (the road from under the car: in the previous frame the car stood where the road's vector points) is scattered half
++// way into the still thing's outline with its current depth, and the road below a car is nearer than the car's rear, so
++// it wins there and the interpolated frame draws road over the bottom of the car, half the road's motion high. A primary
++// entry is not written where the current frame shows something that stands still (its vector shorter than 0.15 of this
++// pixel's and more than 4 render pixels different, FSR_STILL's rule) and not clearly farther (view depth at most 1.25
++// times this pixel's), and only when this pixel's surface came out from behind (the previous frame's colour at its
++// vector differs from its own by more than FFX_FRAMEINTERPOLATION_STILL_FIELD_COLOUR in a channel). A surface that
++// passes in front (a pole before the character) shows itself in the previous frame and is written as before.
++FfxBoolean StillFieldHolds(FfxInt32x2 iTarget, FfxFloat32x2 fHalfPx, FfxFloat32 fViewZ)
++{
++    const FfxFloat32x2 fStillHalfPx = LoadDilatedMotionVector(iTarget) * 0.5f * FfxFloat32x2(RenderSize());
++    if (length(fStillHalfPx) < 0.15f * length(fHalfPx) && length(fHalfPx - fStillHalfPx) > 4.0f)
++    {
++        return abs(ConvertFromDeviceDepthToViewSpace(LoadDilatedDepth(iTarget))) <= 1.25f * abs(fViewZ);
++    }
++    return false;
++}
++#endif
++
+ void computeGameFieldMvs(FfxInt32x2 iPxPos)
+ {
+     const FfxFloat32x2 fUvInScreenSpace            = (FfxFloat32x2(iPxPos) + 0.5f) / RenderSize();
+@@ -72,6 +97,11 @@
+     // Update primary motion vectors
+     {
+         const FfxUInt32x2 packedVectorPrimary = PackVectorFieldEntries(true, uHighPriorityFactorPrimary, uLowPriorityFactor, fMotionVectorHalf);
++#if defined(FFX_FRAMEINTERPOLATION_STILL_FIELD) && FFX_FRAMEINTERPOLATION_STILL_FIELD
++        const FfxFloat32x3 fColourStep = abs(prevBackbufferCol - curBackbufferCol);
++        const FfxBoolean bCameOut = ffxMax(fColourStep.x, ffxMax(fColourStep.y, fColourStep.z)) > FFX_FRAMEINTERPOLATION_STILL_FIELD_COLOUR;
++        const FfxFloat32x2 fHalfPxStill = fMotionVectorHalf * FfxFloat32x2(RenderSize());
++#endif
+ 
+         BilinearSamplingData bilinearInfo = GetBilinearSamplingData(fInterpolatedLocationUv, RenderSize());
+         for (FfxInt32 iSampleIndex = 0; iSampleIndex < 4; iSampleIndex++)
+@@ -79,7 +109,11 @@
+             const FfxInt32x2 iOffset = bilinearInfo.iOffsets[iSampleIndex];
+             const FfxInt32x2 iSamplePos = bilinearInfo.iBasePos + iOffset;
+ 
+-            if (IsOnScreen(iSamplePos, RenderSize()))
++            if (IsOnScreen(iSamplePos, RenderSize())
++#if defined(FFX_FRAMEINTERPOLATION_STILL_FIELD) && FFX_FRAMEINTERPOLATION_STILL_FIELD
++                && !(bCameOut && StillFieldHolds(iSamplePos, fHalfPxStill, fViewSpaceDepth))
++#endif
++                )
+             {
+                 UpdateGameMotionVectorField(iSamplePos, packedVectorPrimary);
+             }

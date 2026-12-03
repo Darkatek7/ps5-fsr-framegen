@@ -163,7 +163,9 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   captured; z4, on the console in int5m and int5 (runs 83, 84), "The light rule gated by depth" under "Still open"),
   `FSR_SLIDE=1` (with `FSR_LIGHTZ=1`: `ffx-slide.patch`, the light rule's stillness tolerant of a 5-pixel slide of the
   still light and its thresholds at least 0.35 of the contrast to correct; a vehicle's shadow slides with it; int6 / int7,
-  "The light rule's slide" under "Still open"). v0.1.0 (f1) is
+  "The light rule's slide" under "Still open"), `FSR_STILLFIELD=1` (with `FSR_EDGEFIELD=1`: `ffx-stillfield.patch`,
+  the game vector field keeps a thing standing still on screen where the surface written into it came out from behind it,
+  so the road from under a car is no longer drawn over the car's rim; int8, PC only; "The car's rim" under "Still open"). v0.1.0 (f1) is
   `FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy FSR_HUD=layer FSR_DM=1 FSR_BORDER=repair FSR_OF=lite`; v0.2.0 (h10) adds
   `FSR_HUDPREV=1 FSR_HUDFALL=1 FSR_SIL=1`. Every test build ends with `listlint.py`, which rebuilds
   the per-frame lists with the injector's own builder on the PC and checks packet framing, every address and every
@@ -982,6 +984,18 @@ Still open before anything useful runs:
     100%, int6's in 0%; `check-fg.py` with `FSR_VARIANT_DIR`, since the two builds' logs and manifests are the same).
     Shown on SDR captures of one vehicle; in HDR the relative thresholds act only at the hardest shadow edges (the block
     light's contrast in PQ codes is about 0.7 of SDR's). **int7 is the build in the Payload Manager** (from 2026-12-03).
+  - **The car's rim** (`FSR_STILLFIELD=1`, int8, 2026-12-03, PC only; stream-measure.md, "Vehicles with a true mid frame,
+    and the car's rim"). A chase scene with an exact mid frame (`out/keep/run89/tpv.py`: car, motorbike, truck and a hull,
+    three motions, three slides, 36 scenes) puts int7 ahead of int5 and g1 for every shape, and shows most of what is left
+    inside the vehicle: its bottom, half the road's motion high, drawn as road (fi_game_motion_vector_field scatters the
+    road from under the car half way into its outline with its current depth, nearer than the car's rear). The patch
+    writes no primary where the current frame shows a thing standing still and not clearly farther, if the written
+    surface came out from behind it (the previous frame's colour at its vector differs). Better in all 36 scenes (pixels
+    over 24 codes: car 24074 -> 12369, motorbike 11133 -> 8837, truck 43949 -> 34589, hull 34414 -> 15176), equal with the
+    vehicle nearer than the road, a pole passing in front of the character not cut, the on-foot scenes and captures equal;
+    on run 62's drive-4 the plate's lower half and the bumper's edge are whole again. int8 (`out/fsrtest_int8_READY.txt`)
+    is built and not run on the console. Left: a lane dash broken at the shadow's lower edge (block light cannot tell moving
+    paint from standing light), the band below the vehicle and the shadow's lower edge.
   - **The light rule gated by depth** (`FSR_LIGHTZ=1`, z4, 2026-12-02, PC only; stream-measure.md, "The light rule gated
     by depth (FSR_LIGHTZ=1, z4)"). z3's open case: one frame rejected beside an occluder, the light here still by
     coincidence, and the rule paints the occluder. fi_disocclusion_mask writes one bit per render texel (the current depth

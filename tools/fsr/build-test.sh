@@ -70,6 +70,10 @@
 #                                           and the light rule's stillness tolerant of a slide of 5 display pixels (a
 #                                           vehicle's shadow that slides a little on screen with it; ffx-slide.patch;
 #                                           stream-measure.md, "A slide of the still light")
+#   FSR_SEQ=fg ... FSR_EDGEFIELD=1 FSR_STILLFIELD=1 ...
+#                                           and a thing standing still on screen kept in the game vector field (the
+#                                           road from under a car no longer drawn over its rim; ffx-stillfield.patch;
+#                                           stream-measure.md, "The car's rim (FSR_STILLFIELD=1)")
 #   FSR_SEQ=fg ... FSR_EDGEFIELD=1 ...
 #                                           and the game vector field continued past the edge the picture leaves through
 #                                           (ffx-edgefield.patch; stream-measure.md, "The edge the picture leaves through")
@@ -205,6 +209,11 @@ case "${FSR_SLIDE:-}" in
   ''|0) ;;
   *) echo "FSR_SLIDE: 1 or nothing" >&2; exit 1 ;;
 esac
+case "${FSR_STILLFIELD:-}" in
+  1) test "${FSR_EDGEFIELD:-}" = 1 || { echo "FSR_STILLFIELD=1 needs FSR_EDGEFIELD=1" >&2; exit 1; } ;;
+  ''|0) ;;
+  *) echo "FSR_STILLFIELD: 1 or nothing" >&2; exit 1 ;;
+esac
 case "${FSR_EDGEFIELD:-}" in
   1|''|0) ;;
   *) echo "FSR_EDGEFIELD: 1 or nothing" >&2; exit 1 ;;
@@ -281,18 +290,18 @@ case "${FSR_PROF:-}" in
   ''|0) ;;
   *) echo "FSR_PROF: 1 or nothing" >&2; exit 1 ;;
 esac
-HUD_BINS="fi_interpolate_atlas_hud fi_compute_inpainting_pyramid_atlas_hud fi_interpolate_hud fi_compute_inpainting_pyramid_hud hud_window fi_interpolate_edge fi_interpolate_atlas_edge fi_interpolate_hud_edge fi_interpolate_atlas_hud_edge fi_disocclusion_mask_dm fi_disocclusion_mask_atlas_dm fi_disocclusion_mask_dm_sil fi_disocclusion_mask_atlas_dm_sil fi_disocclusion_mask_dm_still fi_disocclusion_mask_atlas_dm_still fi_disocclusion_mask_dm_sil_still fi_disocclusion_mask_atlas_dm_sil_still border_repair screen_step fi_interpolate_atlas_hudprev fi_interpolate_hudprev fi_interpolate_atlas_hudfall fi_interpolate_hudfall hud_keep hud_pair shadow_decide shadow_luma pair_stamp prevz_keep fi_interpolate_atlas_hudfall_shadow fi_interpolate_hudfall_shadow fi_interpolate_shadow fi_disocclusion_mask_dm_sil_still_hold fi_disocclusion_mask_atlas_dm_sil_still_hold fi_interpolate_hold fi_interpolate_hudfall_hold fi_interpolate_atlas_hudfall_hold fi_disocclusion_mask_dm_sil_still2 fi_disocclusion_mask_atlas_dm_sil_still2 fi_disocclusion_mask_dm_sil_still2_hold fi_disocclusion_mask_atlas_dm_sil_still2_hold fi_interpolate_shade fi_interpolate_atlas_hudfall_shade fi_game_motion_vector_field_edgefield fi_interpolate_light fi_interpolate_atlas_hudfall_light light gate_copy gate_copy_cut fi_disocclusion_mask_dm_sil_still_lightz fi_disocclusion_mask_atlas_dm_sil_still_lightz fi_interpolate_lightz fi_interpolate_atlas_hudfall_lightz fi_interpolate_lightz_slide fi_interpolate_atlas_hudfall_lightz_slide"
+HUD_BINS="fi_interpolate_atlas_hud fi_compute_inpainting_pyramid_atlas_hud fi_interpolate_hud fi_compute_inpainting_pyramid_hud hud_window fi_interpolate_edge fi_interpolate_atlas_edge fi_interpolate_hud_edge fi_interpolate_atlas_hud_edge fi_disocclusion_mask_dm fi_disocclusion_mask_atlas_dm fi_disocclusion_mask_dm_sil fi_disocclusion_mask_atlas_dm_sil fi_disocclusion_mask_dm_still fi_disocclusion_mask_atlas_dm_still fi_disocclusion_mask_dm_sil_still fi_disocclusion_mask_atlas_dm_sil_still border_repair screen_step fi_interpolate_atlas_hudprev fi_interpolate_hudprev fi_interpolate_atlas_hudfall fi_interpolate_hudfall hud_keep hud_pair shadow_decide shadow_luma pair_stamp prevz_keep fi_interpolate_atlas_hudfall_shadow fi_interpolate_hudfall_shadow fi_interpolate_shadow fi_disocclusion_mask_dm_sil_still_hold fi_disocclusion_mask_atlas_dm_sil_still_hold fi_interpolate_hold fi_interpolate_hudfall_hold fi_interpolate_atlas_hudfall_hold fi_disocclusion_mask_dm_sil_still2 fi_disocclusion_mask_atlas_dm_sil_still2 fi_disocclusion_mask_dm_sil_still2_hold fi_disocclusion_mask_atlas_dm_sil_still2_hold fi_interpolate_shade fi_interpolate_atlas_hudfall_shade fi_game_motion_vector_field_edgefield fi_interpolate_light fi_interpolate_atlas_hudfall_light light gate_copy gate_copy_cut fi_disocclusion_mask_dm_sil_still_lightz fi_disocclusion_mask_atlas_dm_sil_still_lightz fi_interpolate_lightz fi_interpolate_atlas_hudfall_lightz fi_interpolate_lightz_slide fi_interpolate_atlas_hudfall_lightz_slide fi_game_motion_vector_field_edgefield_stillfield"
 rm -f "$ROOT/out/fsr/of_prepare_luma.bin" "$ROOT/out/fsr/fi_interpolate.bin" "$ROOT/out/fsr/fi_interpolate_atlas.bin" "$ROOT/out/fsr/lsfg_pipe_ft.h" "$ROOT/out/lpz_framegen_fsrtest.elf"
 for k in $HUD_BINS; do rm -f "$ROOT/out/fsr/$k.bin" "$ROOT/out/fsr/$k.json"; done
 # exits 1: four passes are known not to be accepted (scene change histogram, the mip-chain pyramids: fihm's is for the PC)
-"$ROOT/tools/fsr/docker-build.sh" of fi fia fih fihm fihp fihmp fie fiae fihme fihe fidm fiadm fisil fiasil fistill fiastill fisilstill fiasilstill fihf fihmf hc fihfs fihmfs fis fisilstillh fiasilstillh fiho fihmfh fihfh fisilstill2 fiasilstill2 fisilstill2h fiasilstill2h fishade fihfshade fief filight fihflight fisilstilllz fiasilstilllz filightz fihflightz filightzs fihflightzs || true
+"$ROOT/tools/fsr/docker-build.sh" of fi fia fih fihm fihp fihmp fie fiae fihme fihe fidm fiadm fisil fiasil fistill fiastill fisilstill fiasilstill fihf fihmf hc fihfs fihmfs fis fisilstillh fiasilstillh fiho fihmfh fihfh fisilstill2 fiasilstill2 fisilstill2h fiasilstill2h fishade fihfshade fief filight fihflight fisilstilllz fiasilstilllz filightz fihflightz filightzs fihflightzs fiefs || true
 # (ffx-shadow.patch, ffx-hold.patch and ffx-still2.patch go on top of every other patch, in that order: their groups come last)
 test -s "$ROOT/out/fsr/of_prepare_luma.bin"           # absent when the build stopped earlier (e.g. the RADV check failed)
 test -s "$ROOT/out/fsr/fi_interpolate.bin"
 test -s "$ROOT/out/fsr/fi_interpolate_atlas.bin"
 for k in $HUD_BINS; do test -s "$ROOT/out/fsr/$k.bin"; done
 docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$ROOT:$ROOT" -w "$ROOT/lpz/source/lsfg" \
-  -e LSFG_FSRT="$ROOT/tools/fsr/sequence.py" -e FSR_SEQ="${FSR_SEQ:-of}" -e FSR_PAD_MIB="${FSR_PAD_MIB:-0}" -e FSR_CAP="${FSR_CAP:-}" -e FSR_WIN="${FSR_WIN:-}" -e FSR_WINY="${FSR_WINY:-}" -e FSR_GAME="${FSR_GAME:-}" -e FSR_HOOK="${FSR_HOOK:-}" -e FSR_MV="${FSR_MV:-}" -e FSR_HUD="${FSR_HUD:-}" -e FSR_EDGE="${FSR_EDGE:-}" -e FSR_INSET="${FSR_INSET:-}" -e FSR_DM="${FSR_DM:-}" -e FSR_SIL="${FSR_SIL:-}" -e FSR_STILL="${FSR_STILL:-}" -e FSR_SHADOW="${FSR_SHADOW:-}" -e FSR_PREVZ="${FSR_PREVZ:-}" -e FSR_HOLD="${FSR_HOLD:-}" -e FSR_SHADE="${FSR_SHADE:-}" -e FSR_EDGEFIELD="${FSR_EDGEFIELD:-}" -e FSR_LIGHT="${FSR_LIGHT:-}" -e FSR_LIGHTZ="${FSR_LIGHTZ:-}" -e FSR_SLIDE="${FSR_SLIDE:-}" -e FSR_OF="${FSR_OF:-}" -e FSR_PROF="${FSR_PROF:-}" -e FSR_BORDER="${FSR_BORDER:-}" -e FSR_HUDPREV="${FSR_HUDPREV:-}" -e FSR_HUDFALL="${FSR_HUDFALL:-}" -e FSR_CLEAR="${FSR_CLEAR:-}" -e FSR_AUTO="${FSR_AUTO:-}" -e FSR_GATE="${FSR_GATE:-}" -e FSR_CUT="${FSR_CUT:-}" -e LSFG_NAME=FT -e LSFG_OUT="$ROOT/out/fsr" -e LSFG_FSR_DIR="$ROOT/out/fsr" "$IMAGE" python3 -I -B mklsfg.py
+  -e LSFG_FSRT="$ROOT/tools/fsr/sequence.py" -e FSR_SEQ="${FSR_SEQ:-of}" -e FSR_PAD_MIB="${FSR_PAD_MIB:-0}" -e FSR_CAP="${FSR_CAP:-}" -e FSR_WIN="${FSR_WIN:-}" -e FSR_WINY="${FSR_WINY:-}" -e FSR_GAME="${FSR_GAME:-}" -e FSR_HOOK="${FSR_HOOK:-}" -e FSR_MV="${FSR_MV:-}" -e FSR_HUD="${FSR_HUD:-}" -e FSR_EDGE="${FSR_EDGE:-}" -e FSR_INSET="${FSR_INSET:-}" -e FSR_DM="${FSR_DM:-}" -e FSR_SIL="${FSR_SIL:-}" -e FSR_STILL="${FSR_STILL:-}" -e FSR_SHADOW="${FSR_SHADOW:-}" -e FSR_PREVZ="${FSR_PREVZ:-}" -e FSR_HOLD="${FSR_HOLD:-}" -e FSR_SHADE="${FSR_SHADE:-}" -e FSR_EDGEFIELD="${FSR_EDGEFIELD:-}" -e FSR_LIGHT="${FSR_LIGHT:-}" -e FSR_LIGHTZ="${FSR_LIGHTZ:-}" -e FSR_SLIDE="${FSR_SLIDE:-}" -e FSR_STILLFIELD="${FSR_STILLFIELD:-}" -e FSR_OF="${FSR_OF:-}" -e FSR_PROF="${FSR_PROF:-}" -e FSR_BORDER="${FSR_BORDER:-}" -e FSR_HUDPREV="${FSR_HUDPREV:-}" -e FSR_HUDFALL="${FSR_HUDFALL:-}" -e FSR_CLEAR="${FSR_CLEAR:-}" -e FSR_AUTO="${FSR_AUTO:-}" -e FSR_GATE="${FSR_GATE:-}" -e FSR_CUT="${FSR_CUT:-}" -e LSFG_NAME=FT -e LSFG_OUT="$ROOT/out/fsr" -e LSFG_FSR_DIR="$ROOT/out/fsr" "$IMAGE" python3 -I -B mklsfg.py
 # FSR_BARRIER=lean: the barrier after each pass, planned from the final pass list (tools/fsr/barrier.py -> fsr_barrier.h,
 # and into the manifest)
 rm -f "$ROOT/out/fsr/fsr_barrier.h"

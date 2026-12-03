@@ -194,6 +194,11 @@ GROUPS['fihfshade'] = dict(GROUPS['fihf'], suffix='_atlas_hudfall_shade', patch=
 EDGEFIELD = ['-DFFX_FRAMEINTERPOLATION_EDGE_FIELD=1']
 GROUPS['fief'] = dict(GROUPS['fi'], name='fi', suffix='_edgefield', patch='ffx-edgefield.patch', optional=True,
                       defs=GROUPS['fi']['defs'] + EDGEFIELD, only=['game_motion_vector_field_pass'])
+# and a thing that stands still on screen kept where it is (ffx-stillfield.patch on top; FSR_STILLFIELD=1): fiefs,
+# <pass>_edgefield_stillfield (the car's lower rim no longer drawn as the road that comes out from under it)
+STILLFIELD = ['-DFFX_FRAMEINTERPOLATION_STILL_FIELD=1']
+GROUPS['fiefs'] = dict(GROUPS['fief'], suffix='_edgefield_stillfield', patch=('ffx-edgefield.patch', 'ffx-stillfield.patch'),
+                       defs=GROUPS['fief']['defs'] + STILLFIELD)
 # fi_interpolate giving a game sample the light of the pixel where the light stands still on screen (ffx-light.patch on top
 # of ffx-hudfall.patch; FSR_LIGHT=1): filight <pass>_light (PC, no HUD), fihflight <pass>_atlas_hudfall_light (console)
 LIGHT = ['-DFFX_FRAMEINTERPOLATION_LIGHT=1']
