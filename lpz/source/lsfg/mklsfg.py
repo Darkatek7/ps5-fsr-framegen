@@ -304,16 +304,26 @@ if HYB:    # after Lossless's generate: only the depth edges are redone with the
 OVW, OVH = 9 * 28 + 28 - 7, 2 * 49 + 28 - 14
 MNW, MNH = 44 * 32 + 64, 16 * 64 + 64
 UIB = ('B', -11)
+def MENU(dst, mode=2): P('menu', cd(MNW, 8), cd(MNH, 8), [S(dst), UIB], mode)
+if FSRT:   # the FSR build's menu is a panel of frosted glass (lpz/source/mihawk/menu_glass.comp): menu_glass_down
+           # averages the picture under it into GLASS, then menu_glass draws the panel. GLASS comes after every image
+           # sequence.py placed (their numbers stay), linear, and the kernels write only its 56 x 48 texels.
+    EXTRA['menu_glass_down'] = (0, [3, 7, 3]); EXTRA['menu_glass'] = (0, [3, 7, 3])
+    GLW_, GLH_ = 56, 48
+    GLASS = IMG(64, GLH_, lin=True)
+    def MENU(dst, mode=2):
+        P('menu_glass_down', cd(GLW_, 8), cd(GLH_, 8), [S(dst), UIB, S(GLASS)], mode)
+        P('menu_glass', cd(MNW, 8), cd(MNH, 8), [S(dst), UIB, S(GLASS)], mode)
 P('overlay', cd(OVW, 8), cd(OVH, 8), [S(GAME_GEN)])
-P('menu', cd(MNW, 8), cd(MNH, 8), [S(GAME_GEN), UIB])
+MENU(GAME_GEN)
 P('overlay', cd(OVW, 8), cd(OVH, 8), [S(GAME_PREV)])          # again on the previous (cleaned before generate)
-P('menu', cd(MNW, 8), cd(MNH, 8), [S(GAME_PREV), UIB])
+MENU(GAME_PREV)
 PB(OVX, OVY, 0, 0, OVW_, OVH_, GAME_CUR, SAVE_OV); PB(MNX, MNY, 0, 0, MNW_, MNH_, GAME_CUR, SAVE_MN)
 P('overlay', cd(OVW, 8), cd(OVH, 8), [S(GAME_CUR)])
-P('menu', cd(MNW, 8), cd(MNH, 8), [S(GAME_CUR), UIB])
+MENU(GAME_CUR)
 PB(OVX, OVY, 0, 0, OVW_, OVH_, GAME_CUR, SAVE_OV, 4); PB(MNX, MNY, 0, 0, MNW_, MNH_, GAME_CUR, SAVE_MN, 4)
 P('overlay', cd(OVW, 8), cd(OVH, 8), [S(GAME_CUR)], 4)
-P('menu', cd(MNW, 8), cd(MNH, 8), [S(GAME_CUR), UIB], 4)
+MENU(GAME_CUR, 4)
 
 if VG or HYB: VG_TAIL()                                           # after everything: depth of this frame for the next one
 # checks the bindings against each shader's types

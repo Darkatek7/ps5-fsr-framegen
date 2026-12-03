@@ -92,7 +92,18 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   `lpz/source/mihawk/rcas.bin`. It writes nothing under `lpz/`.
 - FSR on the console: `tools/fsr/build-test.sh` builds `out/lpz_framegen_fsrtest.elf`, LPZ with one more mode
   (`modo=fsrteste` with `preset=3` in the config) behind `-DLPZ_FSR`. Without that define the payloads are byte for
-  byte the normal build; keep it so. The sequence is `tools/fsr/sequence.py`, which `mklsfg.py` runs when
+  byte the normal build; keep it so. **The FSR build offers FSR 3 at 60% only** (2026-12-03, after the game crashed at
+  load with `res_pct=67` set in the menu): its menu ("FSR Menu") has no mode, preset, sharpness or resolution to
+  choose, `settings_load` pins `modo=fsrteste`, `preset=4`, `res_pct=60` and `lista_ib=0` whatever the file says
+  (each correction logged once in `mihawk.txt`, the file then written again), boot3 renders at 60% whatever the file
+  says, and its mode guard skips frame generation for one session instead of falling back to MihawkGen
+  (`menu_logic.h`, `fsr_cfg_pin`; host test `tools/lpz/test-menu.c`). Its menu is a panel of frosted glass
+  (`lpz/source/mihawk/menu_glass.comp`: `menu_glass_down` averages the picture under the panel into a 56 x 48 image,
+  `menu_glass` draws the panel from it with a cubic B-spline; built by `compile-glass.sh`, bound by `mklsfg.py` under
+  `LSFG_FSRT` in place of `menu`; the normal build keeps `menu.bin`). In HDR upstream's `menu.comp` stores its text
+  as PQ codes 0.93 to 1.0, thousands of cd/m2; the glass reads UI word 2 (`g_hdr`) and puts its white at 203 cd/m2.
+  `tools/lpz/menu-preview.py` renders both menus from their SPIR-V on lavapipe over a synthetic scene, SDR and HDR.
+  Not run on the console yet. The sequence is `tools/fsr/sequence.py`, which `mklsfg.py` runs when
   `LSFG_FSRT` names it: `FSR_SEQ=of` (default) is the optical flow, `FSR_SEQ=fi` the flow plus the interpolation
   passes (the only one that changes the picture), `FSR_SEQ=luma` the flow's first pass alone; `mv` and `in` run no
   FSR pass and capture the game's motion vectors and depth (`mv`: read several ways, with a window of both frames;
@@ -199,8 +210,9 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   recording `a1` of v0.2.0 in HDR from second 3, `--dur 3 --white 70 --slow 4`; 3.0 MiB; a GIF of it 720 wide is 21).
   Recordings are game footage: under `out/` only.
 - Tests are the host programs `tools/fsr/test-*.c` (the hook routines, with a PM4 interpreter),
-  `tools/lpz/test-close.c` (the close safety; build it twice, see its header) and `tools/lpz/test-ratehook.c` (the
-  flip-rate routine in an execute-only mapping, its placement and its install; needs `out/ratehook_bin.h`), the check
+  `tools/lpz/test-close.c` (the close safety; build it twice, see its header), `tools/lpz/test-ratehook.c` (the
+  flip-rate routine in an execute-only mapping, its placement and its install; needs `out/ratehook_bin.h`) and
+  `tools/lpz/test-menu.c` (the menu and the config, with and without `LPZ_FSR`; see its header), the check
   scripts' `--selftest` and the list lint. There is no linter.
 
 ## How LPZ works
@@ -301,8 +313,10 @@ checkout `~/ps5-mcp`, which holds the console's address). Use its tools, not ad-
   three-byte tables crashed the game at its first call (`App Crash`, reason `0xa0020328`), several runs in a row;
   `tools/fsr/uphook.ld` now refuses a routine with `.rodata`. A host test with an execute-only mapping shows it.
 - **LPZ's mode guard.** When the game dies within 15 s of a mode's start, `/data/lpz/modo_em_teste` stays and the
-  next start falls back to mode 0 and says so in the log ("mode guard: ... falling back to mode 0"). Delete the file
-  before a test run, or the build under test is not what runs.
+  next start falls back to mode 0 and says so in the log ("mode guard: ... falling back to mode 0"). In the FSR test
+  build (since 2026-12-03) it falls back to nothing: that session runs without frame generation ("mode guard: ... no
+  frame generation in this session", and a toast), and the start after it tries again. Delete the file before a test
+  run, or the build under test is not what runs.
 - `ps5_klog` returns only the last few hundred lines of a window: to have the lines before a crash, record
   10-second slices back to back from the launch on.
 

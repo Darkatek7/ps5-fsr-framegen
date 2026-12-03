@@ -986,9 +986,21 @@ int main(void) {
   fprintf(f, "fsr: hook variant FSR_HOOK=copy (c3)\n");
 #endif
   settings_load();
+#ifdef LPZ_FSR
+  fsr_cfg_report(f);                                   /* what the FSR build corrected in the config (menu_logic.h) */
+#endif
   if (!access(MODE_GUARD, F_OK)) {                     /* the last mode set-up did not reach 15 s: it crashed */
     FILE *gm = fopen(MODE_GUARD, "r"); int bad = -1; if (gm) { if (fscanf(gm, "%d", &bad) != 1) bad = -1; fclose(gm); }
     remove(MODE_GUARD);
+#ifdef LPZ_FSR
+    /* The FSR build has no other mode to fall back to (menu_logic.h, fsr_cfg_pin): this session runs without frame
+     * generation, the config stays as it is, and the next start of the game tries FSR 3 again. The launcher sends the
+     * injector once a game session, so nothing starts it again before then. A quit within the 15 s counts as a crash. */
+    fprintf(f, "mode guard: setting up kind %d did not reach 15 s in the previous session (a crash, or a quit): "
+               "no frame generation in this session, the next start of the game tries again\n", bad);
+    notify(FG_NAME ": the last start ended within 15 s - frame generation is off until the game is started again");
+    return log_end(f, 1);
+#endif
     /* back to the tested default (MihawkGen + Guard, Balanced preset); if that is what crashed, MihawkGen without Guard */
     if (bad == 9) { g_set.modo = 0; g_set.preset = PRESET_CUSTOM; } else { g_set.modo = 7; g_set.preset = 1; }
     g_set.fluxo = 0; g_modo_saved = g_set.modo; g_fluxo_saved = 0; settings_save();

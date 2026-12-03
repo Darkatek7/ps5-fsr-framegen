@@ -1968,7 +1968,10 @@ once-a-second work; whatever blocks in that work leaves the menu deaf, and a pre
 - **An FSR 3 preset and mode entry.** The menu could leave the FSR mode (Preset, or Advanced > Mode) but had no way
   back: the mode was reachable only through the config. "FSR 3" is now preset 4 (behind "Custom", so LPZ's preset
   numbers stay) and the last entry of the modes; `preset=3 modo=fsrteste`, the first release's config, reads as it.
-  A render resolution other than 60% says "FSR 3 needs 60%" (the copy refuses any other size).
+  A render resolution other than 60% says "FSR 3 needs 60%" (the copy refuses any other size). Since 2026-12-03 the
+  FSR build's menu has no preset, mode, sharpness or resolution entry at all, and the load pins `modo=fsrteste`,
+  `preset=4`, `res_pct=60` and `lista_ib=0` (`fsr_cfg_pin` in `menu_logic.h`): `preset=3` now logs a correction once
+  and the file is written again with 4.
 - **The copy is disarmed before a mode change** (`fsr_copy_leave`, before `pipe_switch` frees the sequence's memory):
   a block of the copy names the control area and the copy image in that memory, and until now the routine went on
   appending blocks after the mode was gone. Disarm, 300 ms for the blocks already appended, back to waiting, the guard

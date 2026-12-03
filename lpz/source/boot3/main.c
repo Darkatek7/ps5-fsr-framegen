@@ -170,7 +170,14 @@ static struct fix_site g_res_fix = {0x62eadc0u, 18,
 static int read_res_pct(void) {   /* "res_pct=" in the LPZ config (menu: Render resolution); default 60 */
   int v = 60; FILE *c = fopen("/data/lpz/config.txt", "r");
   if (c) { char l[128]; while (fgets(l, sizeof l, c)) if (!strncmp(l, "res_pct=", 8)) v = atoi(l + 8); fclose(c); }
+#ifdef LPZ_FSR   /* FSR build: its passes and the copy of the game's vectors are built for 60% (2304x1296); the game
+                  * crashed at load with res_pct=67 (2026-12-03). The file's value is ignored here, before the game
+                  * renders a frame; the injector writes 60 into the file later (menu_logic.h, fsr_cfg_pin). */
+  if (v != 60) fprintf(g_log, "config: res_pct %d is not supported by the FSR build, using 60\n", v);
+  return 60;
+#else
   return v >= 50 && v <= 67 ? v : 60;
+#endif
 }
 static int read_native_gfx(void) {   /* "graficos_nativos=1" in the LPZ config (menu: Graphics = Native) */
   int v = 0; FILE *c = fopen("/data/lpz/config.txt", "r");

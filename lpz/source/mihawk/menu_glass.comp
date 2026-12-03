@@ -1,0 +1,146 @@
+#version 450
+// SPDX-License-Identifier: GPL-3.0-or-later
+// LPZ's settings menu as a panel of frosted glass: the FSR build's menu (lpz/source/lsfg/mklsfg.py binds it in place
+// of menu.comp when LSFG_FSRT is set; the normal build and its menu.bin are unchanged). Two kernels from this file
+// (compile-glass.sh):
+//   menu_glass_down (-DGLASS_DOWN): the game's picture under the panel and one block around it, averaged over blocks
+//     of DS x DS pixels into the small image "glass" (one texel a thread). It runs before menu_glass writes the
+//     panel, so it reads the picture as the game (or the interpolation) left it.
+//   menu_glass: the panel: that image interpolated with a cubic B-spline (together with the block mean a blur of
+//     about 15 px at 4K), compressed, darkened and tinted, a sheen at the top, a light rim, and the menu's text and
+//     bands as menu.comp draws them.
+// Same UI buffer, panel geometry and font as menu.comp. UI word 2 (reserved in menu.comp) is 1 when the display
+// buffers are HDR (2:10:10:10, PQ; menu_logic.h writes it in the FSR build). The panel is composed in sRGB-encoded
+// values as menu.comp composes it in SDR; in HDR those are mapped to PQ with the menu's white at 203 cd/m2 (the
+// reference white of ITU-R BT.2408), where menu.comp's text, stored as the code 0.93, is several thousand.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0, rgba8) uniform image2D target;
+layout(std430, binding = 1) readonly buffer UI { uint w[]; } ui;
+layout(binding = 2, rgba8) uniform image2D glass;
+
+const int COLS = 44, ROWS = 16;
+const int GW = 16, GH = 32, SC = 2;          // glyph 16x32, drawn at 2x
+const int CW = 28, LH = GH * SC;             // the font's 14 px cell
+const int PAD = 32;
+const int PW = COLS * CW + 2 * PAD, PH = ROWS * LH + 2 * PAD;   // 1296 x 1088
+const int X0 = (3840 - PW) / 2, Y0 = (2160 - PH) / 2;
+const int TEXT = 64, STYLE = 64 + ROWS * COLS, FONT = 4096;
+const int DS = 24;                                              // a texel of "glass": DS x DS pixels
+const int GLW = (PW + 2 * DS + DS - 1) / DS, GLH = (PH + 2 * DS + DS - 1) / DS;   // 56 x 48: the panel and a block around
+const ivec2 GL0 = ivec2(X0 - DS, Y0 - DS);                      // the screen pixel of glass texel (0, 0)'s corner
+
+#ifdef GLASS_DOWN
+void main() {
+	if (ui.w[0] == 0u) return;
+	ivec2 g = ivec2(gl_GlobalInvocationID.xy);
+	if (g.x >= GLW || g.y >= GLH) return;
+	ivec2 o = GL0 + g * DS;                  // inside the screen: 1248..2591 x 512..1663
+	vec3 s = vec3(0.0);
+	for (int y = 0; y < DS; y++) {
+		vec3 r = vec3(0.0);
+		for (int x = 0; x < DS; x++) r += imageLoad(target, o + ivec2(x, y)).rgb;
+		s += r;
+	}
+	imageStore(glass, g, vec4(s * (1.0 / float(DS * DS)), 1.0));
+}
+#else
+const vec3 ACC = vec3(0.20, 0.62, 1.00);     // highlight colour (menu.comp's)
+const float WHITE = 203.0 / 10000.0;         // HDR: the menu's white, as a fraction of PQ's 10000 cd/m2
+
+uint byteAt(int off) { return (ui.w[off >> 2] >> ((off & 3) * 8)) & 0xffu; }
+vec3 toLin(vec3 c) { return mix(c * (1.0 / 12.92), pow((c + 0.055) * (1.0 / 1.055), vec3(2.4)), step(vec3(0.04045), c)); }
+vec3 toSrgb(vec3 l) { return mix(l * 12.92, 1.055 * pow(l, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), l)); }
+// SMPTE ST 2084 (PQ): code <-> light as a fraction of 10000 cd/m2
+vec3 pqToLin(vec3 e) {
+	vec3 p = pow(clamp(e, 0.0, 1.0), vec3(1.0 / 78.84375));
+	return pow(max(p - 0.8359375, 0.0) / (18.8515625 - 18.6875 * p), vec3(1.0 / 0.1593017578125));
+}
+vec3 linToPq(vec3 y) {
+	vec3 p = pow(max(y, 0.0), vec3(0.1593017578125));
+	return pow((0.8359375 + 18.8515625 * p) / (1.0 + 18.6875 * p), vec3(78.84375));
+}
+// the small image at a point given in its texels (texel centres at n + 0.5), cubic B-spline over 4 x 4 texels
+vec3 frosted(vec2 u) {
+	vec2 t = u - 0.5, i0 = floor(t), f = t - i0, f2 = f * f, f3 = f2 * f;
+	vec2 w0 = (1.0 - 3.0 * f + 3.0 * f2 - f3) * (1.0 / 6.0), w1 = (4.0 - 6.0 * f2 + 3.0 * f3) * (1.0 / 6.0);
+	vec2 w2 = (1.0 + 3.0 * f + 3.0 * f2 - 3.0 * f3) * (1.0 / 6.0), w3 = f3 * (1.0 / 6.0);
+	vec4 wx = vec4(w0.x, w1.x, w2.x, w3.x), wy = vec4(w0.y, w1.y, w2.y, w3.y);
+	ivec2 b = ivec2(i0) - 1;
+	vec3 s = vec3(0.0);
+	for (int j = 0; j < 4; j++) {
+		vec3 r = vec3(0.0);
+		for (int i = 0; i < 4; i++) r += wx[i] * imageLoad(glass, clamp(b + ivec2(i, j), ivec2(0), ivec2(GLW - 1, GLH - 1))).rgb;
+		s += wy[j] * r;
+	}
+	return s;
+}
+
+void main() {
+	if (ui.w[0] == 0u) return;
+	ivec2 q = ivec2(gl_GlobalInvocationID.xy);
+	if (q.x >= PW || q.y >= PH) return;
+	bool hdr = ui.w[2] != 0u;
+	vec2 pc = vec2(q) + 0.5;
+	// rounded rectangle (radius 36): sd < 0 inside; the edge's pixel is covered in part (antialiased)
+	const float R = 36.0;
+	vec2 hs = vec2(PW, PH) * 0.5, dq = abs(pc - hs) - (hs - R);
+	float sd = length(max(dq, 0.0)) + min(max(dq.x, dq.y), 0.0) - R;
+	float cov = clamp(0.5 - sd, 0.0, 1.0);
+	if (cov <= 0.0) return;
+	float din = -sd, gy = pc.y / float(PH);
+	ivec2 p = ivec2(X0, Y0) + q;
+	// glass: the blurred picture, a little desaturated, its highlights compressed (HDR's sky and sun go far above
+	// the menu's white), darkened, tinted blue-grey and a little darker towards the bottom, with a sheen at the top
+	vec3 b = frosted((pc + float(DS)) * (1.0 / float(DS)));
+	vec3 lin = hdr ? pqToLin(b) * (1.0 / WHITE) : toLin(b);
+	float lum = dot(lin, vec3(0.2126, 0.7152, 0.0722));
+	lin = mix(vec3(lum), lin, 0.8) / (1.0 + 2.0 * lum);
+	lin = lin * mix(0.13, 0.09, gy) + vec3(0.004, 0.006, 0.012);
+	lin += vec3(0.008, 0.010, 0.014) * (1.0 - smoothstep(0.0, 0.42, gy));
+	vec3 c = toSrgb(lin);
+	// rim: a light line along the edge, brighter at the top, and a faint glow inside it
+	float rim = clamp(2.5 - din, 0.0, 1.0) * mix(0.62, 0.22, gy);
+	c = mix(c, vec3(0.78, 0.86, 1.0), rim);
+	c += vec3(0.04, 0.05, 0.07) * exp(-din * (1.0 / 5.0)) * mix(1.0, 0.35, gy);
+	// text and bands: menu.comp's layout and colours
+	ivec2 t = q - ivec2(PAD);
+	if (t.x >= -PAD + 6 && t.y >= 0 && t.x < COLS * CW + PAD - 6 && t.y < ROWS * LH) {
+		int row = t.y / LH, col = clamp(t.x, 0, COLS * CW - 1) / CW;
+		uint st = byteAt(STYLE + row);
+		vec3 fg = vec3(0.93);
+		if (st == 1u) fg = vec3(1.0, 0.85, 0.30);
+		else if (st == 3u) fg = vec3(0.62, 0.66, 0.73);
+		else if (st == 4u) fg = vec3(0.45, 1.0, 0.55);
+		else if (st == 6u) fg = vec3(0.64, 0.76, 0.90);
+		int ry = t.y % LH;
+		if (st == 5u) {                                      // title: a translucent band of the highlight colour
+			if (ry >= 6 && ry < LH - 6) c = mix(c, ACC * 0.50, 0.42);
+			if (ry == LH - 6 || ry == LH - 5) c = mix(c, ACC, 0.55);
+			fg = vec3(1.0);
+		}
+		if (st == 2u) {                                      // selected: a band of light, the side bar in the colour
+			if (ry >= 4 && ry < LH - 4) {
+				c = mix(c, vec3(0.16, 0.34, 0.62), 0.62);
+				if (t.x >= 0 && t.x < 8) c = ACC;
+			}
+			fg = vec3(1.0);
+		}
+		if (t.x >= 0 && t.x < COLS * CW) {
+			uint ch = byteAt(TEXT + row * COLS + col);
+			int gi = -1;
+			if (ch >= 32u && ch < 128u) gi = int(ch) - 32;
+			else if (ch >= 160u) gi = int(ch) - 160 + 96;
+			if (gi >= 0) {
+				int gx = (t.x % CW) / SC + 1, gyy = ry / SC;
+				float a = float(byteAt(FONT + gi * GW * GH + gyy * GW + gx)) / 255.0;
+				c = mix(c, fg, a);
+			}
+		}
+	}
+	// stored as the display holds it; the corners' edge mixed with the game's pixel; a dither against 8-bit banding
+	vec3 o = hdr ? linToPq(toLin(clamp(c, 0.0, 1.0)) * WHITE) : c;
+	if (cov < 1.0) o = mix(imageLoad(target, p).rgb, o, cov);
+	o += (fract(52.9829189 * fract(dot(pc, vec2(0.06711056, 0.00583715)))) - 0.5) * (hdr ? 1.0 / 1023.0 : 1.0 / 255.0);
+	imageStore(target, p, vec4(o, 1.0));
+}
+#endif
