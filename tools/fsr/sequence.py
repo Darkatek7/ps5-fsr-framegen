@@ -166,10 +166,11 @@ STILL = os.environ.get('FSR_STILL', '') not in ('', '0')  # FSR_STILL=1: the pre
 assert os.environ.get('FSR_STILL', '') in ('', '0', '1', '2'), 'FSR_STILL: 1, 2, 0 or nothing'
 assert not STILL or DM, 'FSR_STILL=1 needs FSR_DM=1 (its kernel is built on the half-vector one)'
 PREVZ = os.environ.get('FSR_PREVZ', '') not in ('', '0')    # FSR_PREVZ=1: this list's dilated depth and vectors kept for the next (prevz_keep.comp)
-assert os.environ.get('FSR_PREVZ', '') in ('', '0', '1', '4', '5'), 'FSR_PREVZ: 1, 4, 5, 0 or nothing'
+assert os.environ.get('FSR_PREVZ', '') in ('', '0', '1', '4', '5', '6'), 'FSR_PREVZ: 1, 4, 5, 6, 0 or nothing'
 assert not PREVZ or SEQ == 'fg', 'FSR_PREVZ needs FSR_SEQ=fg'
-PREVZH = {'4': 'h', '5': 'v'}.get(os.environ.get('FSR_PREVZ', ''))   # FSR_PREVZ=4: and the mask's velocity test on it (ffx-prevz.patch,
-                                                          # *_lightz_prevzh); 5: only where the texel shows the entry's surface (*_prevzv)
+PREVZH = {'4': 'h', '5': 'v', '6': 'k'}.get(os.environ.get('FSR_PREVZ', ''))   # FSR_PREVZ=4: and the mask's velocity test on it
+                                                          # (ffx-prevz.patch, *_lightz_prevzh); 5: only where the texel shows the entry's
+                                                          # surface (*_prevzv); 6: and only where the kept field jumps, bound 0.35 (*_prevzk)
 STILL2 = os.environ.get('FSR_STILL', '') == '2'           # FSR_STILL=2: the still occluder told by the projection (ffx-still2.patch)
 assert not STILL2 or SIL, 'FSR_STILL=2 needs FSR_SIL=1 (its kernel is built on the silhouette one)'
 SHADOW = os.environ.get('FSR_SHADOW', '') not in ('', '0')  # FSR_SHADOW=1: still content under moving vectors (shadow_decide.comp)
@@ -207,7 +208,7 @@ LIGHTZ = os.environ.get('FSR_LIGHTZ', '') not in ('', '0')  # FSR_LIGHTZ=1: FSR_
 assert os.environ.get('FSR_LIGHTZ', '') in ('', '0', '1'), 'FSR_LIGHTZ: 1, 0 or nothing'
 assert not LIGHTZ or (LIGHT and DM and SIL and STILL and not STILL2 and (not PREVZ or PREVZH)), \
     'FSR_LIGHTZ=1 needs FSR_LIGHT=1, FSR_DM=1, FSR_SIL=1 and FSR_STILL=1 (its mask kernel is built on fi_disocclusion_mask_atlas_dm_sil_still), not FSR_PREVZ=1 (4 and 5 are its mask)'
-assert not PREVZH or LIGHTZ, 'FSR_PREVZ=4 and 5 need FSR_LIGHTZ=1 (their mask kernels are fi_disocclusion_mask_atlas_dm_sil_still_lightz_prevz[hv])'
+assert not PREVZH or LIGHTZ, 'FSR_PREVZ=4, 5 and 6 need FSR_LIGHTZ=1 (their mask kernels are fi_disocclusion_mask_atlas_dm_sil_still_lightz_prevz[hvk])'
 SLIDE = os.environ.get('FSR_SLIDE', '') not in ('', '0')  # FSR_SLIDE=1: FSR_LIGHT's stillness with a small slide (ffx-slide.patch)
 assert os.environ.get('FSR_SLIDE', '') in ('', '0', '1'), 'FSR_SLIDE: 1, 0 or nothing'
 assert not SLIDE or LIGHTZ, 'FSR_SLIDE=1 needs FSR_LIGHTZ=1 (its kernel is built on fi_interpolate_atlas_hudfall_lightz)'
@@ -836,7 +837,7 @@ else:
         if PREVZ:
             with open(os.path.join(OUT_DIR, 'fsr_copy.h'), 'a') as f:
                 f.write('/* FSR_PREVZ=1: the dilated depth and vectors kept for the next list (prevz_keep.comp); 4: and the mask\'s velocity test on them */\n'
-                        '#define FSR_SEQ_PREVZ %d\n' % {None: 1, 'h': 4, 'v': 5}[PREVZH])
+                        '#define FSR_SEQ_PREVZ %d\n' % {None: 1, 'h': 4, 'v': 5, 'k': 6}[PREVZH])
             # FSR_PREVZ=1 (stream-measure.md, "The previous frame's depth and vectors kept (FSR_PREVZ)"): per history variant
             # an RGBA16F image at half the render size (tools/fsr/prevz_keep.comp: the nearest of 2 x 2 dilated texels' vector
             # in UV, its depth, the farthest depth), written by variant h after its FSR passes: the next list (variant h + 1)

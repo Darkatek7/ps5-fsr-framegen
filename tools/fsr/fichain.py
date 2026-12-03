@@ -298,12 +298,12 @@ class Chain:
         self.stillfield = stillfield                                     # a thing standing still on screen kept in the field (ffx-stillfield.patch)
         self.pxlight = pxlight                                           # the light of the place per pixel after fi_inpainting (pxl_mean, pxl_apply)
         assert not stillfield or edgefield, 'the FSR_STILLFIELD kernel is built on FSR_EDGEFIELD'
-        assert not lightz or (light and dm and sil and still and (prevz is None or prevz_test in ('b', 'h', 'v'))), \
+        assert not lightz or (light and dm and sil and still and (prevz is None or prevz_test in ('b', 'h', 'v', 'j', 'k'))), \
             'the FSR_LIGHTZ kernels are built on FSR_LIGHT, FSR_DM, FSR_SIL and FSR_STILL, with FSR_PREVZ only as its velocity test (b, h, v)'
         assert not shade or not (hold or shadow or edge), 'the FSR_SHADE kernels are not built with the hold, the shadow or the edge (PC: fi_interpolate_shade, no HUD)'
         self.prevz = prevz is not None                                   # the mask reads the previous list's kept image (ffx-prevz.patch)
         assert not self.prevz or (dm and sil and not hold), 'the FSR_PREVZ=2 kernels are built on FSR_DM and FSR_SIL (with or without FSR_STILL), not FSR_HOLD'
-        assert prevz_test in ('', 'a', 'b', 'h', 'v'), prevz_test   # h: b where FSR keeps the current frame (FSR_PREVZ=4); v: and the texel shows the entry's surface (5)
+        assert prevz_test in ('', 'a', 'b', 'h', 'v', 'j', 'k'), prevz_test   # h: b where FSR keeps the current frame (FSR_PREVZ=4); v: and the texel shows the entry's surface (5); j: and the kept field jumps (6); k: j with the bound 0.35
         self.prevz_test = prevz_test
         if self.prevz:
             kw, kh = cd(self.g['render'][0], 2), cd(self.g['render'][1], 2)

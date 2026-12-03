@@ -172,7 +172,7 @@ def console_kernel(name):
     The kernel the console runs for fichain's: the *_atlas variant where the pyramid is bound, *_atlas_hud for a
     HUD variant (fichain's <name>_hud), and *_edge behind either for the edge variant (fichain's <name>[_hud]_edge,
     tools/fsr/ffx-edge.patch), and *_dm behind the atlas for the half-vector mask (fichain's <name>_dm, ffx-dm.patch)."""
-    if name.endswith(('_prevzh', '_prevzv')) and name.startswith('fi_disocclusion_mask'): return console_kernel(name[:-len('_prevzh')]) + name[-len('_prevzh'):]
+    if name.endswith(('_prevzh', '_prevzv', '_prevzj', '_prevzk')) and name.startswith('fi_disocclusion_mask'): return console_kernel(name[:-len('_prevzh')]) + name[-len('_prevzh'):]
     if name.endswith('_hold'): return console_kernel(name[:-len('_hold')]) + '_hold'
     if name.endswith('_shade') and name.startswith('fi_interpolate'): return console_kernel(name[:-len('_shade')]) + '_shade'
     if name.endswith('_light') and name.startswith('fi_interpolate'): return console_kernel(name[:-len('_light')]) + '_light'
@@ -305,7 +305,7 @@ def record(game, log=None, hdr=False, hud=False, edge=False, dm=False, of='full'
     c = Recorder(frame(), frame(), np.zeros((rh, rw, 2), np.float16),
                  np.zeros((rh, rw), np.float32), game=game, given={'optical_flow': np.zeros((cd(dh, 8), cd(dw, 8), 2), np.int16)},
                  log=log or (lambda *a: None), snapshots=False, hud=np.zeros((dh, dw, 4), np.uint8) if hud else None, edge=edge, dm=dm, of=of, sil=sil,
-                 **({'still': still if still == 2 else True} if still else {}), **({'hold': True} if hold else {}), **({'shade': True} if shade else {}), **({'edgefield': True} if edgefield else {}), **({'light': True} if light else {}), **({'lightz': True} if lightz else {}), **({'slide': True} if slide else {}), **({'stillfield': True} if stillfield else {}), **({'pxlight': True} if pxlight else {}), **({'prevz': np.zeros((cd(rh, 2), cd(rw, 2), 4), np.float16), 'prevz_test': prevzh if prevzh in ('h', 'v') else 'h'} if prevzh else {}), **({'shadow': True} if shadow else {}), **({'hud_prev': np.zeros((dh // 2, dw // 2), np.uint8)} if hudprev else {}), **({'hud_fall': True} if hudfall else {}))
+                 **({'still': still if still == 2 else True} if still else {}), **({'hold': True} if hold else {}), **({'shade': True} if shade else {}), **({'edgefield': True} if edgefield else {}), **({'light': True} if light else {}), **({'lightz': True} if lightz else {}), **({'slide': True} if slide else {}), **({'stillfield': True} if stillfield else {}), **({'pxlight': True} if pxlight else {}), **({'prevz': np.zeros((cd(rh, 2), cd(rw, 2), 4), np.float16), 'prevz_test': prevzh if prevzh in ('h', 'v', 'j', 'k') else 'h'} if prevzh else {}), **({'shadow': True} if shadow else {}), **({'hud_prev': np.zeros((dh // 2, dw // 2), np.uint8)} if hudprev else {}), **({'hud_fall': True} if hudfall else {}))
     c.run()                                               # the optical flow is given: only its image is made
     if shadow:                                            # what shadow_decide reads of it (fichain makes them only for a flow it runs)
         for l in (3, 4): c.img('luma_cur_%d' % l, 'r8ui', size=(dw >> l, dh >> l))

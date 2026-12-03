@@ -4367,3 +4367,70 @@ channel forced to 0 in a 160 x 140 box around it: the fragment is gone and the r
 rejection of the previous frame there is the right lever. `FSR_STILL` does not give it: it reads the current frame's vector
 at the previous sample, and there the car has already moved off (the sample lands in the strip the car left behind,
 current frame road).
+
+### The previous frame's own vector at the sample (FSR_PREVZ=4, 5 and 6; int14, int15, int16)
+
+What capture 7's oracle asks for (above): reject the previous frame where its sample lands on something that is not the
+surface of this texel's field entry. The kept image of `FSR_PREVZ=1` (prevz_keep.comp: the previous list's dilated vectors and
+depth at half the render size) has what the previous frame showed there. `ffx-prevz.patch`'s test b (the velocity check of
+Swordpdf/ps5-mvfg's fi_resolve.comp, arctco, PR #128, reimplemented on FSR's mask and the kept image, no code taken): the kept
+vector where the previous sample lands (x + f, f the entry's half vector) against the texel's full motion 2 f; more than
+max(4 render px, 0.25 |2 f|) apart, and the kept 2 x 2 block not possibly holding a farther surface of this texel, rejects
+the previous frame. Behind `FSR_LIGHTZ=1`'s mask (the kernels `*_lightz_prevz[hvk]`); the pass binds the kept image of the
+list before (variant h reads `KEPT[(h + 2) % 3]`). Memory: the kept images take 17.1 MiB, so with `FSR_PREVZ=4` and up the
+capture of the texture as read at the flip (`flip_vectors`) is left out.
+
+- `FSR_PREVZ=4` (`*_prevzh`): only where FSR keeps the current frame (`fDisocclusionMask.y > 0`), so the test never makes a
+  texel with neither frame. `FSR_PREVZ=5` (`*_prevzv`, int15): and only where the texel's own dilated vector agrees with the
+  entry within the same bound (not on a vehicle's lower rim, where the entry is the road scattered into the outline).
+- On the PC (stand-in kept image on run 90's captures: the window's dilated depth and vectors moved to where their vectors
+  say they were; `out/keep/run92/capz.py`): both remove capture 7's fragment and the arc of the car's outline beside it, and
+  change nothing visible on the eight other drive captures and the three on-foot ones. On the 32 turn scenes with a true mid
+  frame (`out/keep/run92/pzscore.py`, the kept image from the scene one frame earlier, exact): with the vehicle nearer than the
+  road (D2 0.013, as in the real turn captures) within half a percent of int12; farther (0.011) and sliding, fewer pixels over
+  8 codes and over 24 codes mixed, worst boat-t20 18944 -> 26313 for `*_prevzv`: it removes the car-coloured copies and leaves a
+  blocky dark strip on the side the vehicle slides away from.
+- **int15m on the console (run 93, HDR, on foot; `FSR_CAP=pair,prevz,disocc FSR_WIN=1152x160 FSR_WINY=984`):** it runs (the
+  first log line names `FSR_PREVZ=5`, lists 3095 words, armed at t=36, the list 6.29 to 6.41 ms against int12m's 6.17; the
+  pair stamps one list old in 323 of 323), and the mask equals the PC's in 100% of 160485 texels at a fast turn (10.8 degrees a
+  frame), where the two kernels differ the console equals `*_prevzv` in 100%. **But it rejects the previous frame where it
+  must not:** 8993 texels of the window (5.6%) that int12's kernel keeps, a band of plain ground near the camera's orbit
+  centre, one surface (kept depth 0.0214 against 0.0218 here), moving 18 render px a frame while its kept vector says 22.5:
+  the camera's turn changed its rate by 27% between the two frames, just over the bound. A turn's start or stop changes it by
+  up to 100%. Over whole frames (`out/keep/run93/pzrule.py`, prevz_cur's vector as the motion, an estimate) int15's rule
+  rejects 6 to 12% of the moving texels in run 70's and 93's fast turns, and **46.5% in run 70's capture after a rebuild**
+  (kept image three lists old, kept / motion 0.39). Not a candidate.
+- The kept image is the previous frame there, though `check-prevz.py` read "inconclusive": at 10.8 degrees a frame its own
+  homography put the field of view at 1.08 rad and the ages tie (38.4% against 42.9% for age 0); with the field of view fixed
+  age 1 leads at every value from 0.5 to 0.95 rad, by 31 points at 0.80 (picked by scanning for the best lead, so not a
+  measurement of the field of view). `check-pair.py`: every list read the pyramid of the list right before it.
+- **`FSR_PREVZ=6` (`*_prevzk`, int16): the jump gate.** A change of the camera's motion moves the whole kept field alike; the
+  car a chase camera follows is a jump in it. So the test also needs the kept vector at the landing to differ from the kept
+  vector at the texel's own place (nothing kept there: FSR's tests decide), and the relative bound is 0.35
+  (`FFX_FRAMEINTERPOLATION_PREVZ_REL`, overridable; `FFX_FRAMEINTERPOLATION_PREVZ_HERE=3`; the kernels of 4 and 5 are byte for
+  byte what they were). The bound was chosen after seeing these numbers: on one surface (kept depth at the landing within 3%
+  of the depth here and of the kept depth at the own place; `out/keep/run93/pzdist.py`) in the real captures of runs 70 and 93
+  the gate's ratio min(|kept@landing - motion|, |kept@landing - kept@own|) / |motion| has its 99.9th percentile at 0.25 to
+  0.45 (above 0.35: 0.00 to 0.17% of those texels, run 70's slow capture 4 aside: 2252 texels at 5 px, where the 4-px floor
+  holds), the velocity test alone is above 0.25 in 2.8 to 100% of them; the cure's ratio is 0.92 at capture 7 (kept 14 px at the
+  landing, 200 at the own place, motion 170) and 0.67 to 1.08 in the synthetic slides. On run 93's turn (the console's inputs,
+  the kernel on the PC) `*_prevzk` rejects 28 texels int12 keeps (`*_prevzj`, the gate with 0.25: 1226, a thin line along a
+  rail's edge; int15: 8993), on the slow captures none. Whole frames: run 70's capture after a rebuild 46.5% -> 0.01%.
+  Turn scenes: with the vehicle nearer than the road equal to int12 (boat-t20 +72 pixels over 24 codes, the largest change);
+  farther and sliding better than int12 in every scene, over 24 codes boat-t20 18944 -> 17469, car-t20 27588 -> 25936,
+  truck-t20 57277 -> 55570 (`*_prevzv` 26313, 27590, 59603); straight ahead exactly int12 (`*_prevzv` was a little better
+  there). Capture 7 with the stand-in: where the warp filled the texel's own place the gate rejects as `*_prevzv` does (kept
+  14 px at the landing, 196 to 225 at the own place); 5265 of the 13231 texels it lets go have a hole there (the stand-in is
+  only the window, the real kept image is whole), the other 7966 lie on the car (motion 17 px) where the stand-in put road over
+  the car's previous place, so the stand-in cannot tell whether the fragment goes on the console. That needs the owner's drive.
+- **int16m on the console (run 93, HDR, on foot in a room of the house; `FSR_CAP=pair,prevz,disocc FSR_WIN=1152x160
+  FSR_WINY=984`):** the first log line names `FSR_PREVZ=6`, lists 3095 words, armed at t=36, every ten-second line in play
+  all fresh, the pair stamps one list old in 601 of 601, the list 6.4 to 6.7 ms (int15m 6.3 to 6.4, int12m 6.2: the kept images'
+  pass and the capture section). Three captures, the mask equal to the PC's `*_prevzk` in 100% of 150543 to 174944 texels each,
+  the kept image the previous frame in all three (`check-prevz.py`: plausible, 23 to 30 points ahead), and the previous frame
+  rejected where int12's kernel keeps it in 58 texels at a fast turn (114 render px a frame; a broken line on a depth edge), 57
+  running and 20 with the stick pulsed (0.01 to 0.04%). The pulsed capture caught a change of the turn's rate (kept at the
+  landing / motion 0.63 over the whole frame): int15's rule would reject 70.6% of the moving texels there, the gate 1.8% (whole
+  frame, estimate), 20 texels more than int12 in the window. The first capture's SPD counter read 756 (`check-fg.py`: MISMATCH
+  by that line alone, the next two 0): consts.bin is read from the live sequence while the next lists run, so a pyramid pass
+  in flight at the dump; not seen before in any capture.

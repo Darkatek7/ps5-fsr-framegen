@@ -98,7 +98,9 @@
 #   FSR_SEQ=fg ... FSR_LIGHTZ=1 FSR_PREVZ=4 ... and the mask rejects the previous frame where the kept vector at its sample
 #                                           is another surface's and FSR keeps the current frame (a vehicle that slid on
 #                                           screen in a turn; ffx-prevz.patch, *_lightz_prevzh); FSR_CAP=prevz to judge it;
-#                                           FSR_PREVZ=5: only where the texel also shows the entry's surface (*_prevzv)
+#                                           FSR_PREVZ=5: only where the texel also shows the entry's surface (*_prevzv);
+#                                           FSR_PREVZ=6: and only where the kept field jumps between the texel's place and
+#                                           the landing, relative bound 0.35 (*_prevzk)
 #   FSR_SEQ=fg ... FSR_BORDER=repair ...    and the game frames' darker outermost two rows and columns are replaced by the
 #                                           third at the start of every list (border_repair.comp; stream-measure.md, "The
 #                                           frame's border repaired"): FSR's passes as they are see frames without the border
@@ -209,7 +211,7 @@ case "${FSR_LIGHT:-}" in
 esac
 case "${FSR_LIGHTZ:-}" in
   1) test "${FSR_LIGHT:-}${FSR_DM:-}${FSR_SIL:-}${FSR_STILL:-}" = 1111 || { echo "FSR_LIGHTZ=1 needs FSR_LIGHT=1, FSR_DM=1, FSR_SIL=1 and FSR_STILL=1" >&2; exit 1; }
-     case "${FSR_PREVZ:-}" in ''|0|4|5) ;; *) echo "FSR_LIGHTZ=1 is not built with FSR_PREVZ=1 (4 and 5 are its mask)" >&2; exit 1 ;; esac ;;
+     case "${FSR_PREVZ:-}" in ''|0|4|5|6) ;; *) echo "FSR_LIGHTZ=1 is not built with FSR_PREVZ=1 (4, 5 and 6 are its mask)" >&2; exit 1 ;; esac ;;
   ''|0) ;;
   *) echo "FSR_LIGHTZ: 1 or nothing" >&2; exit 1 ;;
 esac
@@ -240,9 +242,9 @@ case "${FSR_SHADOW:-}" in
 esac
 case "${FSR_PREVZ:-}" in
   1) test "${FSR_SEQ:-}" = fg && test "${FSR_HOOK:-}" = copy || { echo "FSR_PREVZ=1 needs FSR_SEQ=fg FSR_HOOK=copy" >&2; exit 1; } ;;
-  4|5) test "${FSR_SEQ:-}" = fg && test "${FSR_HOOK:-}" = copy && test "${FSR_LIGHTZ:-}" = 1 || { echo "FSR_PREVZ=$FSR_PREVZ needs FSR_SEQ=fg FSR_HOOK=copy FSR_LIGHTZ=1" >&2; exit 1; } ;;
+  4|5|6) test "${FSR_SEQ:-}" = fg && test "${FSR_HOOK:-}" = copy && test "${FSR_LIGHTZ:-}" = 1 || { echo "FSR_PREVZ=$FSR_PREVZ needs FSR_SEQ=fg FSR_HOOK=copy FSR_LIGHTZ=1" >&2; exit 1; } ;;
   ''|0) ;;
-  *) echo "FSR_PREVZ: 1, 4, 5 or nothing" >&2; exit 1 ;;
+  *) echo "FSR_PREVZ: 1, 4, 5, 6 or nothing" >&2; exit 1 ;;
 esac
 case "${FSR_INSET:-}" in
   2) test "${FSR_SEQ:-}" = fg || { echo "FSR_INSET=2 needs FSR_SEQ=fg" >&2; exit 1; } ;;
@@ -309,7 +311,7 @@ HUD_BINS="fi_interpolate_atlas_hud fi_compute_inpainting_pyramid_atlas_hud fi_in
 rm -f "$ROOT/out/fsr/of_prepare_luma.bin" "$ROOT/out/fsr/fi_interpolate.bin" "$ROOT/out/fsr/fi_interpolate_atlas.bin" "$ROOT/out/fsr/lsfg_pipe_ft.h" "$ROOT/out/lpz_framegen_fsrtest.elf"
 for k in $HUD_BINS; do rm -f "$ROOT/out/fsr/$k.bin" "$ROOT/out/fsr/$k.json"; done
 # exits 1: four passes are known not to be accepted (scene change histogram, the mip-chain pyramids: fihm's is for the PC)
-"$ROOT/tools/fsr/docker-build.sh" of fi fia fih fihm fihp fihmp fie fiae fihme fihe fidm fiadm fisil fiasil fistill fiastill fisilstill fiasilstill fihf fihmf hc fihfs fihmfs fis fisilstillh fiasilstillh fiho fihmfh fihfh fisilstill2 fiasilstill2 fisilstill2h fiasilstill2h fishade fihfshade fief filight fihflight fisilstilllz fiasilstilllz filightz fihflightz filightzs fihflightzs fiefs fisilstilllzpzh fiasilstilllzpzh fisilstilllzpzv fiasilstilllzpzv || true
+"$ROOT/tools/fsr/docker-build.sh" of fi fia fih fihm fihp fihmp fie fiae fihme fihe fidm fiadm fisil fiasil fistill fiastill fisilstill fiasilstill fihf fihmf hc fihfs fihmfs fis fisilstillh fiasilstillh fiho fihmfh fihfh fisilstill2 fiasilstill2 fisilstill2h fiasilstill2h fishade fihfshade fief filight fihflight fisilstilllz fiasilstilllz filightz fihflightz filightzs fihflightzs fiefs fisilstilllzpzh fiasilstilllzpzh fisilstilllzpzv fiasilstilllzpzv fisilstilllzpzk fiasilstilllzpzk || true
 # (ffx-shadow.patch, ffx-hold.patch and ffx-still2.patch go on top of every other patch, in that order: their groups come last)
 test -s "$ROOT/out/fsr/of_prepare_luma.bin"           # absent when the build stopped earlier (e.g. the RADV check failed)
 test -s "$ROOT/out/fsr/fi_interpolate.bin"

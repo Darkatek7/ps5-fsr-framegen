@@ -118,7 +118,7 @@ that everything after it is consistent with it, as a broken kernel on the consol
 that stage and only that one. Output under the folder given by FG_TEST (default ./fgtest). With --hdr the synthetic
 scene's frames are 10-bit words (8-bit values scaled, with a code of noise) and the capture is written as the console
 writes an HDR one."""
-import glob, importlib.util, json, os, struct, sys, time
+import glob, importlib.util, json, os, re, struct, sys, time
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -577,11 +577,15 @@ def mask_variant(rec, cap, counters, m, mine, log, verdict):
     (said, not a failure: a capture without fast motion cannot tell). Without the other kernel in the build: skipped."""
     e = [p for p in rec.recorded if p['label'] == fgcap.STAGE['disocc']['label']][0]
     name = e['name'][:-len('_hold')] if e['name'].endswith('_hold') else e['name']   # FSR_HOLD=1: its mask is the kernel's without it
-    if name.endswith('_lightz'): name = name[:-len('_lightz')]              # FSR_LIGHTZ=1: likewise
-    other = name[:-len('_dm')] if name.endswith('_dm') else name + '_dm'
-    if name.endswith('_dm_sil'): other = name[:-len('_sil')]                # FSR_SIL=1: against the plain half-vector kernel
-    if name.endswith('_still'): other = name[:-len('_still')]               # FSR_STILL=1: against the kernel without it
-    if name.endswith('_still2'): other = name[:-1]                          # FSR_STILL=2: against FSR_STILL=1's kernel
+    prevz = re.search(r'_prevz[abhvjk]$', name)
+    if prevz:                                                               # FSR_PREVZ: against the kernel without the velocity test
+        other = name[:prevz.start()]
+    else:
+        if name.endswith('_lightz'): name = name[:-len('_lightz')]          # FSR_LIGHTZ=1: likewise
+        other = name[:-len('_dm')] if name.endswith('_dm') else name + '_dm'
+        if name.endswith('_dm_sil'): other = name[:-len('_sil')]            # FSR_SIL=1: against the plain half-vector kernel
+        if name.endswith('_still'): other = name[:-len('_still')]           # FSR_STILL=1: against the kernel without it
+        if name.endswith('_still2'): other = name[:-1]                      # FSR_STILL=2: against FSR_STILL=1's kernel
     if not os.path.exists(os.path.join(ref.FSR_DIR, other + '.json')):
         log('   kernel variant: %s is not in %s, not compared' % (other, ref.FSR_DIR)); return verdict
     theirs = run_stage(rec, 'disocc', cap, counters, 0, other)[0]['disocclusion_mask']
@@ -589,6 +593,20 @@ def mask_variant(rec, cap, counters, m, mine, log, verdict):
     con, a, b = flat(cap.items['disocclusion_mask'].a), flat(mine), flat(theirs)
     diff = m & (a != b).any(-1)
     n = int(diff.sum())
+    if prevz:                                                               # what the velocity test adds: the previous frame rejected
+        add = m & (con[..., 0] == 0) & (b[..., 0] > 0)
+        log('   %s: the console rejects the previous frame in %d of %d determined texels (%.2f%%) that %s keeps'
+            % (prevz.group(0)[1:], int(add.sum()), int(m.sum()), 100 * add.sum() / max(int(m.sum()), 1), other))
+        if os.environ.get('FSR_MASK_EXTRA'):                                # another velocity-test kernel on the same inputs
+            ex = run_stage(rec, 'disocc', cap, counters, 0, os.environ['FSR_MASK_EXTRA'])[0]['disocclusion_mask']
+            ex = flat(np.asarray(ex).reshape(cap.items['disocclusion_mask'].a.shape))
+            addx = m & (ex[..., 0] == 0) & (b[..., 0] > 0)
+            log('   %s: rejects the previous frame in %d of %d determined texels (%.2f%%) that %s keeps'
+                % (os.environ['FSR_MASK_EXTRA'], int(addx.sum()), int(m.sum()), 100 * addx.sum() / max(int(m.sum()), 1), other))
+        if os.environ.get('FSR_VARIANT_DUMP'):                              # the three masks and the inputs' names, for a look
+            os.makedirs(os.environ['FSR_VARIANT_DUMP'], exist_ok=True)
+            np.savez(os.path.join(os.environ['FSR_VARIANT_DUMP'], 'mask_variant.npz'), console=con, mine=a, theirs=b, determined=m,
+                     **{k: np.asarray(v.a) for k, v in cap.items.items() if hasattr(v, 'a') and np.asarray(v.a).ndim >= 2})
     if n < LIMITS['dm_min']:
         log('   kernel variant: %s and %s differ in %d determined texels: not told apart by this capture' % (e['name'], other, n))
         return verdict
@@ -872,7 +890,7 @@ def check(folder, manifest, log=print, hdr=False):
         a = np.fromfile(f, '<f2')[:e['stored_w'] * e['stored_h'] * 4].reshape(e['stored_h'], e['stored_w'], 4)
         KEPT_PREV[0] = np.ascontiguousarray(a[:e['h'], :e['w']])
         log('FSR_PREVZ=%d: the disocclusion mask is judged as %s, on the kept image the capture list read (prevz_prev)'
-            % ({'h': 4, 'v': 5}[prevzh], [p['name'] for p in rec.recorded if p['label'] == fgcap.STAGE['disocc']['label']][0]))
+            % ({'h': 4, 'v': 5, 'k': 6}[prevzh], [p['name'] for p in rec.recorded if p['label'] == fgcap.STAGE['disocc']['label']][0]))
     results, ok = {}, True
     consts = open(os.path.join(folder, 'consts.bin'), 'rb').read()
     word = lambda s, n: struct.unpack_from('<%dI' % n, consts, s * 48)

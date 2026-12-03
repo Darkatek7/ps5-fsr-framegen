@@ -240,6 +240,19 @@ GROUPS['fisilstilllzpzv'] = dict(GROUPS['fisilstilllz'], suffix='_dm_sil_still_l
                                  defs=GROUPS['fisilstilllz']['defs'] + PREVZ + PREVZ_B + PREVZ_HERE2)
 GROUPS['fiasilstilllzpzv'] = dict(GROUPS['fiasilstilllz'], suffix='_atlas_dm_sil_still_lightz_prevzv', patch=PREVZ_LZ_PATCH,
                                   defs=GROUPS['fiasilstilllz']['defs'] + PREVZ + PREVZ_B + PREVZ_HERE2)
+# and only where the previous frame's kept field jumps between the texel's place and the landing (FSR_PREVZ=6: a change of
+# the camera's motion moves the whole kept field alike): fisilstilllzpzj <pass>_dm_sil_still_lightz_prevzj (PC),
+# fiasilstilllzpzj <pass>_atlas_dm_sil_still_lightz_prevzj (console); *_prevzk the same with the relative bound 0.35
+PREVZ_HERE3 = ['-DFFX_FRAMEINTERPOLATION_PREVZ_HERE=3']
+PREVZ_REL35 = ['-DFFX_FRAMEINTERPOLATION_PREVZ_REL=0.35f']
+GROUPS['fisilstilllzpzj'] = dict(GROUPS['fisilstilllz'], suffix='_dm_sil_still_lightz_prevzj', patch=PREVZ_LZ_PATCH,
+                                 defs=GROUPS['fisilstilllz']['defs'] + PREVZ + PREVZ_B + PREVZ_HERE3)
+GROUPS['fiasilstilllzpzj'] = dict(GROUPS['fiasilstilllz'], suffix='_atlas_dm_sil_still_lightz_prevzj', patch=PREVZ_LZ_PATCH,
+                                  defs=GROUPS['fiasilstilllz']['defs'] + PREVZ + PREVZ_B + PREVZ_HERE3)
+GROUPS['fisilstilllzpzk'] = dict(GROUPS['fisilstilllz'], suffix='_dm_sil_still_lightz_prevzk', patch=PREVZ_LZ_PATCH,
+                                 defs=GROUPS['fisilstilllz']['defs'] + PREVZ + PREVZ_B + PREVZ_HERE3 + PREVZ_REL35)
+GROUPS['fiasilstilllzpzk'] = dict(GROUPS['fiasilstilllz'], suffix='_atlas_dm_sil_still_lightz_prevzk', patch=PREVZ_LZ_PATCH,
+                                  defs=GROUPS['fiasilstilllz']['defs'] + PREVZ + PREVZ_B + PREVZ_HERE3 + PREVZ_REL35)
 # FSR_LIGHT's stillness with a small slide (ffx-slide.patch on top of ffx-lightz.patch; FSR_SLIDE=1): a vehicle's shadow that
 # slides a few pixels on screen with it still counts as still. filightzs <pass>_lightz_slide (PC, no HUD) and fihflightzs
 # <pass>_atlas_hudfall_lightz_slide (console); the mask is FSR_LIGHTZ's.
