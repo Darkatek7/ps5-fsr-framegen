@@ -35,10 +35,11 @@ EXTRA = {'overlay': (3, [3]), 'menu': (0, [3, 7]), 'boxcopy': (6, [3, 3]), 'raw3
 VGDIR = os.path.join(HERE, '..', 'vg', 'out')
 MH_NZ = {}                                   # MihawkGen's kernels: group size in z (conv)
 XPUSH = {}                                   # pass -> fixed push (up to 8 dwords) of MihawkGen's kernels
+KFILE = {'overlay': 'overlay_fsr'} if FSRT else {}   # the FSR build's counter: overlay_fsr.comp, English labels (FPS, GEN)
 def kpath(sid, ext):
     if isinstance(sid, str) and sid.startswith('fsr_'): return os.path.join(FSR_DIR, '%s.%s' % (sid[4:], ext))
     if isinstance(sid, str) and sid.startswith('vg_'): return os.path.join(VGDIR, '%s.%s' % (sid, ext))
-    return os.path.join(MIHAWK, '%s.%s' % (sid, ext)) if sid in EXTRA else os.path.join(HERE, 'out', '%d.%s' % (sid, ext))
+    return os.path.join(MIHAWK, '%s.%s' % (KFILE.get(sid, sid), ext)) if sid in EXTRA else os.path.join(HERE, 'out', '%d.%s' % (sid, ext))
 from cache2bin import extract as cache_code
 def kernel_info(sid):
     d = open(kpath(sid, 'cache'), 'rb').read()

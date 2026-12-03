@@ -78,7 +78,7 @@ def spv_path(sid, fsr_dir):
     """where mklsfg.py's kpath finds a kernel's SPIR-V"""
     if sid.startswith('fsr_'): return os.path.join(fsr_dir, sid[4:] + '.spv')
     if sid.startswith('vg_'): return os.path.join(ROOT, 'lpz', 'source', 'vg', 'out', sid + '.spv')
-    return os.path.join(ROOT, 'lpz', 'source', 'mihawk', sid + '.spv')
+    return os.path.join(ROOT, 'lpz', 'source', 'mihawk', {'overlay': 'overlay_fsr'}.get(sid, sid) + '.spv')   # mklsfg's KFILE
 
 
 def uniform_bytes(sid, fsr_dir):
