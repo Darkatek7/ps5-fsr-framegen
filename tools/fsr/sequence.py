@@ -13,6 +13,10 @@
 #                 small enough for LPZ's own 128 MiB cut. For finding out how the vectors have to be read (check-mv.py).
 #   FSR_SEQ=in    no FSR pass either: the game's motion vectors and depth and both frames, whole, of one frame: the inputs of
 #                 FSR's frame interpolation, for running its passes on the PC. 96 MiB: just inside LPZ's 128 MiB cut.
+#   FSR_SEQ=tri   no FSR pass either: three consecutive frames k - 1, k, k + 1 whole, the game's vectors and depth of k and
+#                 k + 1 and the proof that they are consecutive (two strips of rows, three list numbers kept on the GPU by
+#                 tools/fsr/tri_stamp.comp): every list writes a one-slot ring that the capture list reads. A skip-frame
+#                 scene with frame k as the truth for the lab (convert_tri). The vectors are the scan's: SDR only. 204 MiB.
 #   FSR_SEQ=luma  only "prepare luma", twice with different constants, next to a copy of its input (check-luma.py).
 #   FSR_SEQ=fg    the optical flow, then FSR 3's frame interpolation complete, in the host's order, with the game's motion
 #                 vectors and depth: FSR's picture in the third display buffer (see FG below; tools/fsr/check-fg.py).
@@ -311,7 +315,7 @@ if BORDER:
     for frame in (GAME_CUR, GAME_PREV):
         BORDER_PASSES.append(len(passes))
         passes.append(dict(k=K('fsr_border_repair'), gx=cd(W + H, j['local_size'][0]), gy=1, binds=[S(frame)], mode=2, push=[W, H]))
-if SEQ in ('of', 'luma', 'mv', 'in'): PB(0, 0, 0, 0, W, H, GAME_CUR, GAME_GEN)
+if SEQ in ('of', 'luma', 'mv', 'in', 'tri'): PB(0, 0, 0, 0, W, H, GAME_CUR, GAME_GEN)
 
 if SEQ == 'luma':
     LW, LH = W, 2176                                       # 68 groups of 32 rows: nothing is written outside the image
@@ -361,6 +365,90 @@ elif SEQ == 'in':
     for src, nm in ((GAME_PREV, 'previous_full'), (GAME_CUR, 'current_full')):
         PB(0, 0, 0, 0, W, H, src, named(IMG(W, H, lin=True), nm)); passes[-1]['cap'] = 1
     CAPW, CAPH = RW, RH
+elif SEQ == 'tri':
+    # Three consecutive game frames k - 1, k, k + 1, whole, the game's vectors and depth of k and k + 1, and the proof that
+    # they are consecutive: a skip-frame scene with a real truth (frame k) for the lab (~/ps5-framegen-testlab, README
+    # "Step 5"; stream-measure.md, "Three consecutive frames for the lab (FSR_SEQ=tri)"). No FSR pass, the generated frame
+    # is a copy of the current one, as with "in". A list sees two frames, so every list ends by writing a one-slot ring of
+    # what the next list cannot see any more: its previous frame (n - 1), the vectors and depth of its own frame (n), a
+    # strip of rows of its current frame and its number on the GPU. The capture section of the capture list (flip of k + 1)
+    # runs before that list's ring write and copies its two frames (k, k + 1), the vectors and depth of k + 1 and list k's
+    # ring entry. The ring keeps one older generation of the strip and the number, so the PC can tell for each of the three
+    # frames that it was the list before's current frame: the strip of list k against rows of frame k, the strip of list
+    # k - 1 against the same rows of frame k - 1 (a flip without a list leaves an older frame's rectangle in the previous
+    # frame, mklsfg.py's restore under LPZ's menu box, which these rows cross), and the numbers k - 1, k, k + 1 in a row.
+    # The vectors are LPZ's scan's (-20, through the game's descriptor at the flip): valid in SDR only (in HDR they are gone
+    # by then; the early copy of FSR_HOOK=copy is not built for this sequence). The depth (-21) is right in both.
+    RW, RH = 2304, 1296
+    NEED_EXT = 1
+    TRI_Y, TRI_ROWS = 1072, 16                         # the strip: display rows 1072..1087 (the lab's convert_tri reads them)
+    TRI_TAG = 0x54524931                               # "TRI1" in the capture record
+    TRI_AT, TRI_RING = 0, 64                           # the stamps image: the capture record in row 0, the ring's numbers in row 1
+    tj = json.load(open(os.path.join(FSR_DIR, 'tri_stamp.json')))
+    assert not tj['rejected'] and tj['push_bytes'] == 24 and [b['kind'] for b in tj['bindings']] == ['buffer', 'buffer'], (tj['rejected'], tj['push_bytes'])
+    EXTRA['fsr_tri_stamp'] = (6, [b['vk'] for b in tj['bindings']])
+    CONSTS_RAW = bytes(48)                             # slot 0: tri_stamp's state (12 dwords), zero at upload
+    TRI_SLOT = 0
+    # Images, in this order in memory. rawmvf and rawdpf write what their dispatch covers (the image's size) and may stop
+    # earlier at the game texture's size; each is followed by an image the same list writes after it all the same.
+    R_MV = named(IMG(RW, RH, lin=True), 'tri_ring_vectors', kind='ring')         # vectors n (raw RG16F bits)
+    R_DP = named(IMG(RW, RH, lin=True), 'tri_ring_depth', kind='ring')           # depth n (raw R32F bits)
+    R_FRAME = named(IMG(W, H, lin=True), 'tri_ring_frame', kind='ring')          # frame n - 1
+    R_STRIP = named(IMG(W, TRI_ROWS, lin=True), 'tri_ring_strip', y=TRI_Y, kind='ring')           # rows of frame n
+    R_STRIP1 = named(IMG(W, TRI_ROWS, lin=True), 'tri_ring_strip_older', y=TRI_Y, kind='ring')    # rows of frame n - 1
+    C_MV1 = named(IMG(RW, RH, lin=True), 'game_vectors')                         # FSR_SEQ=in's names for frame k + 1
+    C_DP1 = named(IMG(RW, RH, lin=True), 'game_depth')
+    C_PREV = named(IMG(W, H, lin=True), 'previous_full')                         # frame k
+    C_CUR = named(IMG(W, H, lin=True), 'current_full')                           # frame k + 1
+    C_KM1 = named(IMG(W, H, lin=True), 'tri_frame_km1')                          # frame k - 1 (the ring's)
+    C_MV0 = named(IMG(RW, RH, lin=True), 'tri_vectors_k')
+    C_DP0 = named(IMG(RW, RH, lin=True), 'tri_depth_k')
+    C_STRIP = named(IMG(W, TRI_ROWS, lin=True), 'tri_strip_k', y=TRI_Y)
+    C_STRIP1 = named(IMG(W, TRI_ROWS, lin=True), 'tri_strip_km1', y=TRI_Y)
+    C_ST = named(IMG(64, 2, FMT_R32UI, lin=True), 'tri_stamps', 7, 1, kind='stamps')   # row 0: the record (7 dwords); row 1: the ring's
+    STAMP = lambda op, cnt, mode, cap=0: dict(k=K('fsr_tri_stamp'), gx=1, gy=1, binds=[BUF(TRI_SLOT), ('B', C_ST)], mode=mode, cap=cap,
+                                              push=[op, cnt, TRI_AT, TRI_RING, TRI_TAG, TRI_Y | TRI_ROWS << 16])
+    TRI_PASSES = dict(count=[len(passes), len(passes) + 1])
+    passes.append(STAMP(0, 1, 2))                      # this list's number: frame generation's lists
+    passes.append(STAMP(0, 2, 4))                      # and the "game only" lists (they write no ring)
+    TRI_PASSES['capture'] = [len(passes)]
+    # the capture section: one run of passes (the injector puts a NOP over all of it outside a capture), before the ring write
+    for dst, kern, ref in ((C_MV1, 'rawmvf', -20), (C_DP1, 'rawdpf', -21)):
+        passes.append(dict(k=K(kern), gx=cd(RW, 8), gy=cd(RH, 8), binds=[T(ref), S(dst)], mode=2, push=[RW, RH], cap=1))
+    COPY(GAME_PREV, C_PREV, W, H); COPY(GAME_CUR, C_CUR, W, H)
+    COPY(R_FRAME, C_KM1, W, H); COPY(R_MV, C_MV0, RW, RH); COPY(R_DP, C_DP0, RW, RH)
+    COPY(R_STRIP, C_STRIP, W, TRI_ROWS); COPY(R_STRIP1, C_STRIP1, W, TRI_ROWS)
+    passes.append(STAMP(2, 1, 2, cap=1))
+    TRI_PASSES['capture'].append(len(passes) - 1)
+    # the ring write, last: this list's vectors, depth and previous frame, the strips moved and this list's rows, its number
+    TRI_PASSES['ring'] = [len(passes)]
+    for dst, kern, ref in ((R_MV, 'rawmvf', -20), (R_DP, 'rawdpf', -21)):
+        passes.append(dict(k=K(kern), gx=cd(RW, 8), gy=cd(RH, 8), binds=[T(ref), S(dst)], mode=2, push=[RW, RH]))
+    PB(0, 0, 0, 0, W, H, GAME_PREV, R_FRAME)
+    PB(0, 0, 0, 0, W, TRI_ROWS, R_STRIP, R_STRIP1)
+    PB(0, TRI_Y, 0, 0, W, TRI_ROWS, GAME_CUR, R_STRIP)
+    passes.append(STAMP(1, 1, 2))
+    TRI_PASSES['ring'].append(len(passes) - 1)
+    caps = [i for i, q in enumerate(passes) if q.get('cap')]
+    assert caps == list(range(caps[0], caps[-1] + 1)), 'the capture section must be one run of passes'
+    # capture images in LPZ's sense stay RGBA8 in HDR: every image that holds raw bits (rawmvf, rawdpf), the ring's too
+    CAP = [C_MV1, C_DP1, C_MV0, C_DP0, R_MV, R_DP]
+    CAPW, CAPH = RW, RH
+    tri_bytes = sum(im['size'] for im in images)
+    print('tri: ring %.1f MiB, captures %.1f MiB, images %.1f MiB in all' % (
+        sum(images[i]['size'] for i in (R_MV, R_DP, R_FRAME, R_STRIP, R_STRIP1)) / 2 ** 20,
+        sum(images[i]['size'] for i in (C_MV1, C_DP1, C_PREV, C_CUR, C_KM1, C_MV0, C_DP0, C_STRIP, C_STRIP1, C_ST)) / 2 ** 20, tri_bytes / 2 ** 20))
+    assert tri_bytes <= 220 << 20, 'tri: %.1f MiB of images, more than a 256 MiB cut holds' % (tri_bytes / 2 ** 20)
+    INFO['tri'] = dict(vectors='scan', depth='scan', vectors_ref=-20, depth_ref=-21,
+                       valid='the vectors at the flip are the game\'s in SDR only; in HDR they are gone by then',
+                       frames=dict(km1='tri_frame_km1', k='previous_full', kp1='current_full'),
+                       vectors_of=dict(k='tri_vectors_k', kp1='game_vectors'), depth_of=dict(k='tri_depth_k', kp1='game_depth'),
+                       strip=dict(y=TRI_Y, rows=TRI_ROWS, k='tri_strip_k', km1='tri_strip_km1'),
+                       stamps=dict(image='tri_stamps', slot=TRI_SLOT, tag=TRI_TAG, ring_word=TRI_RING,
+                                   words=['list k', 'list k+1', 'list k-1', 'frame generation lists', '"game only" lists', 'tag',
+                                          'strip y | rows << 16']),
+                       ring=['tri_ring_vectors', 'tri_ring_depth', 'tri_ring_frame', 'tri_ring_strip', 'tri_ring_strip_older'],
+                       passes=TRI_PASSES)
 else:
     assert SEQ in ('of', 'fi', 'raw', 'fg'), SEQ
     # FSR's own sizes (getInternalResourceDescriptions): luma at display size and six halvings, flow in 8x8 blocks.

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Reads the game's motion vector and depth conventions from one capture of FSR_SEQ=mv or FSR_SEQ=raw.
+"""Reads the game's motion vector and depth conventions from one capture of FSR_SEQ=mv, raw, in or tri.
 
   tools/fsr/check-mv.py <folder with the /data/lpz/fsr/* of one capture> [out/fsr/fsr_manifest.json] [--png out.png]
 
@@ -124,7 +124,8 @@ def judge(name, raw, prev, cur, W, H, flow):
 
 def main(folder, manifest, picture):
     M = json.load(open(manifest))
-    if M.get('seq') not in ('mv', 'raw', 'in'): raise SystemExit('%s is of FSR_SEQ=%s, not mv, raw or in' % (manifest, M.get('seq')))
+    if M.get('seq') not in ('mv', 'raw', 'in', 'tri'):          # tri: game_vectors are frame k + 1's, previous_full k
+        raise SystemExit('%s is of FSR_SEQ=%s, not mv, raw, in or tri' % (manifest, M.get('seq')))
     E = {i['name']: i for i in M['images']}
     W, H = M['width'], M['height']
     full = 'previous_full' in E

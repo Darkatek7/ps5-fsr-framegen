@@ -108,7 +108,15 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   passes (the only one that changes the picture), `FSR_SEQ=luma` the flow's first pass alone; `mv` and `in` run no
   FSR pass and capture the game's motion vectors and depth (`mv`: read several ways, with a window of both frames;
   `in`: with both frames whole, the inputs for FSR's passes on the PC), and `FSR_PAD_MIB` adds unused memory to
-  `in` to try a larger pool cut. `FSR_SEQ=fg` is FSR's complete interpolation (optical flow, all ten
+  `in` to try a larger pool cut. `FSR_SEQ=tri` (no FSR pass either; SDR only, the vectors are the scan's) captures three
+  consecutive frames k-1, k, k+1 whole with the vectors and depth of k and k+1, for the lab's skip-frame scenes with a real
+  truth (`bin/lab convert tri <folder> --manifest out/fsrtest_tri_manifest.json` in ~/ps5-framegen-testlab): every list ends
+  with a one-slot ring (its previous frame, its vectors and depth, rows 1072..1087 of its current frame and the ring's older
+  strip, its number) that the capture list copies before writing its own; `tri_stamp.comp` numbers every list on the GPU,
+  the "game only" ones too. The proof: numbers k-1, k, k+1 in a row and each strip equal to the next frame's rows (a flip
+  with no list at all only the strips see). 206 MiB, a 256 MiB cut; not run on the console yet. `check-tri.py --selftest`
+  (the kernel on lavapipe, the build's own pass table replayed in numpy with three faults), `--replay` writes a dump the lab
+  takes; `check-mv.py` reads a `tri` capture too, the lab's gate (stream-measure.md, "Three consecutive frames for the lab"). `FSR_SEQ=fg` is FSR's complete interpolation (optical flow, all ten
   interpolation passes with the pyramid atlas, four clears; 222 MiB, a 256 MiB cut; SDR only, `lista_ib` off):
   it runs on the console (below). Its pass list is generated from `fichain.py`'s
   (`fgcap.py`), `FSR_CAP`/`FSR_WIN` choose the captured stages and window (`FSR_WINY`: the window's top render row), and `check-fg.py <folder> <manifest>`

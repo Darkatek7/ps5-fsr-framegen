@@ -1,0 +1,46 @@
+#version 450
+// SPDX-License-Identifier: GPL-3.0-or-later
+// FSR_SEQ=tri of tools/fsr/sequence.py (stream-measure.md, "Three consecutive frames for the lab (FSR_SEQ=tri)"): the
+// list numbers that tell a capture's three frames come from three lists in a row. A counter kept on the GPU, in the
+// style of pair_stamp.comp: twelve dwords of state in a constant slot bound as a storage buffer, written by lane 0 only.
+// Three passes in every list, one op each (push dword op):
+//   0 count     first in the list: n = s[0] + 1 is this list's number; s[cnt] counts the kind of list. It runs in
+//               frame generation's lists (mode 2, cnt 1) and in the "game only" lists (mode 4, cnt 2), so a list
+//               without the ring write between two others shows as a gap in the numbers.
+//   1 ring      last in the list, after the ring's images: the ring's two stamps move, the newest to the older place,
+//               and this list's number becomes the newest. They live in the stamps image (its second row), not in
+//               the constant slot: a re-upload of the constants starts the count again at 1 and leaves the ring's
+//               numbers as they were, so the capture after it reads a gap.
+//   2 capture   in the capture section, before this list's ring write: the record the PC reads, in the stamps image's
+//               first row from dword at: list k (the ring's newest), list k + 1 (this list), list k - 1 (the ring's
+//               older), the frame generation lists and "game only" lists counted, the tag, and the strip's first row
+//               and rows as the sequence put them (y | rows << 16).
+// The stamps image is a linear R32UI image of ours through a raw buffer binding. Built by tools/fsr/build.py (group
+// "hc") into out/fsr/tri_stamp.*; tools/fsr/check-tri.py --selftest runs it on lavapipe against its model.
+layout(local_size_x = 32) in;                    // one wave; lane 0 does the work (no TG_SIZE, no barrier)
+// state, dwords: 0 n (every list counted), 1 frame generation lists, 2 "game only" lists, 3..11 unused (zero)
+layout(std430, binding = 0) coherent buffer State { uint s[12]; } st;
+// stamps: the capture record at dword at, the ring's two numbers at dword ring (newest) and ring + 1 (older)
+layout(std430, binding = 1) coherent buffer Stamps { uint o[]; } sb;
+// six push dwords, every one used (hud_window.comp says why): the op, the state word a count adds to, where the
+// capture record and the ring's numbers lie in the stamps image, the tag and the strip's place
+layout(push_constant) uniform Params { uint op, cnt, at, ring, tag, strip; } pc;
+
+void main() {
+	if (gl_LocalInvocationID.x != 0u) return;
+	if (pc.op == 0u) {
+		st.s[0] = st.s[0] + 1u;
+		st.s[pc.cnt] = st.s[pc.cnt] + 1u;
+	} else if (pc.op == 1u) {
+		sb.o[pc.ring + 1u] = sb.o[pc.ring];
+		sb.o[pc.ring] = st.s[0];
+	} else {
+		sb.o[pc.at] = sb.o[pc.ring];
+		sb.o[pc.at + 1u] = st.s[0];
+		sb.o[pc.at + 2u] = sb.o[pc.ring + 1u];
+		sb.o[pc.at + 3u] = st.s[1];
+		sb.o[pc.at + 4u] = st.s[2];
+		sb.o[pc.at + 5u] = pc.tag;
+		sb.o[pc.at + 6u] = pc.strip;
+	}
+}

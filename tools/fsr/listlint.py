@@ -530,13 +530,19 @@ def selftest(d, man):
     i_img = next((i for i, p in enumerate(d['passes']) if p['mode'] == 2 and 'T' in p['type'] and all(r >= 0 for r in p['ref'])),
                  None)
     if i_img is None:                                     # (a capture of other stages has no rawmvf): binding 0 an image of ours
-        i_img = next(i for i, p in enumerate(d['passes']) if p['mode'] == 2 and p['type'][0] in 'TI' and p['ref'][0] >= 0 and
-                     p['type'] != p['type'][::-1])
+        i_img = next((i for i, p in enumerate(d['passes']) if p['mode'] == 2 and p['type'][0] in 'TI' and p['ref'][0] >= 0 and
+                      p['type'] != p['type'][::-1]), None)
+    b_img, i_rev = 0, i_img                               # the binding the descriptor faults go to, the pass whose types are swapped
+    if i_img is None:                                     # FSR_SEQ=tri, in, mv: images of ours only in boxcopy ("II") and as rawmvf's target
+        i_img, b_img = next((i, b) for i, p in enumerate(d['passes']) if p['mode'] == 2
+                            for b, (c, r) in enumerate(zip(p['type'], p['ref'])) if c in 'TI' and r >= 0)
+        i_rev = next(i for i, p in enumerate(d['passes']) if p['mode'] == 2 and p['type'] != p['type'][::-1])
+    long_op = 0x40 if any(q == 0x40 for o, q, w in P) else 0x3c   # FSR_SEQ=tri, in, mv: no COPY_DATA in their lists
     def tword(i, b):                                      # word index of binding b of pass i, list variant 0
         off, _ = table_layout(d['passes'][i]['type']); return (i * tsz + off[b]) // 4
     faults = {
         'a header one dword short': lambda x: x['lists'][0]['words'].__setitem__(first(0x49), words[first(0x49)] - (1 << 16)),
-        'a header one dword long': lambda x: x['lists'][0]['words'].__setitem__(first(0x40), words[first(0x40)] + (1 << 16)),
+        'a header one dword long': lambda x: x['lists'][0]['words'].__setitem__(first(long_op), words[first(long_op)] + (1 << 16)),
         'a list one word short': lambda x: x['lists'][0]['words'].pop(),
         'an unknown opcode': lambda x: x['lists'][0]['words'].__setitem__(first(0x46), (words[first(0x46)] & ~0xff00) | (0x2d << 8)),
         'RELEASE_MEM outside the allocation': lambda x: x['lists'][0]['words'].__setitem__(first(0x49) + 4, 0),
@@ -548,10 +554,11 @@ def selftest(d, man):
         # boxcopy, a 256-byte kernel 0, out of the list's start)
         'a dispatch of another kernel': (lambda o: lambda x: x['lists'][0]['words'].__setitem__(o, (x['lists'][0]['words'][o] + 1) & 0xffffffff))(
             next(o + 2 for o, q, w in P if q == 0x76 and w[1] == (0xb830 - 0xb000) // 4)),
-        'an image descriptor with base 0x20000': lambda x: (x['tables'].__setitem__(tword(i_img, 0), 0x200), x['tables'].__setitem__(tword(i_img, 0) + 1, x['tables'][tword(i_img, 0) + 1] & ~0xff)),
-        'an image descriptor of another size': lambda x: x['tables'].__setitem__(tword(i_img, 0) + 2, x['tables'][tword(i_img, 0) + 2] ^ (1 << 14)),
-        'a pass whose bindings differ from its kernel': lambda x: x['passes'][i_img].__setitem__('type', x['passes'][i_img]['type'][::-1]),
+        'an image descriptor with base 0x20000': lambda x: (x['tables'].__setitem__(tword(i_img, b_img), 0x200), x['tables'].__setitem__(tword(i_img, b_img) + 1, x['tables'][tword(i_img, b_img) + 1] & ~0xff)),
+        'an image descriptor of another size': lambda x: x['tables'].__setitem__(tword(i_img, b_img) + 2, x['tables'][tword(i_img, b_img) + 2] ^ (1 << 14)),
+        'a pass whose bindings differ from its kernel': lambda x: x['passes'][i_rev].__setitem__('type', x['passes'][i_rev]['type'][::-1]),
     }
+    if not any(q == 0x40 and w[1] & 0xf in (1, 2) for o, q, w in P): del faults['COPY_DATA source unrelocated (no base)']
     if d['lists'][0]['cap'][0]:
         faults['the capture section one word long'] = lambda x: x['lists'][0]['cap'].__setitem__(1, x['lists'][0]['cap'][1] + 1)
     if d['lists'][0]['ov'][0]:

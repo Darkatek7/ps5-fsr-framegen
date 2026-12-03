@@ -4641,3 +4641,63 @@ old game to leave the kernel. The console came up in SDR after its restart, so t
   search 0.53, prepare luma 0.13); clears 0.21; everything of LPZ's own 0.07. The game ran at 34.5 to 35 ms a frame there
   with frame generation on and 33.4 ms with it off.
 
+
+## Three consecutive frames for the lab (FSR_SEQ=tri)
+
+The lab (`~/ps5-framegen-testlab`, README "Step 5") scores a method against a real truth with skip-frame scenes: frames
+k-1 and k+1 in, the game's own frame k as the truth. `FSR_SEQ=tri` captures that from the game: three consecutive frames
+whole, the vectors and depth of k and k+1, and the proof that they are consecutive. No FSR pass runs; the generated frame
+is a copy of the current one, as with `in`. **SDR only**: the vectors are the scan's (-20) through `rawmvf`, the depth
+-21 through `rawdpf`, and in HDR the scan's vectors are gone at the flip (the early copy is not built for `tri`). The
+manifest's `tri` entry says so (`vectors: "scan"`).
+
+### How it works (`sequence.py`'s `tri` branch, `tri_stamp.comp`)
+
+- **A one-slot ring**, written at the end of every frame generation list (mode 2): the list's previous display frame
+  (`tri_ring_frame`), the scan's vectors and depth (`tri_ring_vectors`, `tri_ring_depth`), rows 1072 to 1087 of its current
+  frame (`tri_ring_strip`, before LPZ's boxes are drawn on it) and the strip it held before (`tri_ring_strip_older`).
+- **The capture section** (the capture list, at the flip of k+1, before its own ring write) copies the previous and current
+  frame (k, k+1), the scan's vectors and depth (of k+1), and the ring: frame k-1, the vectors and depth of k, the strips of
+  lists k and k-1. The vectors and depth images are capture images, so they stay RGBA8 words in HDR too; the frames and the
+  strips have the display's format, so a strip is compared with its frame bit for bit.
+- **List numbers on the GPU.** `tri_stamp.comp` (one lane; a model and a lavapipe test in `check-tri.py`) counts every list
+  first thing, frame generation lists and "game only" lists (mode 4: LPZ's menu open, frame generation paused) alike, in a
+  constant slot bound as a storage buffer. The ring write moves the ring's two numbers along, kept in the stamps image, not
+  the slot: a re-upload of the constants (a mode switch) restarts the count at 1 while the ring keeps its numbers. The
+  capture writes the record the PC reads (row 0 of `tri_stamps`): k, k+1, k-1, both list counts, a tag, the strip's place.
+- **What `bin/lab convert tri` requires**: the tag and strip place; numbers k-1, k, k+1 in a row and none 0; the strip of
+  list k equal to frame k's rows and the strip of list k-1 equal to frame k-1's; `check-mv.py` calling `game_vectors` a
+  vector field with the texture's convention (it now takes a `tri` manifest); the vectors of k and k+1 not the same words;
+  the three frames pairwise different; SDR.
+- **What it does not catch:** a flip at which the routine runs no list at all (`mh_live` skips: no stamp moves) is seen only
+  by the strips, and only where rows 1072 to 1087 change between the frames. Evenly spaced flips (run 72's 66.7 ms state)
+  are not checked. The menu's box restore after such a skipped flip leaves an older frame's rectangle in frame k-1: the
+  older strip sees that too.
+- **Rebuilds.** In this build every capture rebuilds the lists (`/data/lpz/fsr_cap_norebuild` is read only by `FSR_CAP=pair`
+  builds, so it is ignored here and harmless). A rebuild rewrites the tables and lists and resets `hist`; images and
+  constants stay, so the ring survives it, and the ring is one set of images for every history variant.
+- **Memory**: ring 55.1 MiB, captures 141.4 MiB, 203.4 MiB of images, a 206 MiB sequence, the 256 MiB cut. Lists 1429
+  words (the game only list 309), 37 passes. The dump is about 205 MB.
+
+### The proof on the PC (2026-12-03)
+
+- The existing builds are unchanged: int18 rebuilt (sha256 d862d6cf..., the same), the normal build (f5df9d52..., the
+  same), int18's manifest and its list lint and lint selftest output the same. `listlint.py` on the `tri` build: ok, and its
+  `--selftest` catches 13 of 13 faults (the COPY_DATA fault is left out: a `tri` list has no COPY_DATA).
+- `check-tri.py --selftest out/fsr-tri`: `tri_stamp` on lavapipe equals its model after each of 28 random ops; the build's
+  own pass table (`lsfg_pipe_ft.h`) replayed in numpy over synthetic frames (boxcopy, rawmvf, rawdpf, tri_stamp exactly; the
+  counter and menu draw junk into their boxes) gives frames k-1, k, k+1 and the vectors and depth of k and k+1 exactly,
+  stamps 6, 7, 8; with a "game only" list between k and k+1 a gap (5, 6, 8); with a flip without a list before k+1 the
+  numbers in a row and strip k wrong; with one before k strip k-1 wrong.
+- `check-tri.py --replay out/fsr-tri <folder> [--fault F] [--hdr]` writes such a replay as `fsr_dump` would. `bin/lab
+  convert tri` took the clean one (stamps 6, 7, 8; check-mv: a vector field, best scale (+1/w, +1/h) of the texture) and
+  refused the others: "not consecutive lists: ring stamp 6, capture stamp 8", the strip of list k, the older strip, and the
+  HDR replay. The scene it made runs in the lab (blend 46.2 mean error, stock FSR 18.5, on uneven synthetic steps).
+
+### On the console (not run)
+
+1. The console in SDR. `/data/lpz/modo_em_teste` deleted. Send `out/lpz_framegen_fsrtest_tri.elf` with the game closed and
+   start the game; wait for frame generation (the toast; `mihawk.txt`).
+2. While the picture moves (the owner driving), create `/data/lpz/capturar`. LPZ's menu closed.
+3. Download `/data/lpz/fsr/` to `out/keep/cap/<name>/`, then delete it on the console (game frames; about 205 MB).
+4. `bin/lab convert tri ~/ps5fgandus/out/keep/cap/<name> --manifest ~/ps5fgandus/out/fsrtest_tri_manifest.json` in the lab.
