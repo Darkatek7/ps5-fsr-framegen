@@ -4104,8 +4104,9 @@ captures, in four of them on the bumper's lower edge and the plate's too, along 
 Where it fires, the field holds a half vector of 0.4 to 3.6 render pixels (median, the car's) in place of the road's 50 to
 93. In run 76's capture 3 the road barely moves (half vectors of 2 render pixels); in capture 5 the car itself slides on
 screen in a turn, 22 render pixels a frame against the road's 56, so it is not "still" by FSR_STILL's ratio of 0.15 and
-the rule stays off: int7's field there. A vehicle that moves on screen at more than 0.15 of the ground's speed (a turn)
-keeps the rim smeared as before. The picture that gives in HDR is not computed: the PC chain would need int8's
+the rule stays off: int7's field there. There was nothing to fix in that field, though: the car is nearer than the road
+that comes out from behind it (view depth 4.1 against 5.0 m where the rule's other conditions hold), so stock FSR keeps
+the car's entries at its rim (below, "In a turn"). The picture that gives in HDR is not computed: the PC chain would need int8's
 other kernels on captures of builds without them. On foot (run 88's int7m captures 3 and 8, with the first int8m's
 manifest) the two kernels differ in no determined cell.
 
@@ -4124,3 +4125,31 @@ render row 1008 (as int7m's, for the band at the screen's bottom); the rim lay a
 int8m is built again with `FSR_WINY=944` (as runs 75 and 76; the window ends at row 1232): images 216.3 MiB, the sequence
 220 MiB in the 256 MiB cut, lists and listlint as before, its kernels equal the first int8m's. Its capture section has had
 no dry run: no capture with its layout exists.
+
+### In a turn: two tries, not taken
+
+Sixteen more chase scenes (2026-12-03, `out/keep/run89/turn-*`; set before any was run): the road at 90 display pixels a
+frame, the vehicle and its shadow sliding by (36, 0), (-20, 10) or (0, -30) a frame (a turn, a turn with braking, the car
+pulling away), or not at all, for each of the four shapes. In the twelve sliding scenes int8 equals int7 in every count
+(the rule is off), in the four others it is int8's gain as before. Pixels more than 24 codes off the mid frame:
+
+- **FSR_STILL=2 with FSR_LIGHTZ** (the mask's still occluder by the projection of its vector, ffx-still2.patch, never
+  judged against a true mid frame before; a group `fisilstill2lz` was built for it): worse than int8 in seven of the
+  twelve (truck at (-20, 10) 57277 -> 74086, hull 18944 -> 38308, car 27588 -> 29849), better in one (motorbike
+  18312 -> 18094), equal in the four with the car pulling away. Not taken.
+- **The covering pixel along its own vector** (a second form of ffx-stillfield.patch: the thing at the target found at
+  t - h(t) and accepted when its vector agrees, with no length ratio): better than int8 in all twelve (hull at (-20, 10)
+  18944 -> 12367, car 27588 -> 21163, truck 57277 -> 52586), equal in the four others. On run 75's and 76's HDR drive
+  captures (the field kernel on the PC, `check-fg.py`'s field_variant) it fired on the road itself, up to 34218 cells (run
+  76 capture 4): the road's own motion differs by about a fifth between rows near the camera, which the synthetic road,
+  moving uniformly, never shows. Bounded so (the cover's motion more than half the writer's half vector apart), it fires
+  where FSR_STILLFIELD=1 does on those captures but misses 10 to 25% of its rim cells (run 76 capture 6: 918 of 7986; run
+  75 capture 3: 801 of 3038), where the lookup along the car's small vector lands on road just below the car's edge. And
+  the one real turn capture (run 76 capture 5) has no rim fault in the field (above: the car nearer than the road behind
+  it), where the synthetic scene always puts the vehicle behind the road. Not taken; the code is in
+  `out/keep/run89/sf2-experiment.diff` (not in the repository).
+
+What the turn scenes do show: the vehicle itself in a turn is still drawn partly as road where it is farther than the road
+coming out from under it (car at (36, 0): 12753 pixels of the car), and whether the game's geometry gives that in a turn
+is open (one capture, where it did not).
+
