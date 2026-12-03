@@ -309,8 +309,10 @@ checkout `~/ps5-mcp`, which holds the console's address). Use its tools, not ad-
   three-byte tables crashed the game at its first call (`App Crash`, reason `0xa0020328`), several runs in a row;
   `tools/fsr/uphook.ld` now refuses a routine with `.rodata`. A host test with an execute-only mapping shows it.
 - **LPZ's mode guard.** When the game dies within 15 s of a mode's start, `/data/lpz/modo_em_teste` stays and the
-  next start falls back to mode 0 and says so in the log ("mode guard: ... falling back to mode 0"). Delete the file
-  before a test run, or the build under test is not what runs.
+  next start falls back to mode 0 and says so in the log ("mode guard: ... falling back to mode 0"). In the FSR test
+  build (since 2026-12-03) it falls back to nothing: that session runs without frame generation ("mode guard: ... no
+  frame generation in this session", and a toast), and the start after it tries again. Delete the file before a test
+  run, or the build under test is not what runs.
 - `ps5_klog` returns only the last few hundred lines of a window: to have the lines before a crash, record
   10-second slices back to back from the launch on.
 
