@@ -4298,3 +4298,39 @@ rule's side of the middle) lost the turn and the truck (44056, 33335). The kerne
 5744 (car140). On the console (int12m, HDR, at the deck at night): armed at t=36, the list 6.2 to 6.4 ms, one capture
 while turning with `pxl` equal to int12's kernel in 99.997% (int11's 99.03%), the other stages ok (`gfield` inconclusive
 by the window's margin, as in run 91).
+
+### Held-out checks of int12, and the night metric corrected (run 92, PC)
+
+The night measure counted pixels moved off by float rounding: X is rounded to a code, so a pixel 16 codes off stayed at
+16.00000002 and counted as "made off" (capture 4's 231 to 232 in every variant: at 229 of them |X - O| was 0). With half
+a code of margin, made off on run 90's night captures: int9 1150 (capture 3) and 193 (capture 1); int10 0 and 4; int12 0
+and 95, every other night capture 0 or 1, every day capture 0. The figures above ("70", "244", "344") are the old count.
+
+Vehicle scenes int12's constants were not chosen on (`tpv.py` with the vehicle farther, D2 0.011, and the shadow sliding
+with it; `out/keep/run92/heldout.sh`), pixels over 8 / over 24 codes, int8 -> int10 -> int12:
+
+| scene | int8 | int10 | int12 |
+|---|---|---|---|
+| boat, 140 px, still | 30065 / 8149 | 22338 / 6815 | 18551 / 6510 |
+| boat in a turn (-20, 10 slide) | 108315 / 18944 | 107573 / 20865 | 108160 / 21944 |
+| car, 60 px, sliding 6 px | 42282 / 21082 | 38375 / 19942 | 37706 / 20885 |
+| car, diagonal, sliding 4, -3 | 30899 / 12880 | 25900 / 12632 | 25837 / 12696 |
+| car in a turn (36 px slide) | 95291 / 26775 | 86284 / 27345 | 82105 / 27538 |
+| truck, diagonal, sliding | 87946 / 42666 | 75201 / 40507 | 74930 / 40032 |
+| truck in a turn | 166484 / 63497 | 152905 / 59806 | 149390 / 58612 |
+| motorbike, diagonal, sliding 6 px | 29913 / 14524 | 22462 / 8953 | 19905 / 9210 |
+
+Over 8 codes int12 is the best of the three everywhere but the boat in a turn (int10 by 0.5%); over 24 codes it gives
+back up to 950 pixels against int10 in four scenes. Without the overrule where FSR took the other side's sample (GX):
+the boat in a turn 103836 / 21233, truck140 10698 / 328 (int12 10583 / 221), the rest within 0.3%. On run 69's eight on-foot
+captures and run 62's six drives (int8's chain output, `negpxl.py`; no true frame) int12 changes more pixels by over 64
+codes than int10 (railing-2 539 against 0, beach-1 200 against 18; GX 317 and 63), in places where the picture is already
+FSR's own mess (a railing at a fast turn, foliage), no change visible in the crops; drive-1's largest change is on the
+minimap, which the PC chain has no HUD layer for. Not changed on the console: GX is the candidate if the owner sees
+something at a railing or in foliage.
+
+A one-sided form (`ONE`, where FSR keeps one frame, the sample's colour scaled by the frames' light ratio between the
+pixel and the sample, both frames agreeing) brought back 3240 / 1305 / 620 pixels of int8's own night patches (captures 1,
+3, 4) and fewer made off, but cost 3% on the on-foot scenes (h61 595509 -> 612340, sh61, nf36 alike, at the fence edges
+and the silhouette); a gate on the current depth at the pixel and at the sample (log ratio 0.15 or 0.05) did not change
+that harm at all. Dropped.
