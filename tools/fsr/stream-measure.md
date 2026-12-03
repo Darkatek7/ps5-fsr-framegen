@@ -3986,6 +3986,6 @@ the stored values, ln(l + 0.02), 16 x 16 display blocks): on run 62's six SDR dr
 scored on; the slide itself has no such threshold. On foot (run 88, captures 6 to 8, a near railing at dusk at a fast
 turn, `out/keep/png/run88-int7m-8-wide.png`: previous / int6 / int7 with the differing pixels outlined / current) the two
 kernels differ in a few patches of sky between the posts, both pictures there are inpainted guesses, and neither is
-visibly better; the railing's torn posts and doubled fragments at that speed are the same in both (stock FSR's limit
-beside near silhouettes). The 5-pixel slide and the 0.35 were chosen on the six SDR captures of one vehicle they are
+visibly better; the railing's torn posts and doubled fragments at that speed are the same in both (not compared with
+stock FSR or a build without the light rule and the edge field here). The 5-pixel slide and the 0.35 were chosen on the six SDR captures of one vehicle they are
 scored on.
