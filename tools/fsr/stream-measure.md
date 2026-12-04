@@ -5742,9 +5742,11 @@ interpolates as scene (no layer; on the console `FSR_HUD=layer` leaves it alone)
   `pxl_apply_rgb_hud_ov_mv`, listlint ok (20 faults injected, each caught). `out/lpz_framegen_fsrtest_int20lmv.elf`,
   `out/fsrtest_int20lmv_manifest.json`, kernels `out/fsr-int20lmv/`.
 - The kernels the lab scored (`fi_interpolate_lightz_slide_mv`, `pxl_apply_band_mv` of the tuning build) are the merged
-  tree's, SPIR-V byte for byte. The console's `fi_interpolate_atlas_hudfall_lightz_slide_mv_hc` and
-  `pxl_apply_rgb_hud_ov_mv` were not compared with them on lavapipe (`check-same.py hudcoarse` and `pxsplit` show it for
-  the kernels without `_mv`), and `check-fg.py`'s path with `lightmv` has not judged a capture.
+  tree's, SPIR-V byte for byte. The cheaper forms the console runs compute what the unsplit `_mv` kernels compute:
+  `check-same.py pxsplit` (18 fuzz cases, tri-tri-d03 and cap-run52-walk) and `hudcoarse` (the same two scenes, the
+  chain's HUD and one more) with `LSFG_FSR_DIR` on a copy of int20lmv's kernels where each `_mv` kernel stands under the
+  name the check runs, IDENTICAL in every case (the step rule changed 0 to 104 pixels in the 8-px fuzz cases, 3.4
+  million in the fuzz). `check-fg.py`'s path with `lightmv` has not judged a capture.
 
 ### What is left, and what it would need
 
