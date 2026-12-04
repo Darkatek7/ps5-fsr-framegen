@@ -246,7 +246,28 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   0.93 -> 0.55 turning (the need pass 0.23 / 0.42, about twice its estimate; the list 6.14 / 7.13 against int22mp's 6.45 /
   7.14), one capture at a turn `placeneed` ok (0 of the PC's blocks missing), `placemean` inconclusive (704 blocks, 100% by
   the rule), `place` ok; while driving it may cost from about 0.3 ms less to 0.1 ms more than int22 (16 to 64% of the
-  blocks marked, not measured), so int22 stays the play build; "Only the blocks the apply reads (FSR_PLACEGATE=1)" in stream-measure.md. `FSR_PLACE=1` (with `FSR_SEQ=fg`, with `FSR_HUD=layer` also
+  blocks marked, not measured), so int22 stays the play build; "Only the blocks the apply reads (FSR_PLACEGATE=1)" in stream-measure.md.
+  `FSR_STILLLAND=1`, `2` or `3` (with `FSR_STILLFIELD=1`; 2026-12-04, PC only, not run on the console):
+  `ffx-stillland.patch` on top of `ffx-stillfield.patch`, against the followed vehicle's plate whose lower edge a fast turn
+  draws stepped, with a block of another shade below. `FSR_STILLFIELD`'s still test looks at the target texel, where in a
+  turn (the vehicle sliding by about 0.1 of the road's motion) the current frame already shows road, and its colour test
+  (0.06) is absolute. The still thing is now the current frame's texel at the place the surface had in the previous frame.
+  Bit 1 (`StillFieldLands`): no primary entry on a target onto which that still texel's own half vector lands, unless it is
+  clearly farther. Bit 2: a relative colour test (the previous frame there more like the still thing, moved by its own
+  vector, than like the surface). Kernels `fi_game_motion_vector_field_edgefield_stillfield_land<k>[_ov]` (build.py's
+  `fiefsl<k>[ov]`), the same bindings. On the PC with int22's chain, one pickup, a stand-in kept image for `FSR_PREVZ=6`:
+  run 90's HDR capture 7 the plate 4.00 -> 3.73 codes (lowest third 5.43 -> 4.62), capture 6 2.30 -> 2.23; run 62's drive-4
+  the band at the plate's lower edge 4.57 -> 1.33, drive-1 11.39 -> 8.03, the other drives within 0.07 (drive-6 159 pixels
+  changed, as many nearer as farther); the lab's chases (pixels over 24 codes, nine scenes a shape) car 105560 -> 47399,
+  motorbike 50466 -> 27028, truck 274575 -> 73617, boat 111820 -> 63906, up to 230 a scene worse where the vehicle slides
+  (boat-140-s6); on foot bit for bit or a few pixels (sky-r2 84). Bit 1 does most of it. int22 rebuilt byte for byte with the
+  patch in; the integrated kernels equal the prototype's on lavapipe (`_ov` too, with no box); `field_variant` tells
+  `_land<k>` from `_stillfield` (cells where they differ left out of `gfield_model`); listlint and its 20 faults on both
+  builds. Static cost: 64 VGPRs (48), 16 waves either way, inverse throughput +17%: estimated +0.03 to 0.09 ms standing and
+  +0.05 to 0.15 turning (the field pass 0.52 / 0.76 ms in int23mp). int24 (int22 + `FSR_STILLLAND=3`) and int24m
+  (`FSR_CAP=pair,gfield,interp FSR_WIN=640x256 FSR_WINY=960`, 219.8 MiB; take its capture in a turn while driving, with
+  `fsr_cap_norebuild`, and judge it with `LSFG_FSR_DIR=out/fsr-int24m`) are built; "The plate's lower edge in a turn
+  (FSR_STILLLAND)" in stream-measure.md. `FSR_PLACE=1` (with `FSR_SEQ=fg`, with `FSR_HUD=layer` also
   `FSR_HUDPREV=1`; int19 is int18 plus it, built 2026-12-03, not run on the console): `pxl_place.comp` after `pxl_apply`.
   `pxl_place_mean` keeps the surface layer's light (a still vehicle's or character's own pixels left out) of the previous,
   current and generated frame per 4 x 4 and 16 x 16 block, in `pxl_mean`'s memory; `pxl_place` relights FSR's picture with
