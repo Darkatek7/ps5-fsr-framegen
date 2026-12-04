@@ -5792,3 +5792,15 @@ by the rule), `place` ok (518488 pixels, every one equal), the rule firing on no
 were compared there. What would cut the mean pass further is not computing it where no pixel's zone and depth test can
 need it (a map of the blocks the apply reads, from a pass of the apply's first tests); that changes `place4` and
 `place16` outside those blocks, so it is not an exact swap and is not built.
+
+**Frame generation on and off in one session** (int22mp, run 88's method, the same place by day; on first, then
+`fsr_copy_off`, which sets the kill switch, so a second on phase needs the payload again). Lines wholly inside a part:
+
+| | stand | turn (twelve 8-second turns) |
+|---|---|---|
+| ON game time | 33.3 to 33.4 ms, 5 to 23% late | 34.7 ms, 44% late (the list 7.1 to 7.2 ms, with the profile's clocks) |
+| OFF game time | 33.3 to 33.4 ms, 23 to 25% late | 33.3 to 33.4 ms, 18 to 22% late |
+
+Standing the list costs the game nothing measurable, as in run 88; turning it costs about 1.3 ms a frame, where int7
+cost 2.2 (run 88: 35.6 against 33.4 ms). int22's list is the cheapest of the combined builds so far, and the game is
+still at its budget while the camera turns.
