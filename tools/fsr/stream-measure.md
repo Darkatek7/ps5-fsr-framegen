@@ -5397,3 +5397,9 @@ the first of the capture section (listlint `--diff`).
   texels flipped fails `placemean` only (rule 96.70%). `place` stays ok under a `placemean` fault: each stage is judged
   on the console's own inputs.
 - Not shown: anything on the console; the HUD layer inside the window while driving (the kernels without it are judged).
+- **After the merge with int19h's HDR kernels** (dfaf2a5): the place kernels bind LPZ's UI buffer, which `check-fg.py`
+  takes as held (fichain sets word 2 by `--hdr`, as `g_hdr` does on the console). int20 865ada9655dc (2606 list words) and
+  int20m 79f0ddfc6298 (3566, 220.0 MiB) rebuilt from it, listlint ok. drive-4 `--hdr` through int20m's manifest: `place4`
+  and `place16` by the rule 100% (40608 / 2244), `placeout` 100% equal on 574499 pixels; the `placemean`, `placeflag` and
+  `place` faults fail their own stage. The selftest's `ofodd` fault fails no stage with this capture plan (no `flow`
+  stage is captured), so the selftest as a whole reports it.

@@ -364,6 +364,7 @@ def run_stage(rec, stage, cap, counters, fill, kernel=None):
         elif isinstance(v, str): bound.add(v)
     if stage in ('placemean', 'place'):                   # FSR_PLACE=1: a binding the stage's items do not hold (one added to
         held = {fgcap.ITEMS[n][0] for n in d['inputs'] + d['outputs']}   # pxl_place.comp later) must not be read as zeros
+        held.add('ui')                                    # LPZ's UI words: word 2 is g_hdr on the console, fichain's hdr (--hdr) here
         assert bound <= held, 'stage %s: %s binds %s, which no item of the stage holds (fgcap.PLACE*_STAGE, ITEMS)' % (
             stage, e['name'], ', '.join(sorted(bound - held)))
     for n in bound:                                       # what the pass reads and the capture does not have: 0 (the
