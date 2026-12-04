@@ -5782,7 +5782,7 @@ bars (F 5.79 against 5.32, int17 6.17).
   (the same two scenes, the chain's HUD and one more) `fi_interpolate_hudfall_lightz_slide_mv_hc` behind `hud_coarse`
   equal to `fi_interpolate_hudfall_lightz_slide_mv`: IDENTICAL in every case (the step rule changed 0 to 104 pixels in
   the 8-px fuzz cases, 3.4 million in the fuzz). Those two `fi_interpolate` kernels are the PC's, without the atlas, as
-  in int20's own proof; the console runs the `_atlas_` ones. `check-fg.py`'s path with `lightmv` has not judged a
+  in int20's own proof; the console runs the `_atlas_` ones. `check-fg.py`'s path with `lightmv` has judged no console
   capture; on int20lmv's manifest its record and chain options both name it and the kernels they record are in the
   build's folder.
 
@@ -5795,44 +5795,48 @@ bars (F 5.79 against 5.32, int17 6.17).
 | int22lmv | `FSR_LIGHTMV=1 FSR_CAP=pair` | d77100249210 | 2606 (int22's) | 208 MiB | ok, 20 faults caught |
 | int22lmvm | `FSR_LIGHTMV=1 FSR_CAP=pair,interp FSR_WIN=576x288 FSR_WINY=944` | f7b4d88ef961 | 3350 | 222 MiB | ok, 20 faults caught |
 | int22plate | `FSR_CAP=pair,interp FSR_WIN=576x288 FSR_WINY=944` | c74b993712e2 | 3350 | 222 MiB | ok, 20 faults caught |
+| int22placef | `FSR_CAP=pair,place FSR_WIN=576x288 FSR_WINY=944` | 70309e544530 | 3458 | 214 MiB | ok, 20 faults caught |
 
 The plate window: render (864, 944) 576 x 288, display (1440, 1568) 960 x 496, which holds every plate of runs 75, 76
 and 90 (display x 1560 to 2260) and the road below it. Run 90's window (1152 x 288) does not fit beside `FSR_PLACE`:
 231.9 MiB of images with `disocc` captured, 226.6 without, 220 the limit. And with `FSR_PREVZ=6` check-fg judges the
-stage `disocc` only with `FSR_CAP=prevz`; `interp` captures the mask it reads as an input. Manifests
-`out/fsrtest_int22lmv*_manifest.json`, `out/fsrtest_int22plate_manifest.json`, kernels `out/fsr-int22lmv*/`,
-`out/fsr-int22plate/`.
+stage `disocc` only with `FSR_CAP=prevz`; `interp` captures the mask it reads as an input. `interp` is
+`fi_interpolate`'s picture, before `pxl_apply`, `pxl_band` and `pxl_place`, which act where part 2 is; `place` holds the
+picture before `pxl_place` (`placein`) and the final one (`placeout`), what the screen shows at the plate. Both together
+do not fit (`interp,place` 224.5 MiB at 576 x 288, 220.6 still at 480 x 232), nor does `pxl` (it adds 5 MiB to the
+chain: 226.2 MiB with `pair,pxl`). Manifests `out/fsrtest_<build>_manifest.json`, kernels `out/fsr-<build>/`.
 
-- `check-fg.py --selftest` through int22lmvm's manifest on run 69's run-1 and sky-l1 (`in` captures, SDR): the clean
-  capture passes (`interp` 100% equal). With `FSR_VARIANT_DIR` on a folder holding int22's `fi_interpolate_lightz_slide`
-  under the `_mv` name (`out/var-int22-as-mv`) it tells the kernels apart: where they differ (2870 and 544 pixels of the
-  window) the capture equals the `_mv` kernel in 100% and int22's in 0%. Through int22plate's manifest the other way
-  round (`out/var-mv16`, the `_mv` kernel under int22's name): 2870 pixels, int22's 100%. The selftest's fault for
-  `interp` lies at display rows 720 to 990, outside this window, so it is not caught there. On the owner's capture of
-  either build check-fg says which kernel the console ran and dumps what the other would have drawn on the same inputs
-  (`FSR_VARIANT_DUMP`).
+- `check-fg.py --selftest` through int22lmvm's manifest on run 69's run-1 and sky-l1 (`in` captures, SDR) and on run-1
+  with `--hdr`: the clean capture passes (`interp` 100% equal). With `FSR_VARIANT_DIR` on a folder holding int22's
+  `fi_interpolate_lightz_slide` under the `_mv` name (`out/var-int22-as-mv`) it tells the kernels apart: where they
+  differ (2870 and 544 pixels of the window) the capture equals the `_mv` kernel in 100% and int22's in 0% (HDR: 5022
+  pixels, the same). Through int22plate's manifest the other way round (`out/var-mv16`, the `_mv` kernel under int22's
+  name): 2870 pixels, int22's 100%. The selftest's fault for `interp` lies at display rows 720 to 990, outside this
+  window, so it is not caught there. Through int22placef's manifest, SDR and `--hdr`: the clean capture passes
+  (`placeout` 100% equal) and the fault for `place` fails its stage. On the owner's capture of either build check-fg
+  says which kernel the console ran and dumps what the other would have drawn on the same inputs (`FSR_VARIANT_DUMP`).
 
 ### What is left, and what it would need
 
 - **The plate's lower edge while driving** (part 2) is shown on int8's and older builds' HDR captures only; in run 90's
   fast ones it is in the generated frame, and it is the same with FSR_LIGHTMV (`h_variant.png`, the block at the plate's
-  lower right). What settles it for int22: int22plate's captures (or int22lmvm's) while the owner drives and turns
-  behind the pickup, taken with `/data/lpz/fsr_cap_norebuild`. If it is still there, the lever run 92 found is a
-  rejection of the previous frame there (its oracle on capture 7); `FSR_STILLFIELD` in a form for turns was tried ("In a
-  turn") and fired on the road. Whole-frame captures (`FSR_SEQ=in` or `tri`) of such a drive would make it a lab scene.
-- **The softness** (part 3) is stock FSR's. A sharper colour fetch in `fi_interpolate` (a 4 x 4 Catmull-Rom on both
-  frames in place of one bilinear tap each, on a pass of 2.1 to 2.7 ms), or a sharpening of the generated frame where
-  FSR keeps both samples (LPZ's `rcas.comp`, FSR 1's RCAS, already sharpens MihawkGen's frames), aimed at the mean
-  sharpness of the two real frames. Neither is built or measured.
-- **FSR_LIGHTMV is a trade, not a default.** In HDR it removes a thin bar at the plate's edge in some generated frames
-  (1 to 2% of the plate in run 90's captures) and leaves parts 2 and 3 as they are. Where the road under the vehicle
-  moves less than 32 px a frame (starting, stopping, crawling) it gives back part of int17's cure of the still shadow:
-  at 12 px the shadow's pixels over 8 codes four times int17's, still a third of stock's. In SDR, and for a plate in a
-  dark recess as on the lab's car, it removes most of what the light rules did to the plate. Its cost on the GPU: the
-  same registers (64 VGPRs), 24 and 44 bytes more code in `fi_interpolate` and `pxl_apply`, no binding and no list word
-  more; not measured, and not run on the console.
-- One vehicle with a truth (the lab's car, three triples) and one with console pairs (the pickup, six SDR pairs and
-  fifteen HDR windows).
+  lower right). What settles it for int22: int22placef's captures (the final picture at the plate) while the owner
+  drives and turns behind the pickup, taken with `/data/lpz/fsr_cap_norebuild`, LPZ's counter off and its menu closed;
+  int22plate's (or int22lmvm's) for `fi_interpolate`'s picture and the kernel comparison. If it is still there, the
+  lever run 92 found is a rejection of the previous frame there (its oracle on capture 7); `FSR_STILLFIELD` in a form
+  for turns was tried ("In a turn") and fired on the road. Whole-frame captures (`FSR_SEQ=in` or `tri`) of such a drive
+  would make it a lab scene. - **The softness** (part 3) is stock FSR's. A sharper colour fetch in `fi_interpolate` (a 4
+  x 4 Catmull-Rom on both frames in place of one bilinear tap each, on a pass of 2.1 to 2.7 ms), or a sharpening of the
+  generated frame where FSR keeps both samples (LPZ's `rcas.comp`, FSR 1's RCAS, already sharpens MihawkGen's frames),
+  aimed at the mean sharpness of the two real frames. Neither is built or measured. - **FSR_LIGHTMV is a trade, not a
+  default.** In HDR it removes a thin bar at the plate's edge in some generated frames (1 to 2% of the plate in run 90's
+  captures) and leaves parts 2 and 3 as they are. Where the road under the vehicle moves less than 32 px a frame
+  (starting, stopping, crawling) it gives back part of int17's cure of the still shadow: at 12 px the shadow's pixels
+  over 8 codes four times int17's, still a third of stock's. In SDR, and for a plate in a dark recess as on the lab's
+  car, it removes most of what the light rules did to the plate. Its cost on the GPU: the same registers (64 VGPRs), 24
+  and 44 bytes more code in `fi_interpolate` and `pxl_apply`, no binding and no list word more; not measured, and not
+  run on the console. - One vehicle with a truth (the lab's car, three triples) and one with console pairs (the pickup,
+  six SDR pairs and fifteen HDR windows).
 
 ## Cheaper place passes (FSR_PERF3=1)
 
