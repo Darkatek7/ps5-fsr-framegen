@@ -5584,7 +5584,8 @@ Measured on the PC (2026-12-04), nothing run on the console. Three parts, of whi
 block light that takes the plate's own content for light that stands still (strong in SDR, in HDR a thin bar at the
 plate's edge); the plate's lower rim and the road under it drawn wrong, stock FSR's fault that int17's rules cure on run
 62's pairs but that is still in run 90's fast HDR captures of int8 (int18 not captured there); a generated plate a few
-per cent softer than both real frames around it (every chain, stock included).
+per cent softer than both real frames around it (every chain, stock included). FSR_LIGHTMV costs where the road under a
+vehicle moves slower than 32 px a frame: a candidate, not a default ("What is left").
 
 ### Where and how it was measured
 
@@ -5745,6 +5746,27 @@ FSR_LIGHTMV leaves FSR's blend; by eye the same or cleaner in each of the eight 
 of run 38's in4 and run 62's drive 5 lie on the HUD, which the lab's chain interpolates as scene (no layer; on the
 console `FSR_HUD=layer` leaves it alone).
 
+**Where the road under the vehicle is slow, FSR_LIGHTMV costs.** No scene above had the road under a vehicle inside the
+ramp (the chase scenes 60 px a frame and more, the drives' F pairs 180 to 400). Five more from `lab.synth`'s presets
+with another road speed (written to the worktree's `out/scenes-slow/`, not into the lab's scenes): pixels more than 8 /
+24 codes off the exact mid frame in the shadow region, and the whole frame's change against int17:
+
+| scene (road a frame) | stock | int17 | int17 + FSR_LIGHTMV | whole frame, FSR_LIGHTMV - int17 |
+|---|---|---|---|---|
+| chase-car-12-s0 (12 px) | 15755 / 4014 | 1160 / 39 | 5077 / 800 | +6613 / +1336 |
+| chase-car-24-s0 (24 px) | 33895 / 12188 | 2199 / 30 | 3291 / 149 | +1165 / +118 |
+| chase-truck-30-sx (30 px, sliding) | 69489 / 22834 | 8293 / 154 | 8864 / 152 | +648 / -39 |
+| night-car-30 (30 px) | 43172 / 16481 | 8291 / 83 | 7842 / 84 | -452 / +1 |
+| chase-car-40-s0 (40 px) | 51479 / 2141 | 1586 / 6 | 1586 / 6 | +2 / +5 |
+
+Below 32 px a frame the ramp gives back part of what the slide and the step rule do for a shadow standing still on a
+slow road: at 12 px, where both are off, the shadow's pixels over 8 codes go from int17's 1160 to 5077 (stock 15755),
+and its silhouette band and the rest of the road lose as well. A ramp on the pixel's own motion cannot tell a plate that
+moves 20 px with its vehicle from a road that moves 20 px under it. A road that slow is a vehicle starting, stopping or
+crawling; on the drives it moves 180 to 400 px a frame. With the ramp 12:24 (`out/fsr-lmv12_24`) chase-car-24-s0 and
+chase-truck-30-sx equal int17 in every region and chase-car-12-s0 is as with 16:32; on d03's plate it keeps more of the
+bars (F 5.79 against 5.32, int17 6.17).
+
 ### Builds (out/ of the worktree, not run on the console)
 
 - int18 rebuilt from the tree with FSR_LIGHTMV wired in (not set): `d862d6cfabc7...`, int18 byte for byte; the normal
@@ -5764,21 +5786,51 @@ console `FSR_HUD=layer` leaves it alone).
   capture; on int20lmv's manifest its record and chain options both name it and the kernels they record are in the
   build's folder.
 
+- After the merge of 647ee94 (`FSR_PERF3`): int22 (int18 + `FSR_PXSPLIT=1 FSR_HUDCOARSE=1 FSR_PLACE=1 FSR_PERF2=1
+  FSR_PERF3=1`, `FSR_CAP=pair`) rebuilt `436cd52b11a4`, int22 byte for byte; int18 `d862d6cfabc7` and the normal build
+  `f5df9d5217e7` again.
+
+| ELF (`out/lpz_framegen_fsrtest_*.elf`) | on int22's defines | sha256 (first 12) | list words | sequence | listlint |
+|---|---|---|---|---|---|
+| int22lmv | `FSR_LIGHTMV=1 FSR_CAP=pair` | d77100249210 | 2606 (int22's) | 208 MiB | ok, 20 faults caught |
+| int22lmvm | `FSR_LIGHTMV=1 FSR_CAP=pair,interp FSR_WIN=576x288 FSR_WINY=944` | f7b4d88ef961 | 3350 | 222 MiB | ok, 20 faults caught |
+| int22plate | `FSR_CAP=pair,interp FSR_WIN=576x288 FSR_WINY=944` | c74b993712e2 | 3350 | 222 MiB | ok, 20 faults caught |
+
+The plate window: render (864, 944) 576 x 288, display (1440, 1568) 960 x 496, which holds every plate of runs 75, 76
+and 90 (display x 1560 to 2260) and the road below it. Run 90's window (1152 x 288) does not fit beside `FSR_PLACE`:
+231.9 MiB of images with `disocc` captured, 226.6 without, 220 the limit. And with `FSR_PREVZ=6` check-fg judges the
+stage `disocc` only with `FSR_CAP=prevz`; `interp` captures the mask it reads as an input. Manifests
+`out/fsrtest_int22lmv*_manifest.json`, `out/fsrtest_int22plate_manifest.json`, kernels `out/fsr-int22lmv*/`,
+`out/fsr-int22plate/`.
+
+- `check-fg.py --selftest` through int22lmvm's manifest on run 69's run-1 and sky-l1 (`in` captures, SDR): the clean
+  capture passes (`interp` 100% equal). With `FSR_VARIANT_DIR` on a folder holding int22's `fi_interpolate_lightz_slide`
+  under the `_mv` name (`out/var-int22-as-mv`) it tells the kernels apart: where they differ (2870 and 544 pixels of the
+  window) the capture equals the `_mv` kernel in 100% and int22's in 0%. Through int22plate's manifest the other way
+  round (`out/var-mv16`, the `_mv` kernel under int22's name): 2870 pixels, int22's 100%. The selftest's fault for
+  `interp` lies at display rows 720 to 990, outside this window, so it is not caught there. On the owner's capture of
+  either build check-fg says which kernel the console ran and dumps what the other would have drawn on the same inputs
+  (`FSR_VARIANT_DUMP`).
+
 ### What is left, and what it would need
 
 - **The plate's lower edge while driving** (part 2) is shown on int8's and older builds' HDR captures only; in run 90's
   fast ones it is in the generated frame, and it is the same with FSR_LIGHTMV (`h_variant.png`, the block at the plate's
-  lower right). What settles it for int18: a capture sibling of int18 (or int20lmv) with run 90's window
-  (`FSR_CAP=pair,disocc,interp FSR_WIN=1152x288 FSR_WINY=944`) while the owner drives and turns behind the pickup. If it
-  is still there, the lever run 92 found is a rejection of the previous frame there (its oracle on capture 7);
-  `FSR_STILLFIELD` in a form for turns was tried ("In a turn") and fired on the road. Whole-frame captures (`FSR_SEQ=in`
-  or `tri`) of such a drive would make it a lab scene.
+  lower right). What settles it for int22: int22plate's captures (or int22lmvm's) while the owner drives and turns
+  behind the pickup, taken with `/data/lpz/fsr_cap_norebuild`. If it is still there, the lever run 92 found is a
+  rejection of the previous frame there (its oracle on capture 7); `FSR_STILLFIELD` in a form for turns was tried ("In a
+  turn") and fired on the road. Whole-frame captures (`FSR_SEQ=in` or `tri`) of such a drive would make it a lab scene.
 - **The softness** (part 3) is stock FSR's. A sharper colour fetch in `fi_interpolate` (a 4 x 4 Catmull-Rom on both
   frames in place of one bilinear tap each, on a pass of 2.1 to 2.7 ms), or a sharpening of the generated frame where
   FSR keeps both samples (LPZ's `rcas.comp`, FSR 1's RCAS, already sharpens MihawkGen's frames), aimed at the mean
   sharpness of the two real frames. Neither is built or measured.
-- FSR_LIGHTMV has not run on the console. Its HDR effect is the bar of part 1; in SDR, and for a plate in a dark recess
-  as on the lab's car, it removes most of what the light rules did to the plate.
+- **FSR_LIGHTMV is a trade, not a default.** In HDR it removes a thin bar at the plate's edge in some generated frames
+  (1 to 2% of the plate in run 90's captures) and leaves parts 2 and 3 as they are. Where the road under the vehicle
+  moves less than 32 px a frame (starting, stopping, crawling) it gives back part of int17's cure of the still shadow:
+  at 12 px the shadow's pixels over 8 codes four times int17's, still a third of stock's. In SDR, and for a plate in a
+  dark recess as on the lab's car, it removes most of what the light rules did to the plate. Its cost on the GPU: the
+  same registers (64 VGPRs), 24 and 44 bytes more code in `fi_interpolate` and `pxl_apply`, no binding and no list word
+  more; not measured, and not run on the console.
 - One vehicle with a truth (the lab's car, three triples) and one with console pairs (the pickup, six SDR pairs and
   fifteen HDR windows).
 
