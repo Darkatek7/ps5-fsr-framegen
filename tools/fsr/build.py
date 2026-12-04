@@ -347,7 +347,16 @@ HC_VARIANTS = {'gate_copy_cut': ('gate_copy.comp', ['-DGATE_CUT=1']),   # FSR_CU
                'pxl_place_fast': ('pxl_place.comp', ['-DPLACE_FAST=1']),
                'pxl_place_hud_fast': ('pxl_place.comp', ['-DPLACE_HUD=1', '-DPLACE_FAST=1']),
                'pxl_place_mean_fast': ('pxl_place.comp', ['-DPLACE_MEAN=1', '-DPLACE_FAST=1']),
-               'pxl_place_mean_hud_fast': ('pxl_place.comp', ['-DPLACE_MEAN=1', '-DPLACE_HUD=1', '-DPLACE_FAST=1'])}
+               'pxl_place_mean_hud_fast': ('pxl_place.comp', ['-DPLACE_MEAN=1', '-DPLACE_HUD=1', '-DPLACE_FAST=1']),
+               # FSR_PLACEGATE=1 (with FSR_PERF3=1): pxl_place_need[_hud] marks the 16 x 16 blocks the apply can read in a
+               # list; the *_fast kernels with PLACE_GATE compute the block light only there and run the apply only there
+               'pxl_place_need': ('pxl_place.comp', ['-DPLACE_NEED=1']),
+               'pxl_place_need_hud': ('pxl_place.comp', ['-DPLACE_NEED=1', '-DPLACE_HUD=1']),
+               'pxl_place_need_strict': ('pxl_place.comp', ['-DPLACE_NEED=1', '-DPLACE_NEED_STRICT=1']),   # PC only: check-fg.py
+               'pxl_place_gate': ('pxl_place.comp', ['-DPLACE_FAST=1', '-DPLACE_GATE=1']),
+               'pxl_place_hud_gate': ('pxl_place.comp', ['-DPLACE_HUD=1', '-DPLACE_FAST=1', '-DPLACE_GATE=1']),
+               'pxl_place_mean_gate': ('pxl_place.comp', ['-DPLACE_MEAN=1', '-DPLACE_FAST=1', '-DPLACE_GATE=1']),
+               'pxl_place_mean_hud_gate': ('pxl_place.comp', ['-DPLACE_MEAN=1', '-DPLACE_HUD=1', '-DPLACE_FAST=1', '-DPLACE_GATE=1'])}
 # FSR_NFILL (PC only so far, tools/fsr/ffx-nfill.patch on top of ffx-slide.patch, and pxl_apply.comp's PXL_NFILL): the fill
 # where neither frame is painted because one sample lies off screen and the mask rejects the other (the band below a vehicle
 # the road leaves the screen through). Fill 1 the current frame's own pixel (int18's), 2 the mean of both frames' own pixels

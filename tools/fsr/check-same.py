@@ -9,6 +9,7 @@ run on lavapipe on the same inputs, and every texel they write is compared byte 
   tools/fsr/check-same.py nodist --scenes DIR ... [--neg]
   tools/fsr/check-same.py hcbatch [--huds N] [--neg]
   tools/fsr/check-same.py placefast [--fuzz N] [--big N] [--scenes DIR ...] [--neg]
+  tools/fsr/check-same.py placegate [--fuzz N] [--big N] [--scenes DIR ...] [--neg]
 
 Subjects (the old pass -> the new passes):
   pxsplit   FSR_PXSPLIT=1: pxl_apply_band[_hud[_ov]] -> pxl_apply_rgb[_hud[_ov]] (the step rule alone) and then
@@ -39,6 +40,17 @@ Subjects (the old pass -> the new passes):
             turn (LPZ's UI word 2), with and without the HUD; --scenes through int18's chain with FSR_PLACE=1, both
             pairs on the inputs it gave the _hud pair (a 4K scene takes about 0.86 GB: one scene a process under a
             memory limit, since one process over many grows)
+  placegate FSR_PLACEGATE=1: pxl_place_mean[_hud]_fast and pxl_place[_hud]_fast -> pxl_place_need[_hud] (a bitmap of the
+            16 x 16 blocks the apply can read), pxl_place_mean[_hud]_gate (only those blocks; place4 and place16 filled
+            first with NaN and +-65504, and in a second run with finite lights, as unmarked blocks may hold anything) and
+            pxl_place[_hud]_gate (only the groups whose block is marked). The final picture of both chains compared, the
+            marked blocks of the block light too, and the blocks the apply really reads at the pixels that pass (6)
+            (trace kernels: pxl_place[_hud]_fast storing a mark there) against the bitmap. Also proven for every pixel
+            coordinate of the sizes: light4's 2 x 2 at x lie in 16 x 16 blocks of light16's 2 x 2 at x, and x's own block is
+            one of them. The inputs as placefast's (--fuzz, --big, --scenes); --neg: twelve need or gate kernels with one
+            change, each must make the picture differ or leave a read block unmarked (light4's mark dropped cannot, by the
+            proof), and a list without the bitmap's clear (a second case on the first's bitmap), which only adds bits and
+            shows at the bitmap
 
 Inputs:
   --fuzz N    N random cases per kernel variant at 1920 x 1080 (render 1152 x 648), SDR and HDR alternately: frames of
@@ -1192,9 +1204,293 @@ NEG['placefast'] = [
 ]
 
 
+# ---- placegate: FSR_PLACEGATE's gated place passes (pxl_place.comp's PLACE_NEED and PLACE_GATE)
+
+# (need pass, fast block light, fast apply, gated block light, gated apply, with the HUD layer)
+GATE_SETS = [('pxl_place_need', 'pxl_place_mean_fast', 'pxl_place_fast', 'pxl_place_mean_gate', 'pxl_place_gate', False),
+             ('pxl_place_need_hud', 'pxl_place_mean_hud_fast', 'pxl_place_hud_fast', 'pxl_place_mean_hud_gate', 'pxl_place_hud_gate', True)]
+# the apply's text where a pixel has passed (6) and goes on to read the block light: the trace kernels store a mark there
+TRACE_AT = 'if (wz == 0.0) return;'
+
+
+def need_run(kernel, res, dims, words=None):
+    """pxl_place_need[_hud] on res into a bitmap buffer (cleared, or the given words: a list without its clear) -> the words"""
+    import fichain
+    dw, dh, rw, rh = dims
+    buf = ref.Buf(np.zeros(fichain.place_need_words(dw, dh), '<u4').tobytes() if words is None else np.asarray(words, '<u4').tobytes())
+    b = dict(game_motion_vector_field_x=res['game_motion_vector_field_x'], game_motion_vector_field_y=res['game_motion_vector_field_y'],
+             dilated_motion_vectors=res['dilated_motion_vectors'], dilated_depth=res['dilated_depth'], rw_place_need=buf)
+    if 'hud' in kernel: b['hud_layer'] = res['hud_layer']
+    ref.run(kernel, (cdiv(dw, 16), cdiv(dh, 16), 1), b, place_push(dw, dh, rw, rh))
+    return np.frombuffer(buf.data, '<u4').copy()
+
+
+def stale_fill(shape, how, seed):
+    """what an unmarked block of place4 / place16 holds on the console: whatever lies in that memory (with place4 and
+    place16 in pxl_mean's memory, as in int23, that list's pxl_mean texels; else an earlier list's block light). 'nan': NaN,
+    +-65504 and the flag w set, by texel; 'finite': lights from -4 to 1.5 with w = 0, as pxl_place_mean writes them"""
+    rng = np.random.default_rng(seed)
+    if how == 'nan':
+        pat = np.array([[0x7e00] * 4, [0x7bff, 0xfbff, 0x7bff, 0x0000], [0x3c00, 0xbc00, 0x3800, 0x3c00], [0xfe00, 0x7e00, 0, 0x7e00]], '<u2')
+        a = pat[rng.integers(0, len(pat), shape[:2])]
+        return a.view('<f2')
+    a = rng.uniform(-4.0, 1.5, shape).astype(np.float16)
+    a[..., 3] = 0
+    return a
+
+
+def gated_mean_run(kernel, res, dims, words, how, seed):
+    """pxl_place_mean[_hud]_gate on res with place4 and place16 filled first by stale_fill(how): -> (place4, place16)"""
+    dw, dh, rw, rh = dims
+    p4 = ref.Img('rgba16f', stale_fill((cdiv(dh, 4), cdiv(dw, 4), 4), how, seed))
+    p16 = ref.Img('rgba16f', stale_fill((cdiv(dh, 16), cdiv(dw, 16), 4), how, seed + 1))
+    b = dict(prev_color=res['prev_color'], cur_color=res['cur_color'], r_output=res['output'],
+             dilated_motion_vectors=res['dilated_motion_vectors'], rw_place4=p4, rw_place16=p16, ui=res['ui'],
+             place_need=ref.Buf(np.asarray(words, '<u4').tobytes()))
+    if 'hud' in kernel: b['hud_prev'] = res['hud_prev']
+    ref.run(kernel, (cdiv(dw, 16), cdiv(dh, 16), 1), b, place_push(dw, dh, rw, rh))
+    return p4, p16
+
+
+def gated_apply_run(kernel, res, dims, p4, p16, words):
+    """pxl_place[_hud]_gate on a copy of the output: -> the output's texels"""
+    dw, dh, rw, rh = dims
+    o = ref.Img(res['output'].fmt, res['output'].levels[0].copy())
+    b = dict(game_motion_vector_field_x=res['game_motion_vector_field_x'], game_motion_vector_field_y=res['game_motion_vector_field_y'],
+             disocclusion_mask=res['disocclusion_mask'], dilated_motion_vectors=res['dilated_motion_vectors'], place4=p4, place16=p16,
+             rw_output=o, dilated_depth=res['dilated_depth'], ui=res['ui'], place_need=ref.Buf(np.asarray(words, '<u4').tobytes()))
+    if 'hud' in kernel: b['hud_layer'] = res['hud_layer']
+    ref.run(kernel, (cdiv(dw, 8), cdiv(dh, 8), 1), b, place_push(dw, dh, rw, rh))
+    return o.data
+
+
+def px_changed(a, b):
+    return (a != b) if a.ndim == 2 else (a != b).any(-1)
+
+
+def win(y, s, n):
+    """pxl_place.comp's LIGHT: the lower corner of the 2 x 2 texels read at display coordinate y (float32), s x s blocks, n
+    of them along the axis; the same float32 operations as the kernels (y / s is exact: s a power of two)"""
+    z = np.clip(y / F(s) - F(0.5), F(0), F(n - 1) - F(0.001)).astype(F)
+    return np.floor(z).astype(np.int64)
+
+
+def required_blocks(res, dims, past):
+    """The 16 x 16 blocks pxl_place_fast's reads can touch at the pixels past (6) (past: from the trace kernels, lavapipe's
+    own decision): light16's 2 x 2 texels at x always, at x +- f where neither lies off screen, at x + v and x - v where
+    each lies on screen, and the blocks of light4's 2 x 2 texels at x. The positions are the kernel's float32 operations
+    (a half float times the display size, one add or subtract). -> (bool grid (rows, columns), own blocks covered)"""
+    dw, dh, rw, rh = dims
+    qw, qh, mw, mh = cdiv(dw, 16), cdiv(dh, 16), cdiv(dw, 4), cdiv(dh, 4)
+    ys, xs = np.nonzero(past)
+    req = np.zeros((qh, qw), bool)
+    if not len(xs): return req, True
+    x, y = xs.astype(F) + F(0.5), ys.astype(F) + F(0.5)
+    rsx, rsy = F(rw) / F(dw), F(rh) / F(dh)
+    tx = np.clip(np.floor(x * rsx).astype(np.int64), 0, rw - 1); ty = np.clip(np.floor(y * rsy).astype(np.int64), 0, rh - 1)
+    half = lambda w: (w & 0xffff).astype(np.uint16).view(np.float16).astype(F)
+    fx = half(res['game_motion_vector_field_x'].data[ty, tx].astype(np.uint32)) * F(dw)
+    fy = half(res['game_motion_vector_field_y'].data[ty, tx].astype(np.uint32)) * F(dh)
+    vx, vy = F(2) * fx, F(2) * fy
+    off = lambda px, py: (px < 0) | (py < 0) | (px > F(dw)) | (py > F(dh))
+    both = ~off(x + fx, y + fy) & ~off(x - fx, y - fy)
+    pts = [(x, y, np.ones(len(x), bool)), (x + fx, y + fy, both), (x - fx, y - fy, both),
+           (x + vx, y + vy, ~off(x + vx, y + vy)), (x - vx, y - vy, ~off(x - vx, y - vy))]
+    for px, py, on in pts:
+        ix, iy = win(px[on], 16, qw), win(py[on], 16, qh)
+        for ox in (0, 1):
+            for oy in (0, 1): req[iy + oy, ix + ox] = True
+    ix, iy = win(x, 4, mw), win(y, 4, mh)
+    for ox in (0, 1):
+        for oy in (0, 1): req[(iy + oy) >> 2, (ix + ox) >> 2] = True
+    a0x, a0y = win(x, 16, qw), win(y, 16, qh)
+    own = ((xs // 16 == a0x) | (xs // 16 == a0x + 1)) & ((ys // 16 == a0y) | (ys // 16 == a0y + 1))
+    return req, bool(own.all())
+
+
+def window_proofs(sizes):
+    """For every pixel coordinate along an axis of the sizes the cases use: light4's 2 x 2 texels at x lie in 16 x 16
+    blocks of light16's 2 x 2 at x (so the need pass's light4 mark adds nothing), and x's own block is one of light16's 2 x 2
+    at x (pxl_place_gate's group gate). -> list of failures"""
+    bad = []
+    for n in sorted({d for s in sizes for d in s[:2]}):
+        p = np.arange(n)
+        x = p.astype(F) + F(0.5)
+        a16, a4 = win(x, 16, cdiv(n, 16)), win(x, 4, cdiv(n, 4))
+        for c in (a4 >> 2, (a4 + 1) >> 2):
+            if not ((c == a16) | (c == a16 + 1)).all(): bad.append('light4 outside light16 at %d px' % n)
+        if not ((p // 16 == a16) | (p // 16 == a16 + 1)).all(): bad.append('own block outside light16 at %d px' % n)
+        if not ((a16 >= 0) & (a16 + 1 <= cdiv(n, 16) - 1)).all(): bad.append('light16 window outside the grid at %d px' % n)
+    return bad
+
+
+def trace_kernels(into):
+    """pxl_place[_hud]_fast with a mark stored where a pixel passes (6) (and nothing else written): two marks, so that a pixel
+    whose picture holds one of them already still shows"""
+    out = {}
+    for hud in (False, True):
+        defs = ['-DPLACE_FAST=1'] + (['-DPLACE_HUD=1'] if hud else [])
+        for i, m in enumerate(('vec4(1.0, 0.0, 1.0, 1.0)', 'vec4(0.0, 1.0, 0.0, 1.0)')):
+            name = 'trace%d_pxl_place%s_fast' % (i, '_hud' if hud else '')
+            build_variant('pxl_place.comp', defs, (TRACE_AT, TRACE_AT + ' imageStore(rw_output, p, %s); return;' % m), name, into)
+            out[(hud, i)] = name
+    return out
+
+
+def placegate_case(gs, res, dims, tally, what, traces, tdir, seed, neg=None):
+    """One case: the ungated fast chain (pxl_place_mean*_fast, pxl_place*_fast) against the gated one (pxl_place_need*, then
+    pxl_place_mean*_gate and pxl_place*_gate with place4 and place16 first filled by both stale fills); the final picture
+    compared, and the blocks the apply reads (trace kernels) against the bitmap. neg: (need, gated mean, gated apply)
+    kernels of a negative control in place of the set's. -> (picture equal for both fills, required blocks marked)"""
+    import fichain
+    need_k, mean_f, apply_f, mean_g, apply_g, hud = gs
+    if neg: need_k, mean_g, apply_g = neg
+    dw, dh, rw, rh = dims
+    t = time.time()
+    real = ref.FSR_DIR
+    r4, r16 = place_mean_run(mean_f, res, dims)
+    ref_out = place_apply_run(apply_f, res, dims, r4, r16)
+    before = res['output'].data
+    ref.FSR_DIR = tdir
+    words = need_run(need_k, res, dims)
+    past = np.zeros(before.shape[:2], bool)
+    for i in (0, 1): past |= px_changed(place_apply_run(traces[(hud, i)], res, dims, r4, r16), before)
+    ref.FSR_DIR = real
+    marked = fichain.place_need_blocks(words, dw, dh)
+    req, own = required_blocks(res, dims, past)
+    covered = not (req & ~marked).any() and own
+    same, mean_same = True, True
+    for k, how in enumerate(('nan', 'finite')):
+        ref.FSR_DIR = tdir
+        g4, g16 = gated_mean_run(mean_g, res, dims, words, how, seed + 10 * k)
+        out = gated_apply_run(apply_g, res, dims, g4, g16, words)
+        ref.FSR_DIR = real
+        same &= out.tobytes() == ref_out.tobytes()
+        if k == 0:                                    # the marked blocks hold what the fast pass writes there
+            m16 = marked
+            m4 = np.repeat(np.repeat(marked, 4, 0), 4, 1)[:r4.h, :r4.w]
+            mean_same = (g16.data.view('<u2')[m16] == r16.data.view('<u2')[m16]).all() and (g4.data.view('<u2')[m4] == r4.data.view('<u2')[m4]).all()
+    if neg is None:
+        tally.cases += 1; tally.fails += not (same and covered and mean_same)
+        tally.add('pixels', dw * dh); tally.add('relit', px_changed(ref_out, before).sum()); tally.add('past (6)', past.sum())
+        tally.add('blocks', marked.size); tally.add('blocks marked', marked.sum()); tally.add('blocks read', req.sum())
+        print('  %-64s picture %s, blocks read %5d marked %5d of %5d%s%s  relit %7d  past (6) %7d  %.0f s' % (
+            what, 'same' if same else 'DIFFERENT', req.sum(), marked.sum(), marked.size,
+            '' if covered else '  BLOCKS READ NOT MARKED (%d%s)' % ((req & ~marked).sum(), '' if own else ', own block'),
+            '' if mean_same else '  MARKED BLOCKS DIFFER', px_changed(ref_out, before).sum(), past.sum(), time.time() - t), flush=True)
+    return same and mean_same, covered
+
+
+def skip_clear(gs, cases, tdir):
+    """The list clears the bitmap before the need pass. Without the clear the bitmap of a list holds the bits of the lists
+    before: two cases in a row, the second on the first's bitmap. A missing clear only adds bits (the picture cannot change),
+    so it shows at the bitmap: -> whether the second bitmap differs from its own on a cleared buffer"""
+    (ra, da), (rb, db) = cases[0], cases[1]
+    real = ref.FSR_DIR; ref.FSR_DIR = tdir
+    wa = need_run(gs[0], ra, da)
+    if da != db: return None
+    fresh = need_run(gs[0], rb, db)
+    stale = need_run(gs[0], rb, db, wa)
+    ref.FSR_DIR = real
+    return fresh.tobytes() != stale.tobytes()
+
+
+def placegate_main(args, tally, neg):
+    sizes = place_sizes(args)
+    bad = window_proofs(sizes + [(1920, 1080), (3840, 2160)])
+    print('window proofs (every pixel coordinate at %s): %s' % (', '.join(str(n) for n in sorted({d for s in sizes + [(1920, 1080), (3840, 2160)] for d in s[:2]})),
+                                                            'light4\'s blocks inside light16\'s 2 x 2 at x, x\'s own block among them, '
+                                                            'inside the grid' if not bad else 'FAIL: ' + '; '.join(bad)))
+    tally.cases += 1; tally.fails += bool(bad)
+    keep = []
+    with tempfile.TemporaryDirectory() as tdir:
+        real = ref.FSR_DIR
+        for f in glob.glob(os.path.join(real, '*.json')) + glob.glob(os.path.join(real, '*.spv')): os.symlink(f, os.path.join(tdir, os.path.basename(f)))
+        traces = trace_kernels(tdir)
+        if args.fuzz or args.big:
+            print('fuzz (kernels from %s):' % real)
+            for gi, gs in enumerate(GATE_SETS):
+                for ci, (dw, dh, rw, rh) in enumerate(sizes):
+                    kind, hdr = ci % len(PLACE_KINDS), (ci // len(PLACE_KINDS) + ci) % 2 == 1
+                    seed = 5000 + 100 * gi + ci
+                    res, what = place_case(np.random.default_rng(seed), dw, dh, rw, rh, hdr, kind)
+                    placegate_case(gs, res, (dw, dh, rw, rh), tally, '%s, %s (seed %d)' % (gs[4], what, seed), traces, tdir, seed)
+                    if dw < 1200 and gi == 1 and len(keep) < 12: keep.append((gs, res, (dw, dh, rw, rh), what, seed))
+                    del res
+        for path in args.scenes:
+            t = time.time()
+            taps, what = scene_inputs(path, ('pxl_place_mean', 'pxl_place'), place=True)
+            km, _, rm, pm = taps['pxl_place_mean']; ka, _, ra, pa = taps['pxl_place']
+            assert km == 'pxl_place_mean_hud' and ka == 'pxl_place_hud' and pm == pa, (km, ka, pm, pa)
+            res = dict(prev_color=rm['prev_color'], cur_color=rm['cur_color'], output=rm['r_output'], ui=rm['ui'], hud_prev=rm['hud_prev'],
+                       **{k: ra[k] for k in ('dilated_motion_vectors', 'game_motion_vector_field_x', 'game_motion_vector_field_y',
+                                             'disocclusion_mask', 'dilated_depth', 'hud_layer')})
+            print('%s, int18\'s chain with FSR_PLACE=1 (%.0f s):' % (what, time.time() - t))
+            for gs in (GATE_SETS[1], GATE_SETS[0]):
+                placegate_case(gs, res, tuple(pm[:4]), tally, '%s on the chain\'s inputs%s' % (gs[4], '' if gs[5] else ' (no HUD bindings)'),
+                               traces, tdir, 77)
+            del res, taps
+        if args.neg:
+            for src, defs, change, name, why, expect in NEG['placegate']:
+                build_variant(src, defs, change, 'neg_' + name, tdir)
+                caught, how = False, ''
+                for gs, res, dims, what, seed in keep:
+                    if ('hud' in name) != gs[5]: continue
+                    k = ['neg_' + name if name == n else n for n in (gs[0], gs[3], gs[4])]
+                    same, covered = placegate_case(gs, res, dims, Tally(), what, traces, tdir, seed, neg=k)
+                    if not same or not covered:
+                        caught, how = True, '%s%s%s' % (what, '' if same else ', the picture differs', '' if covered else ', blocks read not marked'); break
+                ok = caught == expect
+                print('negative control: %s (%s): %s' % (why, name, ('caught (%s)' % how if caught else
+                      'not caught, as proven above (the window proofs)' if not expect else 'NOT CAUGHT: the check would not have seen this change')), flush=True)
+                neg.cases += 1; neg.fails += not ok
+            sc = [(r, d) for gs, r, d, w, s in keep]
+            c = None
+            for i in range(len(sc) - 1):
+                c = skip_clear(GATE_SETS[1], sc[i:i + 2], tdir)
+                if c: break
+            print('negative control: the bitmap not cleared between two lists (the second case on the first\'s bitmap): %s' % (
+                'caught at the bitmap (it differs from the second case\'s own; the picture cannot change: bits are only added)' if c else 'NOT CAUGHT'))
+            neg.cases += 1; neg.fails += not c
+        ref.FSR_DIR = real
+
+
+NG, NH = ['-DPLACE_NEED=1'], ['-DPLACE_NEED=1', '-DPLACE_HUD=1']
+GT = ['-DPLACE_FAST=1', '-DPLACE_GATE=1']
+# (source, defines, change, kernel replaced, what, whether the check must catch it)
+NEG['placegate'] = [
+    ('pxl_place.comp', NH, ('mark(pass && !off_surely(x - v), b2, b2 + 1);', 'mark(false, b2, b2 + 1);'),
+     'pxl_place_need_hud', 'light16\'s mark at x - v dropped', True),
+    ('pxl_place.comp', NH, ('mark(pass && !off_surely(x + v), b1, b1 + 1);', 'mark(false, b1, b1 + 1);'),
+     'pxl_place_need_hud', 'light16\'s mark at x + v dropped', True),
+    ('pxl_place.comp', NH, ('mark(pass && both, ap, ap + 1);', 'mark(false, ap, ap + 1);'),
+     'pxl_place_need_hud', 'light16\'s mark at x + f dropped', True),
+    ('pxl_place.comp', NH, ('mark(pass && both, ac, ac + 1);', 'mark(false, ac, ac + 1);'),
+     'pxl_place_need_hud', 'light16\'s mark at x - f dropped', True),
+    ('pxl_place.comp', NH, ('mark(pass, a0, a0 + 1);', 'mark(false, a0, a0 + 1);'),
+     'pxl_place_need_hud', 'light16\'s mark at x dropped', True),
+    ('pxl_place.comp', NH, ('mark(pass, a4 >> 2, (a4 + 1) >> 2);', 'mark(false, a4 >> 2, (a4 + 1) >> 2);'),
+     'pxl_place_need_hud', 'light4\'s mark dropped (inside light16\'s at x: cannot be caught)', False),
+    ('pxl_place.comp', NH, ('mark_row(on, lo.y, lo.x, hi.x); mark_row(on && hi.y > lo.y, hi.y, lo.x, hi.x); }', 'mark_row(on, lo.y, lo.x, hi.x); }'),
+     'pxl_place_need_hud', 'every 2 x 2 mark shrunk to its upper row', True),
+    ('pxl_place.comp', NH, ('lmark(on, w, (x1 > x0 ? 3u : 1u) << s);', 'lmark(on, w, 1u << s);'),
+     'pxl_place_need_hud', 'every 2 x 2 mark shrunk to its left column', True),
+    ('pxl_place.comp', NH, ('N_STILL = STILL * 1.01,', 'N_STILL = STILL * 0.99,'),
+     'pxl_place_need_hud', 'the zone\'s still test 1% tighter than the apply\'s', True),
+    ('pxl_place.comp', NH, ('const float N_BOUND = 1.3,', 'const float N_BOUND = 1.0,'),
+     'pxl_place_need_hud', 'the bound at 1.0 (on from |v| max(rs) 8; the apply\'s 1.25 goes on from 6.4, (1) holds from 6.96)', True),
+    ('pxl_place.comp', ['-DPLACE_HUD=1'] + GT, ('const ivec2 gb = ivec2(gl_WorkGroupID.xy) >> 1;', 'const ivec2 gb = (ivec2(gl_WorkGroupID.xy) + 1) >> 1;'),
+     'pxl_place_hud_gate', 'the apply\'s group gate on the block half a block on', True),
+    ('pxl_place.comp', ['-DPLACE_MEAN=1', '-DPLACE_HUD=1'] + GT,
+     ('if ((place_need.w[g.y * NEED_PITCH + (g.x >> 5)] & (1u << (g.x & 31))) == 0u) return;',
+      'if ((place_need.w[g.y * NEED_PITCH + ((g.x + 1) >> 5)] & (1u << ((g.x + 1) & 31))) == 0u) return;'),
+     'pxl_place_mean_hud_gate', 'the block light\'s gate on the next block\'s bit', True),
+]
+
+
 def main(argv):
     ap = argparse.ArgumentParser()
-    ap.add_argument('subject', choices=['pxsplit', 'hudcoarse', 'msad', 'nodist', 'hcbatch', 'placefast'])
+    ap.add_argument('subject', choices=['pxsplit', 'hudcoarse', 'msad', 'nodist', 'hcbatch', 'placefast', 'placegate'])
     ap.add_argument('--huds', type=int, default=2)
     ap.add_argument('--fuzz', type=int, default=0)
     ap.add_argument('--big', type=int, default=0)
@@ -1223,9 +1519,9 @@ def main(argv):
         print('census over the compared cases: ' + ', '.join('%s %d' % kv for kv in tally.census.items()))
         neg = Tally()
         if args.neg: hudcoarse_negatives(args, neg)
-    if args.subject in ('msad', 'nodist', 'hcbatch', 'placefast'):
+    if args.subject in ('msad', 'nodist', 'hcbatch', 'placefast', 'placegate'):
         neg = Tally()
-        dict(msad=msad_main, nodist=nodist_main, hcbatch=hcbatch_main, placefast=placefast_main)[args.subject](args, tally, neg)
+        dict(msad=msad_main, nodist=nodist_main, hcbatch=hcbatch_main, placefast=placefast_main, placegate=placegate_main)[args.subject](args, tally, neg)
         print('census: %s' % ', '.join('%s %d' % kv for kv in tally.census.items()))
         args.neg = args.neg or neg.cases > 0
     ok =tally.fails == 0 and (not args.neg or neg.fails == 0)

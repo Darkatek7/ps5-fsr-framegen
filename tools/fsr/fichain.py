@@ -38,6 +38,10 @@ display block ('place4', 'place16', RGBA16F: ln of the mean luma, w = 1 where no
 relights the output with the place's light below content that stands still on screen (tools/fsr/pxl_place.comp says
 where). Both read 'ui', LPZ's UI words (16 bytes here): word 2 is set with HDR frames, as the injector sets it on the
 console, and makes them take the frames' PQ codes as the SDR codes of the same light.
+placegate=True (FSR_PLACEGATE=1, with place): before them a clear of 'place_need' and pxl_place_need[_hud] (label
+'pxl_place_need'), a bit a 16 x 16 block the apply can read in this list (place_need_words); the console's gated kernels
+compute the block light and run the apply only there. Here both passes keep their kernels, which compute every block (the
+same picture: tools/fsr/check-same.py placegate), and are given 'place_need' as well, which those kernels do not read.
 edge=True: fi_interpolate runs as its *_edge variant (tools/fsr/ffx-edge.patch, build.py's groups fie and fihme), which
 leaves the frames' outermost two rows and columns out of its samples.
 dm=True: fi_disocclusion_mask runs as its *_dm variant (tools/fsr/ffx-dm.patch, build.py's group fidm), whose off-screen
@@ -297,7 +301,7 @@ class Chain:
                  border=False, of='full', hud_prev=None, sil=False, hud_fall=False, still=False, shadow=False, hold=False, prevz=None,
                  prevz_test='', shade=False, edgefield=False, light=False, lightz=False, slide=False, stillfield=False,
                  pxlight=False, pxband=False, ovclean=False, ov_saves=None, pxsplit=False, hudcoarse=False, nfill='own', nramp=0,
-                 place=False):
+                 place=False, placegate=False):
         self.g = dict(GAME, **(game or {}))
         self.given, self.log, self.snapshots, self.search = dict(given or {}), log, snapshots, search
         for k, v in self.given.items():
@@ -346,6 +350,8 @@ class Chain:
         assert not stillfield or edgefield, 'the FSR_STILLFIELD kernel is built on FSR_EDGEFIELD'
         self.place = place                                               # the light of the place below a still vehicle (pxl_place)
         assert not place or (hud is None or hud_prev is not None), 'FSR_PLACE with the HUD layer needs the kept HUD coverage (FSR_HUDPREV)'
+        self.placegate = placegate                                       # pxl_place_need first: the blocks the apply can read
+        assert not placegate or place, 'FSR_PLACEGATE gates FSR_PLACE\'s passes'
         # FSR_NFILL (ffx-nfill.patch, pxl_apply.comp's PXL_NFILL): the fill where neither frame is painted at a screen edge
         assert nfill in NFILL and nramp in (0, 8, 16), (nfill, nramp)
         self.nfill = nfill_suffix(nfill, nramp)
@@ -421,9 +427,14 @@ class Chain:
             r.levels[l] = v.reshape(r.levels[l].shape)
 
     def clear(self, name, value=0, src=''):
-        """A clear job of the SDK's: every level to value (a float's bits for the r32ui depth images)."""
+        """A clear job of the SDK's: every level to value (a float's bits for the r32ui depth images); a buffer (FSR_PLACEGATE's
+        bitmap) to zeroes."""
         r = self.res[name]
-        for l in r.levels: l[...] = value
+        if isinstance(r, ref.Buf):
+            assert value == 0, (name, value)
+            r.data = bytes(len(r.data))
+        else:
+            for l in r.levels: l[...] = value
         self.passes.append(dict(name='clear', label='clear ' + name, groups=None, binds=[(name, name)], ms=0, src=src))
 
     def dispatch(self, kernel, groups, binds, label=None, src='', push=None):
@@ -721,16 +732,31 @@ class Chain:
             self.img('place4', 'rgba16f', size=(mw, mh)); self.img('place16', 'rgba16f', size=(qw, qh))
             self.res['ui'] = ref.Buf(struct.pack('<4I', 0, 0, 1 if self.hdr else 0, 0))   # LPZ's UI words: 2 is the injector's g_hdr
             ph = '_hud' if self.hud else ''
+            gb = {}
+            if self.placegate:
+                # FSR_PLACEGATE=1: tools/fsr/pxl_place.comp's PLACE_NEED, a bit a 16 x 16 block whose block light the apply
+                # can read in this list (place_need_words: rows of NEED_PITCH words, the buffer in rows of 64 words, as the
+                # console's linear image), cleared first. The console runs pxl_place_mean[_hud]_gate and pxl_place[_hud]_gate,
+                # which read it (tools/fsr/sequence.py); these passes keep their kernels here, so 'place_need' is bound
+                # for those (the kernels here do not read it).
+                self.res['place_need'] = ref.Buf(bytes(4 * place_need_words(dw, dh)))
+                self.clear('place_need', src='tools/fsr/sequence.py (FSR_PLACEGATE=1: vg_clear)')
+                self.dispatch('pxl_place_need' + ph, (qw, qh),
+                              dict({'game_motion_vector_field_x': 'game_motion_vector_field_x', 'game_motion_vector_field_y': 'game_motion_vector_field_y',
+                                    'dilated_motion_vectors': 'dilated_motion_vectors', 'dilated_depth': 'dilated_depth', 'rw_place_need': 'place_need'},
+                                   **({'hud_layer': 'hud_layer'} if self.hud else {})),
+                              'pxl_place_need', 'tools/fsr/pxl_place.comp (FSR_PLACEGATE=1, PLACE_NEED)', push=[dw, dh, rw, rh, mw, mh])
+                gb = {'place_need': 'place_need'}
             self.dispatch('pxl_place_mean' + ph, (qw, qh),
                           dict({'prev_color': 'prev_color', 'cur_color': 'cur_color', 'r_output': 'output',
                                 'dilated_motion_vectors': 'dilated_motion_vectors', 'rw_place4': 'place4', 'rw_place16': 'place16', 'ui': 'ui'},
-                               **({'hud_prev': 'hud_prev'} if self.hud else {})),
+                               **({'hud_prev': 'hud_prev'} if self.hud else {}), **gb),
                           'pxl_place_mean', 'tools/fsr/pxl_place.comp (FSR_PLACE=1, PLACE_MEAN)', push=[dw, dh, rw, rh, mw, mh])
             self.dispatch('pxl_place' + ph, (cd(dw, 8), cd(dh, 8)),
                           dict({'game_motion_vector_field_x': 'game_motion_vector_field_x', 'game_motion_vector_field_y': 'game_motion_vector_field_y',
                                 'disocclusion_mask': 'disocclusion_mask', 'dilated_motion_vectors': 'dilated_motion_vectors',
                                 'place4': 'place4', 'place16': 'place16', 'rw_output': 'output', 'dilated_depth': 'dilated_depth', 'ui': 'ui'},
-                               **({'hud_layer': 'hud_layer'} if self.hud else {})),
+                               **({'hud_layer': 'hud_layer'} if self.hud else {}), **gb),
                           'pxl_place', 'tools/fsr/pxl_place.comp (FSR_PLACE=1)', push=[dw, dh, rw, rh, mw, mh])
 
     def ov_binds(self):
@@ -778,6 +804,25 @@ def hold_gate_words(rw, rh):
     """FSR_HOLD's gate buffer: one bit per render texel, a word per 8 x 4 texels, rows of ceil(rw / 8) words; rounded up
     to a multiple of 64 words, the rows of the console's linear image of it (tools/fsr/fgcap.py hold_grid)"""
     return cd(cd(rw, 8) * cd(rh, 8) * 2, 64) * 64
+
+
+NEED_PITCH, NEED_ROWS = 8, 136                                      # tools/fsr/pxl_place.comp's FSR_PLACEGATE bitmap
+
+
+def place_need_words(dw, dh):
+    """FSR_PLACEGATE=1: the words of the bitmap buffer, a bit a 16 x 16 block (bit x & 31 of word y NEED_PITCH + (x >> 5)),
+    in rows of 64 words as the console's linear R32UI image (fgcap's space 'placeneed')."""
+    qw, qh = cd(dw, 16), cd(dh, 16)
+    assert qw <= 32 * NEED_PITCH and qh <= NEED_ROWS, 'FSR_PLACEGATE: a display up to 4096 x 2176 (%d x %d)' % (dw, dh)
+    return cd(NEED_PITCH * qh, 64) * 64
+
+
+def place_need_blocks(words, dw, dh):
+    """FSR_PLACEGATE=1: the bitmap as a bool array of the 16 x 16 blocks (rows cd(dh, 16), columns cd(dw, 16))."""
+    qw, qh = cd(dw, 16), cd(dh, 16)
+    w = np.asarray(words, '<u4').reshape(-1)[:NEED_PITCH * qh].reshape(qh, NEED_PITCH)
+    bits = (w[:, :, None] >> np.arange(32, dtype=np.uint32)) & 1
+    return bits.reshape(qh, 32 * NEED_PITCH)[:, :qw].astype(bool)
 
 
 def light_words(dw, dh, rw, rh, gate):
