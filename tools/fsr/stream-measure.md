@@ -5580,11 +5580,11 @@ a clean close (the launcher killed first, 90 s, only RemoteEye left).
 ## The licence plate (FSR_LIGHTMV=1)
 
 The owner drove int18 in HDR behind the pickup (chase camera) and saw the licence plate flicker in the generated frames.
-Measured on the PC (2026-12-04), nothing run on the console. Three parts with three causes, of which `FSR_LIGHTMV=1`
-removes the first: block light that takes the plate's own content for light that stands still (strong in SDR, in HDR a
-thin bar at the plate's edge); the plate's lower rim drawn as road in a turn (HDR captures, stock FSR's fault where
-`FSR_STILLFIELD` is off); a generated plate a few per cent softer than both real frames around it (every chain, stock
-included).
+Measured on the PC (2026-12-04), nothing run on the console. Three parts, of which `FSR_LIGHTMV=1` removes the first:
+block light that takes the plate's own content for light that stands still (strong in SDR, in HDR a thin bar at the
+plate's edge); the plate's lower rim and the road under it drawn wrong, stock FSR's fault that int17's rules cure on run
+62's pairs but that is still in run 90's fast HDR captures of int8 (int18 not captured there); a generated plate a few
+per cent softer than both real frames around it (every chain, stock included).
 
 ### Where and how it was measured
 
@@ -5637,7 +5637,7 @@ the mean error to the reference falls from 9.2 to 6.5 codes (164 pixels better, 
 none of them near the plate (`h_variant.png`). So in HDR this part is there, but small: a thin bar at the plate's edge
 in some generated frames, 1 to 2% of the plate.
 
-### 2. The plate's lower rim drawn as road, in a turn (HDR)
+### 2. The plate's lower rim and the road under it
 
 On the owner's pickup the plate hangs below the chrome bumper, its lower edge right above the road and the car's shadow,
 where the rules for the area below a vehicle act. Stock FSR draws that area wrong: the road coming out from under the
@@ -5661,12 +5661,18 @@ sunlit road drawn into the shadow under the plate; without the slide drive 4's r
 pickup the slide helps. FSR_LIGHTMV leaves all of it as it is (drives 5 and 6 a little better, where `pxl_apply` had
 touched the plate).
 
-**In a turn it comes back.** On the console's HDR captures the plate slides 0.3 to 34 px a frame (median 5); in the fast
-ones the generated plate's lower edge is stepped, a block of another shade sits below it and its lowest line of text is
-lost (`h_console.png`): run 90 captures 6 and 7 (int8, 18 and 27 px a frame), run 75 capture 3 (g4br, 12 px), run 76
-capture 6 (z1, 9 px). `FSR_STILLFIELD`'s rule is off where the vehicle slides on screen faster than 0.15 of the road
-("In a turn: two tries, not taken" above), so stock FSR's rim fault is back there, in every generated frame while the
-turn lasts. int18 has no other rule for it.
+**On the console's HDR captures it is not cured everywhere.** There the plate slides 0.3 to 34 px a frame (median 5). In
+run 90's captures 6 and 7 (int8, which has `FSR_STILLFIELD`; the plate 18 and 27 px a frame, the road 50 to 100 px below
+it 185 and 219, so the vehicle at 0.10 and 0.12 of the road, under the rule's 0.15: the rule applies) the generated
+plate's lower edge is stepped, a block of another shade sits below it and its lowest line of text is lost
+(`h_console.png`). Runs 75 and 76 (g4br, z1: no `FSR_STILLFIELD`) have it at any speed (run 75 capture 2, the plate 2.8
+px a frame, is the worst at a mean error of 9.6), and their fastest capture is clean (run 76 capture 5, 34 px, 0.32 of
+the road, 0.55: the car nearer than the road behind it, as in "In a turn: two tries, not taken" above). So it is not
+simply the speed. Run 92 looked at run 90's capture 7 ("The owner's own drive captures of run 90 with int12's rule, and
+a fragment in a turn"): a fragment of the bumper's corner where FSR's mask keeps both frames and the previous sample is
+the bumper; `FSR_PREVZ=6` (int16, in int18) was built for that and removes it on the PC with a stand-in kept image. No
+capture of int16 or later holds the plate while driving, so whether int18 still draws the plate's lower edge wrong is
+not shown.
 
 ### 3. Softer than both real frames
 
@@ -5726,14 +5732,20 @@ within ±6). In the lab's smaller regions the largest loss is 56 / 4 at foot-h20
   lists 2606 words (int20's), its kernels `fi_interpolate_atlas_hudfall_lightz_slide_mv_hc` and
   `pxl_apply_rgb_hud_ov_mv`, listlint ok (20 faults injected, each caught). `out/lpz_framegen_fsrtest_int20lmv.elf`,
   `out/fsrtest_int20lmv_manifest.json`, kernels `out/fsr-int20lmv/`.
+- The kernels the lab scored (`fi_interpolate_lightz_slide_mv`, `pxl_apply_band_mv` of the tuning build) are the merged
+  tree's, SPIR-V byte for byte. The console's `fi_interpolate_atlas_hudfall_lightz_slide_mv_hc` and
+  `pxl_apply_rgb_hud_ov_mv` were not compared with them on lavapipe (`check-same.py hudcoarse` and `pxsplit` show it for
+  the kernels without `_mv`), and `check-fg.py`'s path with `lightmv` has not judged a capture.
 
 ### What is left, and what it would need
 
-- **The plate's rim in a turn** (part 2) is what the owner most likely sees in HDR: in the fast captures it is in every
-  generated frame of the turn, and it is the same with FSR_LIGHTMV (`h_variant.png`, the block at the plate's lower
-  right). It needs `FSR_STILLFIELD` in a form for turns that does not fire on the road itself; the form tried in "In a
-  turn" did, on runs 75 and 76. To tune one: whole-frame captures (`FSR_SEQ=in` or `tri`) while the owner turns behind
-  the pickup, as lab scenes; the windows of runs 75, 76 and 90 hold too little of the frame and other builds' stages.
+- **The plate's lower edge while driving** (part 2) is shown on int8's and older builds' HDR captures only; in run 90's
+  fast ones it is in the generated frame, and it is the same with FSR_LIGHTMV (`h_variant.png`, the block at the plate's
+  lower right). What settles it for int18: a capture sibling of int18 (or int20lmv) with run 90's window
+  (`FSR_CAP=pair,disocc,interp FSR_WIN=1152x288 FSR_WINY=944`) while the owner drives and turns behind the pickup. If it
+  is still there, the lever run 92 found is a rejection of the previous frame there (its oracle on capture 7);
+  `FSR_STILLFIELD` in a form for turns was tried ("In a turn") and fired on the road. Whole-frame captures (`FSR_SEQ=in`
+  or `tri`) of such a drive would make it a lab scene.
 - **The softness** (part 3) is stock FSR's. A sharper colour fetch in `fi_interpolate` (a 4 x 4 Catmull-Rom on both
   frames in place of one bilinear tap each, on a pass of 2.1 to 2.7 ms), or a sharpening of the generated frame where
   FSR keeps both samples (LPZ's `rcas.comp`, FSR 1's RCAS, already sharpens MihawkGen's frames), aimed at the mean
