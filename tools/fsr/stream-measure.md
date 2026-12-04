@@ -5554,8 +5554,9 @@ a clean close (the launcher killed first, 90 s, only RemoteEye left).
   o1 (the same passes with the stock search, other days) took 3.5 to 3.8. Three captures, `check-of.py` every stage equal
   to the model in every texel: a slow one (5% of the blocks moving), a fast turn (99.4% moving, vectors to 351 px, median
   218) and the pause menu fading in (96.2%, median 5 px). **No zero luma byte in any of them** (luma 2 to 174, in the
-  menu 2 to 160): in HDR this game's darkest pixel reads 2 here, so the correction branch did not run on the hardware
-  and may rarely if ever run in HDR. In SDR, or at night, it may.
+  menu 2 to 160): the correction branch did not run on the hardware. Nor would it in HDR: the luma pyramids' level 3 in
+  the 27 HDR captures of runs 75, 76, 90 and 93 (drives by day and at night, on foot) never reads below 2 either,
+  so 2 is this game's floor in HDR. In SDR a pixel can read 0, and there the branch is proven on lavapipe only.
 - **int21mp**: armed at t=36, every list fresh, no failed check. The list ("GPU our list", with the profile's clocks)
   6.49 to 6.57 ms standing. Per pass (`check-prof.py`, against int20p of the same run, which stood at the same deck by
   night, so the scene is not the same):
