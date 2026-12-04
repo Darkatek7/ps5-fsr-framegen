@@ -36,7 +36,8 @@ place=True (FSR_PLACE=1; with a HUD layer it needs hud_prev): after pxl_apply (o
 pxl_place_mean[_hud] keeps the surface layer's light of the previous, current and generated frame per 4 x 4 and 16 x 16
 display block ('place4', 'place16', RGBA16F: ln of the mean luma, w = 1 where no pixel counts) and pxl_place[_hud]
 relights the output with the place's light below content that stands still on screen (tools/fsr/pxl_place.comp says
-where).
+where). Both read 'ui', LPZ's UI words (16 bytes here): word 2 is set with HDR frames, as the injector sets it on the
+console, and makes them take the frames' PQ codes as the SDR codes of the same light.
 edge=True: fi_interpolate runs as its *_edge variant (tools/fsr/ffx-edge.patch, build.py's groups fie and fihme), which
 leaves the frames' outermost two rows and columns out of its samples.
 dm=True: fi_disocclusion_mask runs as its *_dm variant (tools/fsr/ffx-dm.patch, build.py's group fidm), whose off-screen
@@ -718,16 +719,17 @@ class Chain:
             # pxl_place_mean_hud (the kept HUD coverage left out of the light) and pxl_place_hud (the HUD layer's pixels left alone).
             mw, mh, qw, qh = cd(dw, 4), cd(dh, 4), cd(dw, 16), cd(dh, 16)
             self.img('place4', 'rgba16f', size=(mw, mh)); self.img('place16', 'rgba16f', size=(qw, qh))
+            self.res['ui'] = ref.Buf(struct.pack('<4I', 0, 0, 1 if self.hdr else 0, 0))   # LPZ's UI words: 2 is the injector's g_hdr
             ph = '_hud' if self.hud else ''
             self.dispatch('pxl_place_mean' + ph, (qw, qh),
                           dict({'prev_color': 'prev_color', 'cur_color': 'cur_color', 'r_output': 'output',
-                                'dilated_motion_vectors': 'dilated_motion_vectors', 'rw_place4': 'place4', 'rw_place16': 'place16'},
+                                'dilated_motion_vectors': 'dilated_motion_vectors', 'rw_place4': 'place4', 'rw_place16': 'place16', 'ui': 'ui'},
                                **({'hud_prev': 'hud_prev'} if self.hud else {})),
                           'pxl_place_mean', 'tools/fsr/pxl_place.comp (FSR_PLACE=1, PLACE_MEAN)', push=[dw, dh, rw, rh, mw, mh])
             self.dispatch('pxl_place' + ph, (cd(dw, 8), cd(dh, 8)),
                           dict({'game_motion_vector_field_x': 'game_motion_vector_field_x', 'game_motion_vector_field_y': 'game_motion_vector_field_y',
                                 'disocclusion_mask': 'disocclusion_mask', 'dilated_motion_vectors': 'dilated_motion_vectors',
-                                'place4': 'place4', 'place16': 'place16', 'rw_output': 'output', 'dilated_depth': 'dilated_depth'},
+                                'place4': 'place4', 'place16': 'place16', 'rw_output': 'output', 'dilated_depth': 'dilated_depth', 'ui': 'ui'},
                                **({'hud_layer': 'hud_layer'} if self.hud else {})),
                           'pxl_place', 'tools/fsr/pxl_place.comp (FSR_PLACE=1)', push=[dw, dh, rw, rh, mw, mh])
 

@@ -783,7 +783,7 @@ else:
         capenv = os.environ.get('FSR_CAP') or ('hud' if HUD else 'dilate,gfield' if HOOK == 'copy' else 'all')
         PLACE_IN_PXL = PLACE and PXBAND and capenv != 'all' and not {'pxl', 'pxlmean'} & set(capenv.split(','))
         for n, r in rec.res.items():
-            if n in RES or n in ('dummy', 'counters', 'inpainting_pyramid', 'prevz_kept') or n.startswith(('luma_', 'flow_')): continue
+            if n in RES or n in ('dummy', 'counters', 'inpainting_pyramid', 'prevz_kept', 'ui') or n.startswith(('luma_', 'flow_')): continue
             if PLACE_IN_PXL and n in ('place4', 'place16'): continue
             assert r.fmt in RFMT and r.mips == 1, (n, r.fmt, r.mips)
             RES[n] = IMG(r.w, r.h, RFMT[r.fmt])
@@ -917,6 +917,7 @@ else:
             b_ = []
             for b in j['bindings']:
                 r = e['binds'][b['name']]
+                if r == 'ui': assert b['kind'] == 'buffer'; b_.append(('B', -11)); continue   # LPZ's UI words (pxl_place: word 2, HDR)
                 assert b['kind'] in ('texture', 'image') and isinstance(r, str), (e['name'], b['name'], r)
                 b_.append(T(RES[r]) if b['kind'] == 'texture' else S(RES[r]))
             assert len(b_) == len(e['binds']) and len(e['push']) == 6
