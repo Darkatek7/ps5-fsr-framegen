@@ -40,9 +40,9 @@ handling; LPZ runs its own interpolators, and this project puts the FidelityFX p
 | **Vehicles and their shadows** | Driving, the road moves under things that stand still on screen. Rules on top of FSR's passes keep those things in place: the vehicle's rear is no longer dragged onto the road, its shadow stays put, its lower rim and plate are drawn whole. No constant of one vehicle. |
 | **Never without the game's vectors** | Frame generation waits until the copy of the game's motion vectors is armed. In menus, while loading and at the game's own camera cuts the game's current frame is shown, not a frame interpolated without vectors. |
 | **No line at the edge** | The game's frames have dark outermost rows and columns, which FSR would pull into the picture at camera turns. A small pass repairs them first. |
-| **About 6 to 7 ms of GPU time** | 6.1 to 7.2 ms per game frame at 4K on foot, more in dense foliage and while driving (up to about 10 ms). |
+| **About 6 to 8 ms of GPU time** | Per game frame at 4K: 6.4 to 7.2 ms on foot, standing to turning; 6.3 to 8.3 ms while driving (means over ten seconds); more in dense foliage. |
 | **A menu** | LPZ's in-game menu, as a panel of frosted glass: frame generation on or off, the FPS counter, LPZ's graphics setting, latency and shortcuts. |
-| **Checked, stage by stage** | The stages of the chain were captured on the console and compared with the same shaders run on a PC, or with a model of the pass: all of them in SDR; in HDR the optical flow, the vector copy, the game vector field, the disocclusion mask, the interpolated picture, the HUD rule, the border repair and the passes for vehicles and shadows. |
+| **Checked, stage by stage** | The stages of the chain were captured on the console and compared with the same shaders run on a PC, or with a model of the pass: all of them in SDR; in HDR the optical flow, the vector copy, the game vector field, the disocclusion mask, the interpolated picture, the HUD rule, the border repair and most of the passes for vehicles and shadows. |
 
 ## Requirements
 

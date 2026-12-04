@@ -268,7 +268,7 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   (`FSR_CAP=pair,gfield,interp FSR_WIN=640x256 FSR_WINY=960`, 219.8 MiB; take its capture in a turn while driving, with
   `fsr_cap_norebuild`, and judge it with `LSFG_FSR_DIR=out/fsr-int24m`; not run) are built. **int24 on the console** (run
   97, HDR, the owner driving in sun, about seven minutes, eight recordings `out/keep/rec/owner-i/`): armed at t=36, no failed
-  check, a clean close, the list 5.8 to 10.3 ms, the game 33.7 to 36.6 ms a frame. The owner's verdict: some ghosting, bars and
+  check, a clean close, the list 6.3 to 8.3 ms (ten-second means with every list fresh), the game 33.7 to 36.6 ms a frame. The owner's verdict: some ghosting, bars and
   flicker left in the shadow. The main one is a light wedge cut into the lobe of the cab's shadow beside the vehicle (about
   60% of the generated frames). It is stock FSR's blend, and int24's chain leaves about a third of what stock FSR and g1 draw
   there. The lobe is narrower along the motion than the vector, so both samples land on sunlit road and agree, and the light

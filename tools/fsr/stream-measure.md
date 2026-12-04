@@ -6556,10 +6556,12 @@ To judge an int24m capture taken while driving in a turn, use `fsr_cap_norebuild
 seven minutes and made eight recordings (`out/keep/rec/owner-i/i1` to `i8`; the analysis in `ana/`).
 
 - **Log.** Armed at t=36. 44 ten-second lines, no failed check, a clean close (`game closing ... generated=13695`,
-  `session ended (rc=0)`). Lists without a fresh copy came only while the console's Create menu was open (18 lines, the
-  recordings' starts and stops). The gate showed the current frame there.
-- **Cost.** The list 5.8 to 10.3 ms (means of the ten-second lines, 7.2 on average; the highest while driving). The game
-  33.7 to 36.6 ms a frame with frame generation on, 11 to 84% of its frames late.
+  `session ended (rc=0)`). In 16 lines some lists had no fresh copy (7 to 157 of about 320): the console's Create menu,
+  opened for the eight recordings' starts and stops. The last two lines (all lists without) are the 20 s before the close.
+  The gate showed the current frame there.
+- **Cost.** In the 24 lines with every list fresh (driving), the list's mean is 6.3 to 8.3 ms (7.3 on average; standing
+  at the start 6.4), its maximum up to 9.9 ms. The last line before the close reads 10.3 ms, with no fresh copy at all.
+  The game 33.7 to 36.6 ms a frame with frame generation on, 11 to 84% of its frames late.
 - **The owner's verdict.** "im Schatten sieht man noch vereinzelt ghosting/balken/flickern". The shadow as a whole stays in
   place.
 - **The clips, frame by frame.** The main artefact is a light wedge cut into the lobe of the cab's shadow beside the
@@ -6589,7 +6591,7 @@ the windows of runs 75, 76 and 90 lie behind the vehicle. Scripts and tables are
 So `FSR_STILLLAND` neither causes nor touches it, and the options added after g1 remove about two thirds of what stock FSR
 draws there. No option removes the notch itself.
 
-**The mechanism.** The lobe is a still shadow that is narrower along the motion than the vector (about 180 render pixels a
+**The mechanism.** The lobe is a still shadow that is narrower along the motion than the vector (about 180 pixels a
 frame there). Both game samples land on sunlit road on either side of it, and they agree with each other. The light rule
 therefore stands down: where both frames are painted with the same light (44% of the pixels there), or with a margin of
 about 0, the blend of two sunlit samples is drawn into the shadow. The earlier hypothesis is refuted: the path test does not
