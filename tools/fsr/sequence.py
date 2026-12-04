@@ -127,7 +127,8 @@
 #                 takes the light of the place, the mean of both real frames' light here, by the ratio of two block means
 #                 (stream-measure.md, "The light of the place below the vehicle (FSR_PLACE=1)"). Two passes, two kernels.
 #                 Capture stages placemean and place: the capture section runs both again on the picture of its second
-#                 fi_interpolate and pxl_apply (tools/fsr/fgcap.py; check-fg.py judges them).
+#                 fi_interpolate and pxl_apply (tools/fsr/fgcap.py; check-fg.py judges them). FSR_PERF3=1 runs both as their
+#                 *_fast kernels, every value the same (tools/fsr/check-same.py placefast).
 #                 FSR_SHADOW=1 (with FSR_HUDFALL=1 and the optical flow) runs tools/fsr/shadow_luma.comp (the previous
 #                 frame's luma levels 3 and 4, from the previous display buffer, every list) and tools/fsr/shadow_decide.comp
 #                 before the interpolation, once per history variant (the current luma is the variant's own pyramid):
@@ -290,6 +291,12 @@ assert not OVCLEAN or HUDPREV, 'FSR_OVCLEAN=1 needs FSR_HUDPREV=1 (the kept HUD 
 assert not OVCLEAN or STILLFIELD, \
     'FSR_OVCLEAN=1 needs FSR_EDGEFIELD=1 FSR_STILLFIELD=1 (the game vector field\'s *_ov kernel is built on fi_game_motion_vector_field_edgefield_stillfield)'
 assert not PLACE or not HUD or HUDPREV, 'FSR_PLACE=1 with FSR_HUD=layer needs FSR_HUDPREV=1 (pxl_place_mean_hud leaves the kept coverage out of the light)'
+# FSR_PERF3=1 (with FSR_PLACE=1): the same bits for less work in the place passes: pxl_place_mean[_hud] and pxl_place[_hud]
+# as their *_fast kernels (pxl_place.comp's PLACE_FAST: the block sums in parallel, each in the old order; an early return
+# where the zone cannot hold, its four texels fetched together, (6) before the lights); tools/fsr/check-same.py placefast
+PERF3 = os.environ.get('FSR_PERF3', '') not in ('', '0')
+assert os.environ.get('FSR_PERF3', '') in ('', '0', '1'), 'FSR_PERF3: 1, 0 or nothing'
+assert not PERF3 or PLACE, 'FSR_PERF3=1 needs FSR_PLACE=1 (it changes the place passes only)'
 assert not OVCLEAN or not (HOLD or SHADOW or SHADE), \
     'FSR_OVCLEAN=1 is not built with FSR_HOLD=1, FSR_SHADOW=1 or FSR_SHADE=1 (their fi_interpolate reads the previous frame\'s own pixels, unchecked against the box)'
 passes.clear(); del images[3:]; CAP = []
@@ -939,9 +946,10 @@ else:
             """A kernel of this directory with six push dwords (FSR_PXLIGHT=1's pxl_mean, pxl_apply), in every list (mode 2):
             its textures and storage images the console's images of fichain's resources (the frames, the output and the HUD
             layer through RES as FSR's passes have them)."""
-            j = json.load(open(os.path.join(FSR_DIR, e['name'] + '.json')))
-            assert not j['rejected'] and j['push_bytes'] == 24, (e['name'], j['rejected'], j['push_bytes'])   # six push dwords, as hud_window
-            EXTRA['fsr_' + e['name']] = (6, [b['vk'] for b in j['bindings']])
+            name = e['name'] + ('_fast' if PERF3 and e['name'].startswith('pxl_place') else '')   # FSR_PERF3=1: pxl_place*_fast
+            j = json.load(open(os.path.join(FSR_DIR, name + '.json')))
+            assert not j['rejected'] and j['push_bytes'] == 24, (name, j['rejected'], j['push_bytes'])   # six push dwords, as hud_window
+            EXTRA['fsr_' + name] = (6, [b['vk'] for b in j['bindings']])
             b_ = []
             for b in j['bindings']:
                 r = e['binds'][b['name']]
@@ -949,7 +957,7 @@ else:
                 assert b['kind'] in ('texture', 'image') and isinstance(r, str), (e['name'], b['name'], r)
                 b_.append(T(RES[r]) if b['kind'] == 'texture' else S(RES[r]))
             assert len(b_) == len(e['binds']) and len(e['push']) == 6
-            passes.append(dict(k=K('fsr_' + e['name']), gx=e['groups'][0], gy=e['groups'][1], binds=b_, mode=2, push=list(e['push'])))
+            passes.append(dict(k=K('fsr_' + name), gx=e['groups'][0], gy=e['groups'][1], binds=b_, mode=2, push=list(e['push'])))
             return passes[-1]
         if PREVZH:                                         # FSR_PREVZ=4, 5: the kept images exist before the mask that reads them
             KW, KH = cd(RW, 2), cd(RH, 2)
@@ -1008,6 +1016,7 @@ else:
                 if HUDCOARSE: f.write('/* FSR_HUDCOARSE=1: fi_interpolate\'s HUD tests behind hud_coarse.comp\'s bits (ffx-hudcoarse.patch) */\n#define FSR_SEQ_HUDCOARSE 1\n')
                 if LIGHTMV: f.write('/* FSR_LIGHTMV=1: the slide and pxl_apply\'s step rule ramped in with the pixel\'s own motion (ffx-lightmv.patch, PXL_MV) */\n#define FSR_SEQ_LIGHTMV 1\n')
                 if PERF2: f.write('/* FSR_PERF2=1: the same bits for less work (ffx-msad.patch, ffx-nodist.patch, hud_coarse_batch) */\n#define FSR_SEQ_PERF2 1\n')
+                if PERF3: f.write('/* FSR_PERF3=1: the same bits for less work in the place passes (pxl_place*_fast, PLACE_FAST) */\n#define FSR_SEQ_PERF3 1\n')
                 if EDGEFIELD: f.write('/* FSR_EDGEFIELD=1: the game vector field continued past the edge the picture leaves through (ffx-edgefield.patch) */\n#define FSR_SEQ_EDGEFIELD 1\n')
                 if EDGE: f.write('/* FSR_EDGE=1: fi_interpolate leaves the frames\' outermost %d rows and columns out */\n#define FSR_SEQ_EDGE %d\n' % (2, 2))
                 if BORDER: f.write('/* FSR_BORDER=repair: the game frames\' outermost 2 rows and columns replaced by the third */\n#define FSR_SEQ_BORDER 1\n')
@@ -1334,6 +1343,7 @@ else:
         if HUDCOARSE: INFO['hudcoarse'] = 1              # FSR_HUDCOARSE: hud_coarse and fi_interpolate_atlas_hudfall_lightz_slide_hc (absent without it)
         if LIGHTMV: INFO['lightmv'] = 1                  # FSR_LIGHTMV: fi_interpolate_atlas_hudfall_lightz_slide_mv[_hc] and pxl_apply*_mv (absent without it)
         if PERF2: INFO['perf2'] = 1                      # FSR_PERF2: the *_msad search, the *_nd passes, hud_coarse_batch (absent without it)
+        if PERF3: INFO['perf3'] = 1                      # FSR_PERF3: pxl_place_mean[_hud]_fast and pxl_place[_hud]_fast (absent without it)
         if SLIDE: INFO['slide'] = 1                      # FSR_SLIDE: fi_interpolate_atlas_hudfall_lightz_slide (absent without it)
         if PREVZH: INFO['prevzh'] = PREVZH               # FSR_PREVZ=4, 5: fi_disocclusion_mask_atlas_dm_sil_still_lightz_prevzh, _prevzv on the kept image (absent without it)
         if EDGEFIELD: INFO['edgefield'] = 1              # FSR_EDGEFIELD: fi_game_motion_vector_field_edgefield (absent without it)

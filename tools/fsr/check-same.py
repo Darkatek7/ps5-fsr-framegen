@@ -8,6 +8,7 @@ run on lavapipe on the same inputs, and every texel they write is compared byte 
   tools/fsr/check-same.py msad [--big 1] [--scenes DIR ...] [--neg]
   tools/fsr/check-same.py nodist --scenes DIR ... [--neg]
   tools/fsr/check-same.py hcbatch [--huds N] [--neg]
+  tools/fsr/check-same.py placefast [--fuzz N] [--big N] [--scenes DIR ...] [--neg]
 
 Subjects (the old pass -> the new passes):
   pxsplit   FSR_PXSPLIT=1: pxl_apply_band[_hud[_ov]] -> pxl_apply_rgb[_hud[_ov]] (the step rule alone) and then
@@ -29,6 +30,15 @@ Subjects (the old pass -> the new passes):
             its atlas
   hcbatch   FSR_PERF2=1: hud_coarse -> hud_coarse_batch (HC_BATCH), on HUD layers and kept coverages made to find a wrong
             bit (as hudcoarse's --huds) at four sizes, none, and HUD everywhere; every word of the buffer
+  placefast FSR_PERF3=1: pxl_place_mean[_hud] -> pxl_place_mean[_hud]_fast (the block sums in parallel, each in the old
+            order) and pxl_place[_hud] -> pxl_place[_hud]_fast (an early return where the zone cannot hold, the zone's
+            four texels fetched together, (6) before the lights), PLACE_FAST in pxl_place.comp. Both place images (every
+            texel, filled with a pattern first) and then the output of both applies on the old block light. --fuzz cases
+            at 1920 x 1080 and 1000 x 604 (six kinds in turn: field motion up to 8, 60, 250 and 700 px, the whole vector
+            at the early return's bound, a followed vehicle with its depth on both sides of (6)'s bounds), SDR and HDR in
+            turn (LPZ's UI word 2), with and without the HUD; --scenes through int18's chain with FSR_PLACE=1, both
+            pairs on the inputs it gave the _hud pair (a 4K scene takes about 0.86 GB: one scene a process under a
+            memory limit, since one process over many grows)
 
 Inputs:
   --fuzz N    N random cases per kernel variant at 1920 x 1080 (render 1152 x 648), SDR and HDR alternately: frames of
@@ -53,7 +63,8 @@ Inputs:
 
 The kernels are the ones in $LSFG_FSR_DIR (default out/fsr; tools/fsr/build.py builds them). What this cannot show: that
 RADV's code for the new kernels rounds as RADV's code for the old one does. The new kernels evaluate the old expressions
-unchanged (only moved behind branches, or their code left out), so ACO sees the same arithmetic; see stream-measure.md.
+unchanged (only moved behind branches, or their code left out), so ACO sees the same arithmetic; see stream-measure.md
+(for placefast also "Cheaper place passes (FSR_PERF3=1)": the float operations of both listings compared).
 Needs numpy and lavapipe: the image ps5fg-shaders."""
 import argparse, glob, json, os, subprocess, sys, tempfile, time
 import numpy as np
@@ -943,9 +954,247 @@ def hcbatch_main(args, tally, neg):
                 neg.cases += 1; neg.fails += not caught
 
 
+# ---- placefast: FSR_PERF3's place passes (pxl_place.comp's PLACE_FAST)
+
+# (old block light, new block light, old apply, new apply, with the HUD layer and the kept coverage)
+PLACE_PAIRS = [('pxl_place_mean', 'pxl_place_mean_fast', 'pxl_place', 'pxl_place_fast', False),
+               ('pxl_place_mean_hud', 'pxl_place_mean_hud_fast', 'pxl_place_hud', 'pxl_place_hud_fast', True)]
+PLACE_KINDS = ('motion 8', 'motion 60', 'motion 250', 'motion 700', 'at the bound', 'a followed vehicle')
+PLACE_APART, PLACE_STILL, PLACE_BOUND = 8.0, 0.15, 1.25          # pxl_place.comp's APART, STILL and ZONE_BOUND
+
+
+def place_case(rng, dw, dh, rw, rh, hdr, kind):
+    """Inputs of pxl_place_mean[_hud] and pxl_place[_hud] (ref resources by binding name) and a description. The kinds
+    (PLACE_KINDS): smooth motion of the game field (half vectors up to 8, 60, 250, 700 display px) with steps and holes; the
+    whole vector's |v| max(rs) around APART / (1 + STILL), where the zone can just hold, and ZONE_BOUND's margin (the still
+    patches' vectors anti-parallel and up to STILL |v| long); a followed vehicle (the road moving down the screen, the
+    vehicle and its shadow standing still, its depth on either side of (6)'s bounds). Everywhere: still patches in the
+    dilated vectors (some at FSTILL's ratio and the 8-render-px floor of pxl_place_mean), lights that differ between the
+    frames by about the rule's thresholds, the mask in every combination, a HUD layer and a kept coverage."""
+    import fichain
+    sx, sy = rw / dw, rh / dh
+    mr = max(sx, sy)
+    P = 64
+    tex = blocks(rng, dh + 2 * P, dw + 2 * P)
+    sh = int(rng.integers(-P // 2, P // 2)), int(rng.integers(-P // 2, P // 2))
+    # the game field's half vector (display px) and the dilated vectors' whole one (display px), on the render grid
+    if kind < 4:
+        amp = [8.0, 60.0, 250.0, 700.0][kind]
+        f = np.stack([smooth(rng, rh, rw, 5, -amp, amp), smooth(rng, rh, rw, 5, -amp, amp) * 0.6], -1)
+        y0, x0 = int(rng.integers(0, rh // 2)), int(rng.integers(0, rw // 2))
+        f[y0:y0 + rh // 3, x0:x0 + rw // 3] = rng.uniform(-amp / 4, amp / 4, 2)
+    elif kind == 4:
+        ang = smooth(rng, rh, rw, 3, 0.0, 2 * np.pi)
+        mag = PLACE_APART / (1 + PLACE_STILL) / mr * smooth(rng, rh, rw, 6, 0.85, 1.2) / 2
+        f = np.stack([mag * np.cos(ang), mag * np.sin(ang)], -1)
+    else:
+        f = np.stack([smooth(rng, rh, rw, 3, -8.0, 8.0), smooth(rng, rh, rw, 3, 20.0, 120.0)], -1)
+    holes = smooth(rng, rh, rw, 40) > 0.93
+    dv = 2 * f.copy()
+    depth = smooth(rng, rh, rw, 6, 0.01, 0.2)
+    still = np.zeros((rh, rw), bool)
+    for k in range(10 if kind != 5 else 3):                       # still patches: vehicles, characters
+        w_, h_ = int(rng.integers(rw // 30, rw // 5)), int(rng.integers(rh // 30, rh // 5))
+        x_, y_ = int(rng.integers(0, rw - w_)), int(rng.integers(0, rh - h_))
+        if kind == 5: x_, y_ = int(rw * rng.uniform(0.25, 0.6)), int(rh * rng.uniform(0.35, 0.6))
+        sl = (slice(y_, y_ + h_), slice(x_, x_ + w_))
+        c = [rng.uniform(0, PLACE_STILL), PLACE_STILL * 0.999, PLACE_STILL * 1.001, 0.0][k % 4]
+        if kind == 4: c = rng.uniform(0.12, PLACE_STILL)
+        dv[sl] = -c * 2 * f[sl] if k % 2 == 0 else c * 2 * f[sl] * rng.uniform(-1, 1, 2)
+        if k % 5 == 4: dv[sl] = rng.uniform(-1, 1, 2) * 8.0 / np.array([sx, sy]) * rng.uniform(0.9, 1.1)   # about the 8-px floor
+        depth[sl] *= np.exp(rng.choice([-0.5, 0.0, 0.1, 0.2, 0.25, 0.3, 0.5]))   # (6): farther, equal, inside and beyond its bounds
+        still[sl] = True
+    # the frames: a texture moving with the field, under lights that move with it, stand still, or step between the frames
+    Lc = shadows(rng, dh, dw, 6) * smooth(rng, dh, dw, 6, 0.4, 1.0)
+    Lp = Lc * np.exp(smooth(rng, dh, dw, 4, -0.45, 0.45)) if kind >= 4 else \
+        shadows(np.random.default_rng(rng.integers(1 << 30)), dh, dw, 6, rng.uniform(-40, 40), rng.uniform(-40, 40)) * smooth(rng, dh, dw, 6, 0.4, 1.0)
+    cur = tex[P:P + dh, P:P + dw] / 255 * Lc[..., None]
+    prev = tex[P + sh[1]:P + sh[1] + dh, P + sh[0]:P + sh[0] + dw] / 255 * Lp[..., None]
+    ty = np.clip(((np.arange(dh) + 0.5) * rh / dh).astype(int), 0, rh - 1); tx = np.clip(((np.arange(dw) + 0.5) * rw / dw).astype(int), 0, rw - 1)
+    fd = (f[ty][:, tx].astype(np.float16).astype(F) / F([dw, dh])).astype(np.float16).astype(F) * F([dw, dh])
+    Y, X = np.mgrid[0:dh, 0:dw].astype(F) + 0.5
+    ps, cs = bilerp(prev, X + fd[..., 0], Y + fd[..., 1]), bilerp(cur, X - fd[..., 0], Y - fd[..., 1])
+    t = rng.choice(np.array([0.5, 0.5, 0.0, 1.0, 0.3], F), (dh // 32 + 1, dw // 32 + 1))
+    t = np.repeat(np.repeat(t, 32, 0), 32, 1)[:dh, :dw, None]
+    out = ps * (1 - t) + cs * t
+    pick = rng.choice(np.array([0, 0, 1, 2]), (dh // 64 + 1, dw // 64 + 1))       # FSR's picture, or one frame here (5)
+    pick = np.repeat(np.repeat(pick, 64, 0), 64, 1)[:dh, :dw, None]
+    out = np.where(pick == 1, prev, np.where(pick == 2, cur, out))
+    noise = smooth(rng, dh, dw, 30) > 0.9
+    out[noise] = rng.uniform(0, 1, (int(noise.sum()), 3))
+    fxw, fyw = field_words(rng, f, rw, rh, dw, dh, holes)
+    mb = rng.choice(np.array([[255, 255]] * 4 + [[0, 255], [255, 0], [0, 0], [128, 255], [255, 128]], np.uint8), (rh // 16 + 1, rw // 16 + 1))
+    mask = np.repeat(np.repeat(mb, 16, 0), 16, 1)[:rh, :rw]
+    dvu = (dv / F([dw, dh])).astype(np.float16)                              # RG16F, the whole vector in UV
+    # the HUD layer (bytes 5 and 6 of 255 around its threshold) and the kept coverage with LPZ's box marks
+    hud = np.zeros((dh, dw, 4), np.uint8)
+    for k in range(10):
+        w_, h_ = int(rng.integers(8, dw // 8)), int(rng.integers(8, dh // 8))
+        x_, y_ = int(rng.integers(0, dw - w_)), int(rng.integers(0, dh - h_))
+        hud[y_:y_ + h_, x_:x_ + w_, k % 4] = [255, 6, 5, 0, 40][k % 5]
+    kept = fichain.keep_hud(np.roll(hud, (int(rng.integers(-40, 40)), int(rng.integers(-40, 40))), (0, 1)))
+    for _ in range(4):
+        w_, h_ = int(rng.integers(8, dw // 10)), int(rng.integers(8, dh // 10))
+        x_, y_ = int(rng.integers(0, dw // 2 - w_)), int(rng.integers(0, dh // 2 - h_))
+        kept[y_:y_ + h_, x_:x_ + w_][rng.uniform(0, 1, (h_, w_)) < 0.7] = 191
+    fmt = 'rgb10a2' if hdr else 'rgba8'
+    res = dict(prev_color=ref.Img(fmt, pack(prev, hdr)), cur_color=ref.Img(fmt, pack(cur, hdr)), output=ref.Img(fmt, pack(out, hdr)),
+               dilated_motion_vectors=ref.Img('rg16f', dvu), game_motion_vector_field_x=ref.Img('r32ui', fxw),
+               game_motion_vector_field_y=ref.Img('r32ui', fyw), disocclusion_mask=ref.Img('rg8', mask),
+               dilated_depth=ref.Img('r32f', depth.astype(F)), hud_layer=ref.Img('rgba8', hud), hud_prev=ref.Img('r8', kept),
+               ui=ref.Buf(np.array([0, 0, 1 if hdr else 0, 0], '<u4').tobytes()))
+    return res, 'fuzz %dx%d %s %s' % (dw, dh, 'HDR' if hdr else 'SDR', PLACE_KINDS[kind])
+
+
+def place_push(dw, dh, rw, rh):
+    return [dw, dh, rw, rh, cdiv(dw, 4), cdiv(dh, 4)]
+
+
+def place_mean_run(kernel, res, dims):
+    """pxl_place_mean[_hud][_fast] on res (bindings by fichain's resource names): -> (place4, place16), each first filled with a
+    pattern no kernel writes, so a texel left unwritten shows"""
+    dw, dh, rw, rh = dims
+    p4 = ref.Img('rgba16f', np.full((cdiv(dh, 4), cdiv(dw, 4), 4), 0x7d5a, '<u2').view('<f2'))
+    p16 = ref.Img('rgba16f', np.full((cdiv(dh, 16), cdiv(dw, 16), 4), 0x7d5a, '<u2').view('<f2'))
+    b = dict(prev_color=res['prev_color'], cur_color=res['cur_color'], r_output=res['output'],
+             dilated_motion_vectors=res['dilated_motion_vectors'], rw_place4=p4, rw_place16=p16, ui=res['ui'])
+    if 'hud' in kernel: b['hud_prev'] = res['hud_prev']
+    ref.run(kernel, (cdiv(dw, 16), cdiv(dh, 16), 1), b, place_push(dw, dh, rw, rh))
+    return p4, p16
+
+
+def place_apply_run(kernel, res, dims, p4, p16):
+    """pxl_place[_hud][_fast] on a copy of the output: -> the output's texels"""
+    dw, dh, rw, rh = dims
+    o = ref.Img(res['output'].fmt, res['output'].levels[0].copy())
+    b = dict(game_motion_vector_field_x=res['game_motion_vector_field_x'], game_motion_vector_field_y=res['game_motion_vector_field_y'],
+             disocclusion_mask=res['disocclusion_mask'], dilated_motion_vectors=res['dilated_motion_vectors'], place4=p4, place16=p16,
+             rw_output=o, dilated_depth=res['dilated_depth'], ui=res['ui'])
+    if 'hud' in kernel: b['hud_layer'] = res['hud_layer']
+    ref.run(kernel, (cdiv(dw, 8), cdiv(dh, 8), 1), b, place_push(dw, dh, rw, rh))
+    return o.data
+
+
+def place_census(res, dims, before, after, tally):
+    """what the old apply did: pixels it changed, and of those the ones whose |v| max(rs) lies in ZONE_BOUND's margin, where an
+    early return with a bound of 1 (or anything under 1 + STILL) would have left them as they were"""
+    dw, dh, rw, rh = dims
+    fx, fy = res['game_motion_vector_field_x'].data, res['game_motion_vector_field_y'].data
+    tx = np.clip(np.floor((np.arange(dw, dtype=F) + F(0.5)) * F(rw / dw)).astype(int), 0, rw - 1)
+    ty = np.clip(np.floor((np.arange(dh, dtype=F) + F(0.5)) * F(rh / dh)).astype(int), 0, rh - 1)
+    wx, wy = fx[ty][:, tx], fy[ty][:, tx]
+    valid = ((wx >> 21) & 1023) != 0
+    hx = (wx & 0xffff).astype(np.uint16).view(np.float16).astype(F) * F(dw)
+    hy = (wy & 0xffff).astype(np.uint16).view(np.float16).astype(F) * F(dh)
+    vb = 2 * np.hypot(hx, hy) * max(rw / dw, rh / dh)
+    chg = (before != after) if before.ndim == 2 else (before != after).any(-1)
+    tally.add('pixels', dw * dh); tally.add('pixels with a field entry', valid.sum())
+    tally.add('left by the bound (|v| max(rs) 1.25 <= 8)', (valid & (vb * PLACE_BOUND <= PLACE_APART)).sum())
+    tally.add('relit by the old pass', chg.sum())
+    m = chg & (vb <= PLACE_APART)
+    tally.add('relit with |v| max(rs) in (8 / 1.15, 8]', m.sum())
+    return chg.sum(), m.sum()
+
+
+def place_compare(pair, res, dims, tally, what, keep=None):
+    """the old and the new block light, then the old and the new apply on the old block light; every texel compared"""
+    mo, mn, ao, an, _ = pair
+    t = time.time()
+    o4, o16 = place_mean_run(mo, res, dims)
+    n4, n16 = place_mean_run(mn, res, dims)
+    same_mean = o4.data.tobytes() == n4.data.tobytes() and o16.data.tobytes() == n16.data.tobytes()
+    before = res['output'].data
+    oo = place_apply_run(ao, res, dims, o4, o16)
+    on = place_apply_run(an, res, dims, o4, o16)
+    same_apply = oo.tobytes() == on.tobytes()
+    tally.cases += 2; tally.fails += (not same_mean) + (not same_apply)
+    n, nb = place_census(res, dims, before, oo, tally)
+    tally.add('block texels (4 x 4 and 16 x 16)', o4.w * o4.h + o16.w * o16.h)
+    print('  %-66s mean %s, apply %s  relit %7d (%d in the bound\'s margin)  %.0f s' % (
+        what, 'same' if same_mean else 'DIFFERENT (%d / %d texels)' % ((o4.data != n4.data).any(-1).sum(), (o16.data != n16.data).any(-1).sum()),
+        'same' if same_apply else 'DIFFERENT (%d pixels)' % int(((oo != on) if oo.ndim == 2 else (oo != on).any(-1)).sum()), n, nb, time.time() - t), flush=True)
+    if keep is not None: keep.append((pair, res, dims, what, o4.data.tobytes() + o16.data.tobytes(), oo.tobytes(), (o4, o16)))
+    return same_mean and same_apply
+
+
+def place_sizes(args):
+    """args.fuzz cases at 1920x1080 and 1000x604 (two of each in turn), then args.big at 3840x2160"""
+    small = [(1920, 1080, 1152, 648), (1000, 604, 600, 362)]
+    return [small[(i // 2) % 2] for i in range(args.fuzz)] + [(3840, 2160, 2304, 1296)] * args.big
+
+
+def placefast_main(args, tally, neg):
+    keep = []
+    if args.fuzz or args.big:
+        print('fuzz (kernels from %s):' % ref.FSR_DIR)
+        for pi, pair in enumerate(PLACE_PAIRS):
+            for ci, (dw, dh, rw, rh) in enumerate(place_sizes(args)):
+                kind, hdr = ci % len(PLACE_KINDS), (ci // len(PLACE_KINDS) + ci) % 2 == 1
+                seed = 5000 + 100 * pi + ci
+                res, what = place_case(np.random.default_rng(seed), dw, dh, rw, rh, hdr, kind)
+                place_compare(pair, res, (dw, dh, rw, rh), tally, '%s, %s (seed %d)' % (pair[2], what, seed), keep if dw < 1200 else None)
+                del res
+    for path in args.scenes:
+        t = time.time()
+        taps, what = scene_inputs(path, ('pxl_place_mean', 'pxl_place'), place=True)
+        km, _, rm, pm = taps['pxl_place_mean']; ka, _, ra, pa = taps['pxl_place']
+        pair = [p for p in PLACE_PAIRS if p[0] == km][0]
+        assert pair[2] == ka and pm == pa, (km, ka, pm, pa)
+        res = dict(prev_color=rm['prev_color'], cur_color=rm['cur_color'], output=rm['r_output'], ui=rm['ui'],
+                   **{k: ra[k] for k in ('dilated_motion_vectors', 'game_motion_vector_field_x', 'game_motion_vector_field_y',
+                                         'disocclusion_mask', 'dilated_depth')},
+                   **({'hud_prev': rm['hud_prev'], 'hud_layer': ra['hud_layer']} if pair[4] else {}))
+        assert ra['rw_output'].data.tobytes() == rm['r_output'].data.tobytes(), 'the apply reads another picture than the mean'
+        print('%s, int18\'s chain with FSR_PLACE=1 (%.0f s):' % (what, time.time() - t))
+        place_compare(pair, res, tuple(pm[:4]), tally, '%s on the chain\'s inputs' % ka)
+        other = PLACE_PAIRS[0]                          # and the kernels without the HUD layer on the same inputs
+        place_compare(other, res, tuple(pm[:4]), tally, '%s on the same inputs (no HUD bindings)' % other[2])
+    if args.neg:
+        real = ref.FSR_DIR
+        with tempfile.TemporaryDirectory() as tmp:
+            for f in glob.glob(os.path.join(real, '*.json')) + glob.glob(os.path.join(real, '*.spv')): os.symlink(f, os.path.join(tmp, os.path.basename(f)))
+            for src, defs, change, name, why in NEG['placefast']:
+                build_variant(src, defs, change, 'neg_' + name, tmp)
+                ref.FSR_DIR = tmp
+                caught = False
+                for pair, res, dims, what, mean_bytes, apply_bytes, (o4, o16) in keep:
+                    if ('hud' in name) != pair[4]: continue
+                    if 'mean' in name:
+                        n4, n16 = place_mean_run('neg_' + name, res, dims)
+                        caught = n4.data.tobytes() + n16.data.tobytes() != mean_bytes
+                    else:
+                        caught = place_apply_run('neg_' + name, res, dims, o4, o16).tobytes() != apply_bytes
+                    if caught: break
+                ref.FSR_DIR = real
+                print('negative control: %s (%s): %s' % (why, name, 'caught (%s)' % what if caught else 'NOT CAUGHT: the check would not have seen this change'), flush=True)
+                neg.cases += 1; neg.fails += not caught
+
+
+PF = ['-DPLACE_FAST=1']
+NEG['placefast'] = [
+    ('pxl_place.comp', ['-DPLACE_MEAN=1', '-DPLACE_HUD=1'] + PF,
+     ('const float mm = sMk[b * 16 + j], lv = sL[cl][b * 16 + j];', 'const float mm = sMk[b * 16 + 15 - j], lv = sL[cl][b * 16 + 15 - j];'),
+     'pxl_place_mean_hud_fast', 'each block\'s sums in the order j = 15..0 (only the rounding changes)'),
+    ('pxl_place.comp', ['-DPLACE_MEAN=1'] + PF,
+     ('s += vec4(sSum[1][j][0], sSum[1][j][1], sSum[1][j][2], sSum[1][j][3]);', 's += vec4(sSum[1][15 - j][0], sSum[1][15 - j][1], sSum[1][15 - j][2], sSum[1][15 - j][3]);'),
+     'pxl_place_mean_fast', 'the 16 x 16 sum over the blocks in the order 15..0 (only the rounding changes)'),
+    ('pxl_place.comp', ['-DPLACE_MEAN=1', '-DPLACE_HUD=1'] + PF,
+     ('for (int j = 0; j < 16; j++) m16 = max(m16, sMx4[j]);', 'for (int j = 0; j < 15; j++) m16 = max(m16, sMx4[j]);'),
+     'pxl_place_mean_hud_fast', 'the 16 x 16 block\'s largest vector without its last 4 x 4 block'),
+    ('pxl_place.comp', ['-DPLACE_HUD=1'] + PF, ('const float ZONE_BOUND = 1.25;', 'const float ZONE_BOUND = 1.0;'),
+     'pxl_place_hud_fast', 'the early return at |v| max(rs) <= APART (a bound of 1, under 1 + STILL)'),
+    ('pxl_place.comp', PF, ('const ivec2 ts = !o1 && s1 ? t1 : !o2 && s2 ? t2 :', 'const ivec2 ts = !o2 && s2 ? t2 : !o1 && s1 ? t1 :'),
+     'pxl_place_fast', 'the still texel of the second place before the first'),
+    ('pxl_place.comp', ['-DPLACE_HUD=1'] + PF, ('if (wz == 0.0) return;', 'if (wz < 0.5) return;'),
+     'pxl_place_hud_fast', '(6)\'s early return where its factor is under 0.5, not 0'),
+    ('pxl_place.comp', PF, ('if (!(!o1 && (s1 || !o2 && (s2 ||', 'if (!(!o1 && (s1 || (s2 ||'),
+     'pxl_place_fast', 'the zone\'s walk on past an off-screen second place'),
+]
+
+
 def main(argv):
     ap = argparse.ArgumentParser()
-    ap.add_argument('subject', choices=['pxsplit', 'hudcoarse', 'msad', 'nodist', 'hcbatch'])
+    ap.add_argument('subject', choices=['pxsplit', 'hudcoarse', 'msad', 'nodist', 'hcbatch', 'placefast'])
     ap.add_argument('--huds', type=int, default=2)
     ap.add_argument('--fuzz', type=int, default=0)
     ap.add_argument('--big', type=int, default=0)
@@ -974,9 +1223,9 @@ def main(argv):
         print('census over the compared cases: ' + ', '.join('%s %d' % kv for kv in tally.census.items()))
         neg = Tally()
         if args.neg: hudcoarse_negatives(args, neg)
-    if args.subject in ('msad', 'nodist', 'hcbatch'):
+    if args.subject in ('msad', 'nodist', 'hcbatch', 'placefast'):
         neg = Tally()
-        dict(msad=msad_main, nodist=nodist_main, hcbatch=hcbatch_main)[args.subject](args, tally, neg)
+        dict(msad=msad_main, nodist=nodist_main, hcbatch=hcbatch_main, placefast=placefast_main)[args.subject](args, tally, neg)
         print('census: %s' % ', '.join('%s %d' % kv for kv in tally.census.items()))
         args.neg = args.neg or neg.cases > 0
     ok =tally.fails == 0 and (not args.neg or neg.fails == 0)

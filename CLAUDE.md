@@ -217,7 +217,19 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   equal to the model in three captures (a fast turn included), the full flow's list 2.0 ms (o1 3.5 to 3.8), no zero luma
   byte in any HDR capture (the darkest pixel reads 2), so the correction never ran there; int21mp (int20m with it and
   `FSR_PROF=1`) the list 0.5 ms cheaper than int20p's (the search 0.76 -> 0.31 ms, `hud_coarse` 0.16 -> 0.11, the `_nd`
-  kernels no measurable gain), its place stages equal the PC's; "Another cheaper list" in stream-measure.md. `FSR_PLACE=1` (with `FSR_SEQ=fg`, with `FSR_HUD=layer` also
+  kernels no measurable gain), its place stages equal the PC's; "Another cheaper list" in stream-measure.md. `FSR_PERF3=1` (with `FSR_PLACE=1`; 2026-12-04,
+  on the console in run 96): `pxl_place_mean[_hud]` and `pxl_place[_hud]` on their `*_fast` kernels (`pxl_place.comp`'s
+  `PLACE_FAST`), every value they write the same, the passes, bindings and barriers as they were (run 96 measured the
+  two at about 1.0 ms a list on foot, where the rule never acts). The block light's sums run in 128 threads at once, each
+  in the old order (they ran in 16 threads, two dependent LDS reads a pixel, while seven waves waited), with the five
+  fetches before the first wait. The apply returns where (1) cannot hold at any place (|v| max(rs) 1.25 <= 8; the bound
+  is 1.15), fetches the four places together and tests (6) before the light reads. `check-same.py placefast` on lavapipe:
+  fuzz in SDR and HDR with and without the HUD, at the bound, a followed vehicle, and int18's chain on lab drives,
+  chases and on foot, every texel equal, seven negative controls caught; int20 rebuilt byte for byte. Estimated 0.35 to
+  0.55 ms a list on foot; on the console (int22mp against int21mp, run 96) the apply 0.36 -> 0.10 ms standing and 0.40 -> 0.28
+  turning, the mean pass only 0.69 -> 0.64 (its reads), the capture's place stages ok; int22p, int22mp and the play build
+  int22 (int20 + `FSR_PERF2=1 FSR_PERF3=1`); "Cheaper place passes (FSR_PERF3=1)"
+  in stream-measure.md. `FSR_PLACE=1` (with `FSR_SEQ=fg`, with `FSR_HUD=layer` also
   `FSR_HUDPREV=1`; int19 is int18 plus it, built 2026-12-03, not run on the console): `pxl_place.comp` after `pxl_apply`.
   `pxl_place_mean` keeps the surface layer's light (a still vehicle's or character's own pixels left out) of the previous,
   current and generated frame per 4 x 4 and 16 x 16 block, in `pxl_mean`'s memory; `pxl_place` relights FSR's picture with

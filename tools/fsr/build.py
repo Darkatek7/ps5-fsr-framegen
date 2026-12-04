@@ -343,7 +343,13 @@ HC_VARIANTS = {'gate_copy_cut': ('gate_copy.comp', ['-DGATE_CUT=1']),   # FSR_CU
                'pxl_place_hud': ('pxl_place.comp', ['-DPLACE_HUD=1']),
                'pxl_place_mean_hud': ('pxl_place.comp', ['-DPLACE_MEAN=1', '-DPLACE_HUD=1']),
                # FSR_PERF2=1: hud_coarse with each batch of its fetches issued before the batch's first comparison
-               'hud_coarse_batch': ('hud_coarse.comp', ['-DHC_BATCH=1'])}
+               'hud_coarse_batch': ('hud_coarse.comp', ['-DHC_BATCH=1']),
+               # FSR_PERF3=1: the place passes, every value they write the same, for less time (PLACE_FAST: the block
+               # sums in 128 threads at once; (1)'s places fetched together behind a bound on |v|, (6) before the light)
+               'pxl_place_fast': ('pxl_place.comp', ['-DPLACE_FAST=1']),
+               'pxl_place_hud_fast': ('pxl_place.comp', ['-DPLACE_HUD=1', '-DPLACE_FAST=1']),
+               'pxl_place_mean_fast': ('pxl_place.comp', ['-DPLACE_MEAN=1', '-DPLACE_FAST=1']),
+               'pxl_place_mean_hud_fast': ('pxl_place.comp', ['-DPLACE_MEAN=1', '-DPLACE_HUD=1', '-DPLACE_FAST=1'])}
 # FSR_NFILL (PC only so far, tools/fsr/ffx-nfill.patch on top of ffx-slide.patch, and pxl_apply.comp's PXL_NFILL): the fill
 # where neither frame is painted because one sample lies off screen and the mask rejects the other (the band below a vehicle
 # the road leaves the screen through). Fill 1 the current frame's own pixel (int18's), 2 the mean of both frames' own pixels
