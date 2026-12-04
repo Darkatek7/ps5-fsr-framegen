@@ -6342,11 +6342,12 @@ Profiles (`check-prof.py`, about 200 lists each), at the same place as int22mp's
 - **The turning list total gained only 0.014 ms.** The two turns differ: `fi_interpolate` took 1.87 ms against 1.76, and
   the game field 0.76 against 0.69. With `FSR_BARRIER=lean` the clocks of one group overlap, so compare list totals
   taken at the same motion.
-- **While driving int23 may cost more than int22** (not measured). With the need pass at 0.42 ms, at 64% of the blocks
-  marked the gated mean pass would take about 0.4 ms and the apply about 0.2, about 1.0 ms against int22's 0.93. At 16%
-  it would be about 0.6.
+- **While driving int23 may cost more or less than int22** (not measured). With the need pass at 0.42 ms, at 64% of the
+  blocks marked the gated mean pass would take about 0.4 ms and the apply about 0.2: about 1.0 ms against int22's 0.93.
+  At 16% it would be about 0.6, so 0.3 ms cheaper.
 
-One capture at a turn (`fsr_cap_norebuild`, LPZ's counter off, its menu closed), judged with `check-fg.py --hdr`:
+One capture at a turn (with `fsr_cap_norebuild`; `place` equal everywhere, so no box of LPZ's lay in the window), judged
+with `check-fg.py --hdr`:
 
 - **`placeneed` ok.** The bitmap's 32400 texels were compared. The PC marks 20 blocks from the pixels the capture
   determines and the console 808 (2.5% of the grid; pixels outside the window mark blocks inside it). None of the PC's

@@ -239,14 +239,14 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   proven redundant). On the lab's
   on-foot scenes 0 to 3% of the blocks are marked (estimated 0.5 to 0.6 ms a list saved), on its chases 2 to 7% and its
   drives 16 to 64% (at 64% about int22's cost). check-fg: stage `placeneed` (one way, by the PC-only
-  `pxl_place_need_strict`, the apply's own tests as it runs them; inconclusive on foot), `placemean` only in the marked
+  `pxl_place_need_strict`, the apply's own tests as it runs them), `placemean` only in the marked
   blocks, `place` with the gated kernel, so the gate's console proof needs a drive. int23 (int22 + it) and int23mp
   (`FSR_CAP=pair,placemean,place FSR_WIN=704x344 FSR_WINY=952 FSR_PROF=1`, exactly the 220 MiB) are built. On the console
   (int23mp, run 96, HDR, about 5.5 hours, every line fresh, no failed check): the place passes 0.74 -> 0.35 ms standing and
   0.93 -> 0.55 turning (the need pass 0.23 / 0.42, about twice its estimate; the list 6.14 / 7.13 against int22mp's 6.45 /
   7.14), one capture at a turn `placeneed` ok (0 of the PC's blocks missing), `placemean` inconclusive (704 blocks, 100% by
-  the rule), `place` ok; while driving it may cost about 0.1 ms more than int22 (not measured), so int22 stays the play
-  build; "Only the blocks the apply reads (FSR_PLACEGATE=1)" in stream-measure.md. `FSR_PLACE=1` (with `FSR_SEQ=fg`, with `FSR_HUD=layer` also
+  the rule), `place` ok; while driving it may cost from about 0.3 ms less to 0.1 ms more than int22 (16 to 64% of the
+  blocks marked, not measured), so int22 stays the play build; "Only the blocks the apply reads (FSR_PLACEGATE=1)" in stream-measure.md. `FSR_PLACE=1` (with `FSR_SEQ=fg`, with `FSR_HUD=layer` also
   `FSR_HUDPREV=1`; int19 is int18 plus it, built 2026-12-03, not run on the console): `pxl_place.comp` after `pxl_apply`.
   `pxl_place_mean` keeps the surface layer's light (a still vehicle's or character's own pixels left out) of the previous,
   current and generated frame per 4 x 4 and 16 x 16 block, in `pxl_mean`'s memory; `pxl_place` relights FSR's picture with
