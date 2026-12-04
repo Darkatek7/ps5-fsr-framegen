@@ -206,7 +206,15 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   `fi_interpolate`'s HUD tests only where a bit is set): both leave the picture bit for bit as it was
   (`check-same.py pxsplit|hudcoarse` on lavapipe, with negative controls); on the console (perf1p against int18p, run 95,
   HDR, the same place) the list 6.35 / 7.20 ms standing / turning against 6.81 / 8.08, no failed check, the picture not
-  captured there; "A cheaper list" in stream-measure.md. `FSR_PLACE=1` (with `FSR_SEQ=fg`, with `FSR_HUD=layer` also
+  captured there; "A cheaper list" in stream-measure.md. `FSR_PERF2=1` (with `FSR_SEQ=fg` or `of`; 2026-12-04, not run on
+  the console): four passes on other kernels, every value they write the same, the passes, bindings and barriers as they
+  were. The optical flow's search on the masked SAD instruction (`ffx-msad.patch`, `*_msad`: `v_mqsad_u32_u8`, and a
+  correction where a word of the block has a zero byte), `fi_reconstruct_previous_depth` and the mask without their
+  samples of the distortion field, which is LPZ's black image (`ffx-nodist.patch`, `*_nd`), and `hud_coarse`'s fetches
+  issued in batches (`hud_coarse_batch`). `check-same.py msad|nodist|hcbatch` on lavapipe with negative controls (the
+  search through test kernels that reduce in LDS); the correction runs on the hardware only where a frame has a zero
+  luma byte, which `check-of.py` counts in a capture. Estimated 0.4 to 0.7 ms a list; perf2, perf2p and the capture
+  siblings perf2m and of2; "Another cheaper list" in stream-measure.md. `FSR_PLACE=1` (with `FSR_SEQ=fg`, with `FSR_HUD=layer` also
   `FSR_HUDPREV=1`; int19 is int18 plus it, built 2026-12-03, not run on the console): `pxl_place.comp` after `pxl_apply`.
   `pxl_place_mean` keeps the surface layer's light (a still vehicle's or character's own pixels left out) of the previous,
   current and generated frame per 4 x 4 and 16 x 16 block, in `pxl_mean`'s memory; `pxl_place` relights FSR's picture with
