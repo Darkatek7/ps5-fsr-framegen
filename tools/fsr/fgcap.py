@@ -21,7 +21,11 @@ later pass overwrites, which the capture section computes again from inputs that
                  the frame's mask at the end is not what the colour pyramid and fi_inpainting read)
 Both are deterministic in their inputs. That the second run gives what the first gave is checked where it can be: away
 from the inpainting mask fi_inpainting writes nothing, so there the two copies of the display buffer must be equal.
-The generated frame of the capture frame then stays without inpainting for its 33 ms on screen."""
+The generated frame of the capture frame then stays without inpainting for its 33 ms on screen. FSR_PXLIGHT=1 and
+FSR_PLACE=1 go on from that picture in the same way: pxl_apply (stage pxl) and pxl_place_mean and pxl_place (stages
+placemean, place) run again on it, each on what the capture holds of its inputs (PLACE_ITEMS: the picture they read, the
+block images and the picture after pxl_place; with FSR_PXBAND=1 the block images may lie in pxl_mean's memory, so the
+section runs pxl_mean again first when no stage holds pxl_mean)."""
 import importlib.util, os
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -67,6 +71,14 @@ LIGHTZ_STAGE = ('lightz', 'fi_disocclusion_mask', ['light'])
 PXLMEAN_STAGE = ('pxlmean', 'pxl_mean', ['previous', 'current'], ['pxl_mean'])
 PXL_STAGE = ('pxl', 'pxl_apply', ['previous', 'current', 'game_motion_vector_field_x', 'game_motion_vector_field_y', 'disocclusion_mask',
                                   'pxl_mean', 'interpolated'], ['pxlout'])
+# FSR_PLACE=1: tools/fsr/pxl_place.comp's two passes after pxl_apply (fichain's labels 'pxl_place_mean', 'pxl_place'). The
+# picture they read in the frame (FSR's after pxl_apply) is gone by the capture section, so the capture runs both again, on
+# the picture of its second run of fi_interpolate and of pxl_apply ('placein', captured just before): 'placemean' judges
+# pxl_place_mean's two block images, 'place' pxl_place's picture ('placeout'), each from the console's own inputs
+PLACEMEAN_STAGE = ('placemean', 'pxl_place_mean', ['previous', 'current', 'placein', 'dilated_motion_vectors'], ['place4', 'place16'])
+PLACE_STAGE = ('place', 'pxl_place', ['game_motion_vector_field_x', 'game_motion_vector_field_y', 'disocclusion_mask', 'dilated_motion_vectors',
+                                      'place4', 'place16', 'placein', 'dilated_depth'], ['placeout'])
+PLACE_ITEMS = ('placein', 'place4', 'place16', 'placeout')   # what the capture section computes again (sequence.py)
 
 
 def light_grid(W, H, render=None):
@@ -79,13 +91,14 @@ def light_grid(W, H, render=None):
     return (pitch, gh), gw
 
 
-def stage_table(still=False, shadow=False, hold=False, light=False, lightz=False, pxlight=False):
+def stage_table(still=False, shadow=False, hold=False, light=False, lightz=False, pxlight=False, place=False):
     """STAGES by name. still: FSR_STILL=1 or 2, whose mask kernel (ffx-still.patch) also reads the dilated motion vectors.
     shadow: FSR_SHADOW=1, with the stage 'shadow' before 'interp', whose kernel then also reads its decision. hold:
     FSR_HOLD=1, with the stage 'hold' (the mask's pass, its gate bits) before 'interp', whose kernel then also reads them.
     light: FSR_LIGHT=1, with the stage 'light' (light.comp) before 'interp', whose kernel then also reads its buffer.
     lightz: FSR_LIGHTZ=1, with the stage 'lightz' (the mask's pass, its gate bits in the light buffer) before 'light'.
-    pxlight: FSR_PXLIGHT=1, with the stages 'pxlmean' and 'pxl' (pxl_mean, pxl_apply) last."""
+    pxlight: FSR_PXLIGHT=1, with the stages 'pxlmean' and 'pxl' (pxl_mean, pxl_apply) last. place: FSR_PLACE=1, with the
+    stages 'placemean' and 'place' (pxl_place_mean, pxl_place) after them."""
     t = {}
     for s in STAGES:
         if shadow and s[0] == 'interp': t['shadow'] = dict(label=SHADOW_STAGE[1], inputs=list(SHADOW_STAGE[2]), outputs=SHADOW_STAGE[3])
@@ -99,17 +112,21 @@ def stage_table(still=False, shadow=False, hold=False, light=False, lightz=False
     if light: t['interp']['inputs'].append('light')
     if pxlight:
         for st in (PXLMEAN_STAGE, PXL_STAGE): t[st[0]] = dict(label=st[1], inputs=list(st[2]), outputs=st[3])
+    if place:
+        for st in (PLACEMEAN_STAGE, PLACE_STAGE): t[st[0]] = dict(label=st[1], inputs=list(st[2]), outputs=st[3])
     return t
 
 
 STAGE = stage_table()                                 # check-fg.py replaces it by stage_table(still, shadow) for its capture
 
 
-def stages_of(of='full', shadow=False, hold=False, light=False, lightz=False, pxlight=False):
+def stages_of(of='full', shadow=False, hold=False, light=False, lightz=False, pxlight=False, place=False):
     """The stages a build with FSR_OF=of runs: with 'off' fi_optical_flow_vector_field does not run (its field stays as
     the clears leave it, which is what it leaves on a zero flow), so there is no 'ofield' stage. shadow: FSR_SHADOW=1
-    (stage 'shadow'). hold: FSR_HOLD=1 (stage 'hold'). light: FSR_LIGHT=1 (stage 'light'). lightz: FSR_LIGHTZ=1 ('lightz')."""
-    return [s for s in stage_table(shadow=shadow, hold=hold, light=light, lightz=lightz, pxlight=pxlight) if not (of == 'off' and s == 'ofield')]
+    (stage 'shadow'). hold: FSR_HOLD=1 (stage 'hold'). light: FSR_LIGHT=1 (stage 'light'). lightz: FSR_LIGHTZ=1 ('lightz').
+    pxlight: FSR_PXLIGHT=1 ('pxlmean', 'pxl'). place: FSR_PLACE=1 ('placemean', 'place')."""
+    return [s for s in stage_table(shadow=shadow, hold=hold, light=light, lightz=lightz, pxlight=pxlight, place=place)
+            if not (of == 'off' and s == 'ofield')]
 # item: (fichain's resource, its space, format, how it is captured). win: a window of the space (FSR_WIN), whole with
 # FSR_WIN=full; full: always whole (small, or read by a kernel that cannot take a window); game/color: the pyramid atlas
 # in two parts, level 0 (a window, as the other images) and the column of levels 1.. beside it (whole)
@@ -151,10 +168,19 @@ ITEMS = {
     # capture's second run of fi_interpolate (the display buffer, a window)
     'pxl_mean': ('pxl_mean', 'pxlmean', 'rg16f', 'full'),   # FSR_PXBAND=1: rgba16f, twice as wide (set_pxband)
     'pxlout': ('output', 'display', 'rgba8', 'win'),
+    # FSR_PLACE=1: the picture the capture's second run of pxl_place_mean and pxl_place reads (the display buffer, a window),
+    # pxl_place_mean's block images (place4: a texel a 4 x 4 display block, the display window's blocks and one more around
+    # them, what pxl_place's bilinear read of them at the window's pixels takes; place16: a texel a 16 x 16 block, whole,
+    # 0.25 MiB, since pxl_place reads it up to two vectors away) and pxl_place's result (the display buffer, a window)
+    'placein': ('output', 'display', 'rgba8', 'win'),
+    'place4': ('place4', 'place4', 'rgba16f', 'win'),
+    'place16': ('place16', 'place16', 'rgba16f', 'full'),
+    'placeout': ('output', 'display', 'rgba8', 'win'),
 }
 # what wrote an item that no stage writes
 SOURCE = dict(previous='game', current='game', game_vectors='game', game_depth='game', optical_flow='optical flow',
-              luma_prev_4='shadow luma', luma_cur_4='optical flow', luma_prev_3='shadow luma', luma_cur_3='optical flow')
+              luma_prev_4='shadow luma', luma_cur_4='optical flow', luma_prev_3='shadow luma', luma_cur_3='optical flow',
+              placein='capture: fi_interpolate and pxl_apply again')
 ATLAS_KERNELS = ('fi_compute_game_vector_field_inpainting_pyramid', 'fi_compute_inpainting_pyramid', 'fi_disocclusion_mask',
                  'fi_interpolate', 'fi_inpainting')       # the console runs <name>_atlas (tools/fsr/ffx-atlas.patch)
 HUD_KERNELS = ('fi_interpolate', 'fi_compute_inpainting_pyramid')   # <name>_hud on the PC, <name>_atlas_hud on the console (ffx-hud.patch)
@@ -239,12 +265,15 @@ def set_pxband(on):
     ITEMS['pxl_mean'] = ('pxl_mean', 'pxlmean', 'rgba16f' if on else 'rg16f', 'full')
 
 
-def plan(W, H, RW, RH, stages, window, of='full', still=False, shadow=False, hold=False, light=False, lightz=False, pxlight=False):
+def plan(W, H, RW, RH, stages, window, of='full', still=False, shadow=False, hold=False, light=False, lightz=False, pxlight=False,
+         place=False):
     """The items a capture of these stages holds: every item a stage reads or writes, once. Per item a list of parts
     (part name, x, y, w, h) in its space (display, render, flow: cd(W, 8) x cd(H, 8), or the atlas). of: FSR_OF (stages_of).
-    still: FSR_STILL=1 or 2, shadow: FSR_SHADOW=1, hold: FSR_HOLD=1, light: FSR_LIGHT=1, lightz: FSR_LIGHTZ=1 (stage_table)."""
-    STAGE = stage_table(still, shadow, hold, light, lightz, pxlight)
-    assert set(stages) <= set(stages_of(of, shadow, hold, light, lightz, pxlight)), 'FSR_OF=%s runs no stage %s' % (of, ', '.join(sorted(set(stages) - set(stages_of(of, shadow, hold, light, lightz, pxlight)))))
+    still: FSR_STILL=1 or 2, shadow: FSR_SHADOW=1, hold: FSR_HOLD=1, light: FSR_LIGHT=1, lightz: FSR_LIGHTZ=1, pxlight:
+    FSR_PXLIGHT=1, place: FSR_PLACE=1 (stage_table)."""
+    STAGE = stage_table(still, shadow, hold, light, lightz, pxlight, place)
+    runs = stages_of(of, shadow, hold, light, lightz, pxlight, place)
+    assert set(stages) <= set(runs), 'FSR_OF=%s runs no stage %s' % (of, ', '.join(sorted(set(stages) - set(runs))))
     names = []
     for s in stages:
         for n in STAGE[s]['inputs'] + STAGE[s]['outputs']:
@@ -257,8 +286,14 @@ def plan(W, H, RW, RH, stages, window, of='full', still=False, shadow=False, hol
         if how == 'full':
             size = dict(render=(RW, RH), flow=(cd(W, 8), cd(H, 8)), luma3=(W >> 3, H >> 3), luma4=(W >> 4, H >> 4),
                         shadow=shadow_grid(W, H)[0], hold=hold_grid(RW, RH), light=light_grid(W, H, (RW, RH) if lightz else None)[0],
-                        pxlmean=(W // 4 * (2 if ITEMS['pxl_mean'][2] == 'rgba16f' else 1), H // 4))[space]
+                        pxlmean=(W // 4 * (2 if ITEMS['pxl_mean'][2] == 'rgba16f' else 1), H // 4),
+                        place16=(cd(W, 16), cd(H, 16)))[space]
             parts = [('all', 0, 0) + size]
+        elif how == 'win' and space == 'place4':
+            # the display window's 4 x 4 blocks (its edges are on multiples of 16) and one more on each side, within the image
+            x0, y0 = max(0, D[0] // 4 - 1), max(0, D[1] // 4 - 1)
+            x1, y1 = min(cd(W, 4), (D[0] + D[2]) // 4 + 1), min(cd(H, 4), (D[1] + D[3]) // 4 + 1)
+            parts = [('all', x0, y0, x1 - x0, y1 - y0)]
         elif how == 'win':
             parts = [('all',) + (R if space == 'render' else D)]
         else:
@@ -269,7 +304,7 @@ def plan(W, H, RW, RH, stages, window, of='full', still=False, shadow=False, hol
             l0 = (x, y, min(cd(win[0] + win[2], 2), full[0] // 2) - x, min(cd(win[1] + win[3], 2), full[1] // 2) - y)
             col = (rects[1][0], 0, min(aw - rects[1][0], cd(full[0], 4)), ah)
             parts = [('level0',) + l0, ('column',) + col]
-        writer = [s for s, d in STAGE.items() if n in d['outputs'] and s in stages_of(of, shadow, hold, light, lightz, pxlight)]
+        writer = [s for s, d in STAGE.items() if n in d['outputs'] and s in runs]
         if not writer and n.startswith('optical_flow_motion_vector_field'): writer = ['clear']   # FSR_OF=off: only the clear
         out.append(dict(name=n, resource=res, space=space, fmt=fmt, how=how, parts=parts,
                         producer=writer[0] if writer else SOURCE[n],

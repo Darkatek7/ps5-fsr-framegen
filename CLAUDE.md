@@ -206,7 +206,18 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   `fi_interpolate`'s HUD tests only where a bit is set): both leave the picture bit for bit as it was
   (`check-same.py pxsplit|hudcoarse` on lavapipe, with negative controls); on the console (perf1p against int18p, run 95,
   HDR, the same place) the list 6.35 / 7.20 ms standing / turning against 6.81 / 8.08, no failed check, the picture not
-  captured there; "A cheaper list" in stream-measure.md. `FSR_PLACE=1` (with `FSR_SEQ=fg`, with `FSR_HUD=layer` also
+  captured there; "A cheaper list" in stream-measure.md. `FSR_PERF2=1` (with `FSR_SEQ=fg` or `of`; 2026-12-04, on the
+  console in run 96): four passes on other kernels, every value they write the same, the passes, bindings and barriers as they
+  were. The optical flow's search on the masked SAD instruction (`ffx-msad.patch`, `*_msad`: `v_mqsad_u32_u8`, and a
+  correction where a word of the block has a zero byte), `fi_reconstruct_previous_depth` and the mask without their
+  samples of the distortion field, which is LPZ's black image (`ffx-nodist.patch`, `*_nd`), and `hud_coarse`'s fetches
+  issued in batches (`hud_coarse_batch`). `check-same.py msad|nodist|hcbatch` on lavapipe with negative controls (the
+  search through test kernels that reduce in LDS); the correction runs on the hardware only where a frame has a zero
+  luma byte, which `check-of.py` counts in a capture. On the console (run 96, HDR): of2 (`FSR_SEQ=of` with it) every stage
+  equal to the model in three captures (a fast turn included), the full flow's list 2.0 ms (o1 3.5 to 3.8), no zero luma
+  byte in any HDR capture (the darkest pixel reads 2), so the correction never ran there; int21mp (int20m with it and
+  `FSR_PROF=1`) the list 0.5 ms cheaper than int20p's (the search 0.76 -> 0.31 ms, `hud_coarse` 0.16 -> 0.11, the `_nd`
+  kernels no measurable gain), its place stages equal the PC's; "Another cheaper list" in stream-measure.md. `FSR_PLACE=1` (with `FSR_SEQ=fg`, with `FSR_HUD=layer` also
   `FSR_HUDPREV=1`; int19 is int18 plus it, built 2026-12-03, not run on the console): `pxl_place.comp` after `pxl_apply`.
   `pxl_place_mean` keeps the surface layer's light (a still vehicle's or character's own pixels left out) of the previous,
   current and generated frame per 4 x 4 and 16 x 16 block, in `pxl_mean`'s memory; `pxl_place` relights FSR's picture with
@@ -217,8 +228,11 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   25 to 38%), and by 22 / 10 / 16% in PQ versions of the same frames. The on-foot scenes are unchanged since the depth
   gate, added after the held-out foot-nf36 had got 16% worse without it, so the rule does not act on foot at all. The three
   drives show one vehicle, the same pickup. The dark copy of the bumper's lower edge stays (it is texture). The HUD kernels
-  int19 runs equal the scored ones: the lab's `bin/lab placecheck`. In HDR both kernels read LPZ's UI word 2 (`g_hdr`) and take the PQ codes as the SDR codes of the same light (841d34d, int19h): below the vehicle -32 / -16 / -33% in the PQ versions (int19: -22 / -10 / -16%), SDR bit for bit int19's. On the console (run 96, int20p, on foot) the two passes cost about 1.0 ms a list, where the rule never acts. Cost estimated at 0.4 to 0.55 ms a list (three 4K frames read once); "The light of the place below the
-  vehicle (FSR_PLACE=1)" in stream-measure.md. `FSR_NFILL` (PC only so far, no `build-test.sh` define:
+  int19 runs equal the scored ones: the lab's `bin/lab placecheck`. In HDR both kernels read LPZ's UI word 2 (`g_hdr`) and take the PQ codes as the SDR codes of the same light (841d34d, int19h): below the vehicle -32 / -16 / -33% in the PQ versions (int19: -22 / -10 / -16%), SDR bit for bit int19's. On the console (run 96, int20p, on foot) the two passes cost about 1.0 ms a list, where the rule never acts (estimated 0.4 to 0.55); "The light of the place below the
+  vehicle (FSR_PLACE=1)" in stream-measure.md. Capture stages `placemean` and `place` (`check-fg.py`; 2026-12-04, not run on the console): int20 (int18 +
+  `FSR_PXSPLIT=1 FSR_HUDCOARSE=1 FSR_PLACE=1`) and int20m (`FSR_CAP=pair,placemean,place FSR_WIN=704x344 FSR_WINY=952`, the
+  tallest window to the screen bottom that fits) are built; on run 62's drives through int20m's manifest both stages pass
+  with the rule firing on 56k to 141k compared pixels, and injected faults fail them; "The place passes captured" there. `FSR_NFILL` (PC only so far, no `build-test.sh` define:
   `fichain.py`'s `nfill='own'|'blend'|'inpaint'` and `nramp=0|8|16`, `build.py`'s groups `filightzsnf<f>[r<r>]`,
   `fihmflightzsnf..`, `fihflightzsnf..` and `hcnf`, from `ffx-nfill.patch` and `pxl_apply.comp`'s `PXL_NFILL`; not with
   `FSR_PXSPLIT` or `FSR_HUDCOARSE`) chooses the fill of the band where neither frame is painted because one sample is off

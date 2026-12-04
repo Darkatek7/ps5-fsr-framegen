@@ -257,6 +257,16 @@ GROUPS['fisilstilllzpzk'] = dict(GROUPS['fisilstilllz'], suffix='_dm_sil_still_l
                                  defs=GROUPS['fisilstilllz']['defs'] + PREVZ + PREVZ_B + PREVZ_HERE3 + PREVZ_REL35)
 GROUPS['fiasilstilllzpzk'] = dict(GROUPS['fiasilstilllz'], suffix='_atlas_dm_sil_still_lightz_prevzk', patch=PREVZ_LZ_PATCH,
                                   defs=GROUPS['fiasilstilllz']['defs'] + PREVZ + PREVZ_B + PREVZ_HERE3 + PREVZ_REL35)
+# FSR_PERF2=1: the distortion field read as the 0 it is (ffx-nodist.patch; LPZ binds its black image there), so the depth and
+# vector loads no longer wait for a texture sample: find fi_reconstruct_previous_depth_nd, fisilstilllzpzknd
+# <pass>_dm_sil_still_lightz_prevzk_nd (PC), fiasilstilllzpzknd <pass>_atlas_dm_sil_still_lightz_prevzk_nd (console, int18's mask)
+NODIST = ['-DFFX_FRAMEINTERPOLATION_NO_DISTORTION_FIELD=1']
+GROUPS['find'] = dict(GROUPS['fi'], name='fi', suffix='_nd', patch='ffx-nodist.patch', optional=True, defs=GROUPS['fi']['defs'] + NODIST,
+                      only=['reconstruct_previous_depth_pass'])
+GROUPS['fisilstilllzpzknd'] = dict(GROUPS['fisilstilllzpzk'], suffix='_dm_sil_still_lightz_prevzk_nd', patch=PREVZ_LZ_PATCH + ('ffx-nodist.patch',),
+                                   defs=GROUPS['fisilstilllzpzk']['defs'] + NODIST)
+GROUPS['fiasilstilllzpzknd'] = dict(GROUPS['fiasilstilllzpzk'], suffix='_atlas_dm_sil_still_lightz_prevzk_nd',
+                                    patch=PREVZ_LZ_PATCH + ('ffx-nodist.patch',), defs=GROUPS['fiasilstilllzpzk']['defs'] + NODIST)
 # FSR_LIGHT's stillness with a small slide (ffx-slide.patch on top of ffx-lightz.patch; FSR_SLIDE=1): a vehicle's shadow that
 # slides a few pixels on screen with it still counts as still. filightzs <pass>_lightz_slide (PC, no HUD) and fihflightzs
 # <pass>_atlas_hudfall_lightz_slide (console); the mask is FSR_LIGHTZ's.
@@ -292,6 +302,16 @@ GROUPS['fiefsov'] = dict(GROUPS['fiefs'], suffix='_edgefield_stillfield_ov', pat
                          defs=GROUPS['fiefs']['defs'] + OV_HLSL)
 GROUPS['fiov'] = dict(GROUPS['fi'], name='fi', suffix='_ov', patch='ffx-ovclean.patch', optional=True, defs=GROUPS['fi']['defs'] + OV_HLSL,
                       only=['optical_flow_vector_field_pass'])
+# FSR_PERF2=1: the optical flow's search with its sums of absolute differences on the masked SAD instruction and an exact
+# correction where a pixel byte is 0 (ffx-msad.patch): ofm, of_compute_optical_flow_advanced_v5_msad (the console). For
+# tools/fsr/check-same.py msad on lavapipe, the stock search and that one with their reductions through LDS (any wave size):
+# oftl, of_compute_optical_flow_advanced_v5_ldsr, and ofml, of_compute_optical_flow_advanced_v5_msad_ldsr
+MSAD = ['-DFFX_OPTICALFLOW_SAD_MSAD=1']
+LDSR = ['-DFFX_OPTICALFLOW_TEST_LDS_REDUCE=1']
+GROUPS['ofm'] = dict(GROUPS['of'], name='of', suffix='_msad', patch='ffx-msad.patch', optional=True, defs=GROUPS['of']['defs'] + MSAD,
+                     only=['compute_optical_flow_advanced_pass_v5'])
+GROUPS['oftl'] = dict(GROUPS['ofm'], suffix='_ldsr', defs=GROUPS['of']['defs'] + LDSR)
+GROUPS['ofml'] = dict(GROUPS['ofm'], suffix='_msad_ldsr', defs=GROUPS['of']['defs'] + MSAD + LDSR)
 GROUPS['hc'] = dict(glsl=True, optional=True)             # tools/fsr/*.comp
 # hc: a kernel built from another one's source with defines (name -> source, defines); the source's own kernel is built
 # as before, without them
@@ -321,7 +341,9 @@ HC_VARIANTS = {'gate_copy_cut': ('gate_copy.comp', ['-DGATE_CUT=1']),   # FSR_CU
                # source's own kernel; PLACE_MEAN its block light; PLACE_HUD with the HUD layer and the kept coverage)
                'pxl_place_mean': ('pxl_place.comp', ['-DPLACE_MEAN=1']),
                'pxl_place_hud': ('pxl_place.comp', ['-DPLACE_HUD=1']),
-               'pxl_place_mean_hud': ('pxl_place.comp', ['-DPLACE_MEAN=1', '-DPLACE_HUD=1'])}
+               'pxl_place_mean_hud': ('pxl_place.comp', ['-DPLACE_MEAN=1', '-DPLACE_HUD=1']),
+               # FSR_PERF2=1: hud_coarse with each batch of its fetches issued before the batch's first comparison
+               'hud_coarse_batch': ('hud_coarse.comp', ['-DHC_BATCH=1'])}
 # FSR_NFILL (PC only so far, tools/fsr/ffx-nfill.patch on top of ffx-slide.patch, and pxl_apply.comp's PXL_NFILL): the fill
 # where neither frame is painted because one sample lies off screen and the mask rejects the other (the band below a vehicle
 # the road leaves the screen through). Fill 1 the current frame's own pixel (int18's), 2 the mean of both frames' own pixels

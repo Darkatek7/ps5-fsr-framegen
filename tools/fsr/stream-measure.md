@@ -4834,7 +4834,7 @@ n93-car140 -4.9%, night-car-60 -2.0%; the on-foot scenes within 0.3%. As on int8
 describe (a boat's wake, a lamp's glow on a standing scene) loses, and lite stays the default. It saves level 1's search
 and filter (the search alone 0.53 ms in int18p's profile; perf1l2's lists are 66 words and 6 passes shorter); perf1l2 is built for the owner to judge if a heavy scene needs it.
 
-### Builds (out/, not run on the console)
+### Builds (out/; of2 and int21mp ran in run 96, below)
 
 Each is int18's defines with the ones named (`FSR_CAP=pair` unless another is named). Every one passed listlint and its
 selftest (20 faults caught), the sequence is 208 MiB (222 with a capture) in a 256 MiB cut; int18's defines alone
@@ -5192,7 +5192,7 @@ better (n93-night3: glow -6.6%, shadow -3.7%). The real drives' depth is not lik
 - **Together** about 0.4 to 0.55 ms a list, 6 to 8% of int18's 6.8 ms standing. `FSR_PROF=1` would measure it; no such
   build is made.
 
-### Builds (out/, not run on the console)
+### Builds (out/; of2 and int21mp ran in run 96, below)
 
 Each is int18's defines plus `FSR_PLACE=1`. The first log line names it (`main.c`, behind `FSR_SEQ_PLACE`). int18's
 defines alone give int18's ELF again (`out/lpz_framegen_fsrtest_int18r.elf`, d862d6cfabc7).
@@ -5286,3 +5286,293 @@ failed check, every list in play with a fresh copy. `FSR_PROF=1`, about 220 list
 
 So the two passes cost about 1.0 ms a list, twice the estimate, on foot, where the depth gate keeps the rule from acting.
 The game ran 33.4 to 36.9 ms a frame there (23 to 85% late); run 95's perf1p at the same place by day: 6.35 / 7.20 ms.
+
+## The place passes captured (FSR_CAP=placemean,place; int20, int20m)
+
+2026-12-04, PC only. Until now no capture held `place4`, `place16` or the picture before and after `pxl_place`, so a
+console capture could not show that the console computes what the PC computes for `FSR_PLACE=1`'s two passes. The rule
+acts only below a followed vehicle, so these captures are for the owner's drives, with the window below the vehicle.
+
+### The stages
+
+- **`placemean`** is `pxl_place_mean`, **`place`** is `pxl_place` (`tools/fsr/fgcap.py`, `PLACEMEAN_STAGE`,
+  `PLACE_STAGE`). The picture they read in the frame is gone by the capture section, so the section computes it again, as
+  it does for `interp` and `pxl`: the game field's pyramid and `fi_interpolate` again, then `pxl_mean` (only when `place4`
+  and `place16` lie in its memory, which `pxl_place_mean` has overwritten), `pxl_apply` and `pxl_band`, then a copy of that
+  picture (`placein`), `pxl_place_mean` (copies of `place4`: the window's 4 x 4 blocks and one more around them;
+  `place16`: whole, 0.25 MiB), `pxl_place` and a copy of its picture (`placeout`). The capture frame's generated frame then
+  stays without inpainting, as with `interp`.
+- **Rules** (`check-fg.py`): `place4` and `place16` by "block": the three ln of block means (16-bit floats) within two
+  16-bit steps and the flag w equal, in 99% of the compared blocks (log() is the GPU's on the console and llvmpipe's on the
+  PC, the console truncates float-to-half, lavapipe rounds); `placeout` by "unorm". A block counts only when every pixel of
+  it and its dilated vector are in the capture, a pixel of `placeout` only when every read is (`place_determined`: the
+  field, mask and depth at its texel, the dilated vectors and depths of the walk along the half vector, up to four half
+  vectors towards the vehicle, and the block light at the five points it reads). The check prints how many compared pixels
+  the rule changed against `placein`, on both sides: none means only its early returns were compared.
+- **HUD.** Both are judged with the kernels without the HUD layer (the console runs `pxl_place_mean_hud`, `pxl_place_hud`).
+  They compute the same where the window holds no HUD and none of LPZ's boxes. A HUD element in the window would show as
+  failed blocks (its coverage is left out of the light on the console) and, where the rule fires on it, failed pixels.
+- **Bindings.** The check asserts that every binding of the two passes is an item of its stage: a binding added to
+  `pxl_place.comp` later (an HDR flag, say) fails the check loudly instead of being read as zeros. The capture section
+  re-dispatches the recorded passes with their own bindings, so such a change needs only a rebuild there.
+- Without `placemean` or `place` in `FSR_CAP` the lists are what they were: int18, int19, int19m and int20p rebuild byte
+  for byte (below). With `pxl` or `pxlmean` in `FSR_CAP`, `place4` and `place16` get images of their own, as before.
+
+### Order and barriers in pxl_mean's memory (FSR_PXSPLIT=1)
+
+int20m's list h0, passes that touch pxl_mean's memory (barrier.py's access model, `out/keep/capbar.py`):
+
+| pass | kernel | pxl_mean's memory | barrier after |
+|---|---|---|---|
+| 82 | `pxl_mean_rgb_ov` | write | lean |
+| 83, 84 | `pxl_apply_rgb_hud_ov`, `pxl_band_hud_ov` | read | lean, lean |
+| 85 | `pxl_place_mean_hud` | write (`place4`, `place16`) | lean |
+| 86 | `pxl_place_hud` | read | lean |
+| 104 (capture) | `pxl_mean_rgb_ov` | write | full |
+| 105, 106 (capture) | `pxl_apply_rgb_hud_ov`, `pxl_band_hud_ov` | read | full |
+| 108 (capture) | `pxl_place_mean_hud` | write | full |
+| 109, 110 (capture) | boxcopy of `place4`, `place16` | read | full |
+| 111 (capture) | `pxl_place_hud` | read | full |
+
+Every pair of these with a write has a barrier between (0 pairs without), the frame's `pxl_place` and the capture's
+`pxl_mean` included; listlint's replay of the list with its capture section is clean. `place4` lies at pxl_mean's base
+(0x96c0000 in int20m: 960 x 540 tiled RGBA16F, 72 blocks of 64 KiB), `place16` 0x480000 behind it (240 x 135, 6 blocks),
+inside its 8640 KiB. Both bases are on 64 KiB, as `IMG` places every image (sizes in 64 KiB from a 2 MiB-aligned area,
+the block of `SW_64KB_R_X`); sequence.py asserts it since this change.
+
+### The window
+
+The test build's images may take 220 MiB (a 256 MiB cut). int20's chain takes 202.3 MiB and `pair` 1.9, which leaves
+15.8 MiB for these stages. With `interp` the capture at 768 x 288 needs 23.9 MiB instead of 14.1, and `pxl` or `pxlmean`
+need pxl_mean whole (7.9 MiB): neither fits beside a window of useful height, so int20m captures `pair,placemean,place` only. The rule's walk reads up to four
+half vectors above the pixel, so the window's height decides what can be judged. The tallest window reaching the screen
+bottom per width, and on run 62's six SDR drive captures (int20's chain without the HUD layer, `out/keep/winchoice.py`)
+the pixels the rule changes that the window determines:
+
+| render window (top row) | display window | drive-1 | drive-2 | drive-3 | drive-4 | drive-5 | drive-6 | sum |
+|---|---|---|---|---|---|---|---|---|
+| 768 x 320 (976) | 1280 x 544 at 1280, 1616 | 111824 | 107856 | 55993 | 86256 | 103855 | 60253 | 526037 |
+| **704 x 344 (952)** | **1184 x 576 at 1328, 1584** | 107102 | 102003 | **56526** | 123849 | 101199 | 62381 | **553060** |
+| 640 x 384 (912) | 1088 x 640 at 1376, 1520 | 102419 | 95121 | 51457 | 125501 | 96842 | 60227 | 531567 |
+| 576 x 424 (872) | 960 x 720 at 1440, 1440 | 94809 | 89176 | 45310 | 113943 | 91531 | 55033 | 489801 |
+| 512 x 464 (832) | 864 x 784 at 1488, 1376 | 84636 | 78929 | 39710 | 98775 | 83080 | 47608 | 432738 |
+
+704 x 344 has the largest sum and the best worst case (drive-3). It holds 64 to 91% of all the pixels the rule changes in
+these frames (142919 / 160475 / 75744 / 196579 / 111428 / 75406), and determines 90 to 99.7% of those it holds. A capture of `place`
+alone (no previous and current frame) would fit 704 x 528 (top row 768); `placemean` then goes unjudged.
+
+### Builds (out/ of the worktree, not run on the console)
+
+int20 is int18's defines plus `FSR_PXSPLIT=1 FSR_HUDCOARSE=1 FSR_PLACE=1`. Scripts: `out/keep/build20.sh`,
+`build18x.sh`.
+
+| ELF (`out/lpz_framegen_fsrtest_*.elf`) | `FSR_CAP` | sha256 (first 12) | list words | images | listlint |
+|---|---|---|---|---|---|
+| int20 | pair | 351eb084f49c | 2606 | 204.2 MiB (captures 1.9), sequence 208 MiB | ok, 20 faults caught |
+| int20m | pair,placemean,place, `FSR_WIN=704x344 FSR_WINY=952` | f85c868ddbd6 | 3566 | 220.0 MiB (captures 17.6), sequence 222 MiB | ok, 20 faults caught |
+| int20p | int20 + `FSR_PROF=1` | ab9369719b30 | 3070 | as int20 | ok, 20 faults caught |
+
+From the committed tree (c0d919b) int18 (`FSR_CAP=pair`) gives d862d6cfabc7, int19 92a23f909aaa, int19m 2ddc54d9ae99 and
+the normal build f5df9d5217e7 again, listlint ok on each. int20m's list 0 equals int20's packet for packet up to pass 95,
+the first of the capture section (listlint `--diff`).
+
+### On the PC
+
+- **Self-tests** (`check-fg.py --selftest`, the synthetic scene): `FG_PLACE=1` in SDR and `--hdr`, with
+  `FG_PXLIGHT=1 FG_PXBAND=1 FG_PXSPLIT=1` too, and without them: the clean capture passes every stage and each fault fails
+  its own stage. Its scene has no followed vehicle, so there the rule changes no pixel.
+- **Run 62's drives through int20m's manifest** (`check-fg.py --selftest <capture> fsrtest_in3_manifest.json
+  fsrtest_int20m_manifest.json`, a capture written as the injector writes one, the console's float-to-half truncation
+  simulated):
+
+| capture | place4 / place16 compared, rule | placeout compared | equal | the rule changed |
+|---|---|---|---|---|
+| drive-4 | 40608 / 2244, 100% / 100% | 575642 | 100% | 123243 |
+| drive-4, `--hdr` | 40608 / 2244, 100% / 100% | 575484 | 100% | 141093 |
+| drive-1 | 40608 / 2244, 100% / 100% | 623318 | 100% | 107076 |
+| drive-3 | 40608 / 2244, 100% / 100% | 600426 | 100% | 56079 |
+
+  Faults on drive-4, one a run: 3% of `pxl_place`'s pixels three codes off fails `place` only (97.03% equal, also in
+  HDR); 5% of `place4`'s texels three 16-bit steps off fails `placemean` only (rule 96.55%); the flag of 3% of `place16`'s
+  texels flipped fails `placemean` only (rule 96.70%). `place` stays ok under a `placemean` fault: each stage is judged
+  on the console's own inputs.
+- Not shown: anything on the console; the HUD layer inside the window while driving (the kernels without it are judged).
+- **After the merge with int19h's HDR kernels** (dfaf2a5): the place kernels bind LPZ's UI buffer, which `check-fg.py`
+  takes as held (fichain sets word 2 by `--hdr`, as `g_hdr` does on the console). int20 865ada9655dc (2606 list words) and
+  int20m 79f0ddfc6298 (3566, 220.0 MiB) rebuilt from it, listlint ok. drive-4 `--hdr` through int20m's manifest: `place4`
+  and `place16` by the rule 100% (40608 / 2244), `placeout` 100% equal on 574499 pixels; the `placemean`, `placeflag` and
+  `place` faults fail their own stage. The selftest's `ofodd` fault fails no stage with this capture plan (no `flow`
+  stage is captured), so the selftest as a whole reports it.
+
+## Another cheaper list (FSR_PERF2=1)
+
+int20p's profile (run 96: int18 with `FSR_PXSPLIT=1 FSR_HUDCOARSE=1 FSR_PLACE=1`, ms a list standing / turning) puts the
+optical flow's search at 0.53 (level 1) and 0.13 (level 2), the mask at 0.41 / 0.54, `fi_reconstruct_previous_depth` at
+0.14 / 0.17 and `hud_coarse` at 0.16. `FSR_PERF2=1` changes those four passes and leaves every value they write as it
+was, bit for bit, as `FSR_PXSPLIT` and `FSR_HUDCOARSE` do: the same arithmetic on fewer instructions or fewer waits. It
+swaps kernels only (`sequence.py`'s `OF_SEARCH`, `perf2_kernel`, `hud_coarse_pass`): the passes, their bindings,
+constants and barriers are the same, so a list has the same words as without it (perf1 and perf2: 2528). `fichain.py`
+stays with the stock kernels, so `check-fg.py` judges a capture of these builds with them. Not in int18 or perf1;
+without it every build is byte for byte what it was.
+
+### The search on the masked SAD instruction (`ffx-msad.patch`, `of_compute_optical_flow_advanced_v5_msad`)
+
+glslang has no `msad4`, so FSR's search sums the absolute differences of its 8 x 8 block's bytes one by one: each thread
+computes 16 QSads a block (four windows of four bytes against one pixel word) for four blocks, about 56 instructions a
+QSad. RADV has the hardware's masked QSad: Mesa folds the open-coded masked SAD of vkd3d-proton's DXIL translation
+(`nir_opt_algebraic`'s `vkd3d_proton_msad`: the absolute difference of each byte, left out where the reference byte is
+0) into `msad_4x8`, and `nir_opt_mqsad` folds four of them over windows shifted by 0, 8, 16 and 24 bits into one
+`v_mqsad_u32_u8`. The patch writes the search's sums that way. FSR's own `msad4` path makes every luma at least 1 so
+the mask never acts, which changes the sums; here the plain sum is kept: where a pixel word of the block has a zero
+byte, the masked sum leaves `|0 - src| = src` out there, and `SadCorrection` adds it back as `255 * (zero bytes) -
+msad(z, src)`, with z 0xff at those bytes. All integers, so the sums, the minimum and the stored vectors are the stock
+kernel's. The block's pixel words are the same for every thread, so a group runs the correction branch everywhere or
+nowhere; in the lab's 12 scenes 111 of 2074620 blocks have a zero byte (night scenes included), so in play it runs
+almost never.
+
+The console kernel (RADV 25.2.8): 32 `v_mqsad_u32_u8`, 16 on the main path (S0 the 64-bit window from `searchBuffer`, S1
+the block's pixel word from one `ds_read_b128` of `pixels`, S2 the accumulator) and 16 in the correction branch (S1 the
+zero mask in an SGPR, the group's words being uniform). The compiler unrolls differently: the stock kernel unrolls the
+loop over the four blocks and keeps the eight-row loop, the msad kernel keeps the block loop and unrolls the rows.
+ACO's own estimate (`kstats.py`) assumes every loop runs 8 times and every uniform branch half the time, so it rates the
+msad kernel slower (latency 32359 against 13070); with the real trip counts (four blocks, eight rows, the search buffer
+loaded in 2.5 rounds a wave, `v_mqsad_u32_u8` a quarter-rate instruction as in ACO's table) a wave's work is:
+
+| kernel | VGPRs | waves a SIMD | code bytes | VALU cycles a wave | LDS ops | VMEM |
+|---|---|---|---|---|---|---|
+| `of_compute_optical_flow_advanced_v5` (int18) | 64 | 16 | 8176 | 5201 | 142 | 58 |
+| `..._msad`, no zero byte in the block | 80 | 12 | 4376 | 1356 | 126 | 58 |
+| `..._msad`, a zero byte in every word | 80 | 12 | 4376 | 2124 | 126 | 58 |
+
+(VALU cycles: issue cycles of a wave32, quarter-rate instructions 4. The counts come from the listings with the blocks
+weighted by those trip counts; the barriers and the reductions are the same in both.)
+
+### The distortion field as the constant it is (`ffx-nodist.patch`, `*_nd`)
+
+FSR samples `r_input_distortion_field` (a lens-distortion offset in UV) before it loads depth or vectors: once a texel in
+`fi_reconstruct_previous_depth`, and in the mask once for each of `ComputeDepthClip`'s eight depth taps, each load waiting
+for its sample. LPZ binds its black image there (`distortion_field=NULL`; only ever read: as this texture and as the
+scene change result, which the search and scale passes only load), so every sample is 0 and the offset
+`FfxInt32x2(0 * RenderSize())` is (0, 0). `FFX_FRAMEINTERPOLATION_NO_DISTORTION_FIELD` returns that 0 without the
+sample; the texture stays declared, so the bindings and the descriptor tables are unchanged. That the console's black
+image reads 0 is what every console capture of `recon` and `disocc` shows already: those stages run the PC's kernels with
+a zero image there and equal the console's. `fi_game_motion_vector_field` samples the field too and keeps its sample: its
+output depends on the order in which its atomics land (a texel's secondary loop stops at the fourth primary entry an
+atomic returns to it), so no comparison could tell a change of the kernel from a change of that order.
+
+| kernel | VGPRs | code bytes | VMEM | instructions | ACO latency |
+|---|---|---|---|---|---|
+| `fi_reconstruct_previous_depth` | 16 | 480 | 7 | 88 | 1255 |
+| `fi_reconstruct_previous_depth_nd` | 16 | 432 | 6 | 79 | 861 |
+| `fi_disocclusion_mask_atlas_dm_sil_still_lightz_prevzk` (int18) | 48 | 6284 | 31 | 1291 | 16255 |
+| `..._nd` | 48 | 5692 | 23 | 1163 | 14209 |
+
+### hud_coarse's fetches in batches (`hud_coarse_batch`, `HC_BATCH`)
+
+`hud_coarse` reads its cell's range of the HUD layer (129 x 9 texels a group of 64 threads, 19 rounds) and of the kept
+coverage (65 x 5, 6 rounds) in two loops, each round a fetch and its wait before the comparison: 25 round trips to
+memory a wave. With `HC_BATCH` the loops are unrolled (`GL_EXT_control_flow_attributes`) and each batch of 10, 9 and 6
+fetches is issued before its first comparison: 3 waits. The same fetches through the same descriptors and the same
+comparisons; a position past a span fetches the thread's first position again and adds nothing to the bits (an OR). 64
+VGPRs either way (16 waves a SIMD), 788 -> 6348 code bytes. The pass reads the 33 MB layer once, about 0.08 ms at the
+memory's rate, so that is its floor.
+
+### The proof (`tools/fsr/check-same.py`, lavapipe)
+
+- msad: lavapipe's waves are 8 or 16 lanes and the search reduces across 32, so `build.py` builds test kernels of both
+  (`*_ldsr`, `*_msad_ldsr`, `FFX_OPTICALFLOW_TEST_LDS_REDUCE`) whose block sum and minimum go through LDS (an integer sum
+  or minimum is the same in any order); the console's kernels are the same source without it. Both run on every level
+  of 10 synthetic luma pictures (texture, dark with a zero byte in every block from level 2 down, binary 0 / 255,
+  speckle, all zero; 1920 x 1080 and 1000 x 604), 18 runs with the hints of the chain's own levels or random ones, and of 12 lab scenes
+  (run 62's drives 2, 4 and 6, run 69's sky-r2, water-1 and railing-1, run 52's strafe, run 93's night scenes in SDR and
+  HDR, chase-car-140-s6, foot-nf36) with fichain's luma and hints: 210 level runs, 2578755 blocks, 371366 with a zero
+  byte, every stored vector equal; the stock test kernel equals `check-of.py`'s model on every block it dispatches.
+  Four controls (the correction's full byte 254, the correction left out, the second word's correction on the first
+  word's window, the zero mask 0xfe) are each caught. What lavapipe cannot show: that `v_mqsad_u32_u8` masks the operand
+  NIR's `msad_4x8` masks. The main path runs in every block, so any `FSR_SEQ=of` capture of the build (`check-of.py`)
+  tests the instruction's sums; the correction branch only where the current frame's level has a zero luma byte, which
+  `check-of.py` counts for a capture of an `FSR_PERF2` build (it says so where there is none: capture a dark scene).
+- nodist: `fi_reconstruct_previous_depth`, the mask and its console (atlas) variant against their `_nd` kernels on int18's
+  chain of 39 scenes (run 38's six `in` captures, run 52's ten, run 62's six drives, run 69's nine, eight synthetic chase
+  scenes): every output equal. The control (the field at (1/255, 0) in place of the black image) makes both kernels differ.
+- hcbatch: 10 cases (the layer and the kept coverage made to find a wrong bit at 3840 x 2160, 1920 x 1080, 1000 x 604
+  and 1928 x 1090, none and everywhere), the output buffer filled with a pattern first: every word equal (46961 words,
+  212303 cells with bit 0, 185719 with bit 1). Three controls (the layer's last nine texels of a span left out, the kept
+  coverage's threshold at 0.75, the coverage's span 64 texels a row) are each caught.
+
+### What it should save (estimates from the kernels, not measured)
+
+- The search: level 1 and 2 take 0.66 ms (int20p) and their VALU work falls to a quarter; LDS, barriers and the loads
+  stay. Perhaps 0.3 to 0.45 ms. The full flow (`FSR_OF=full`, level 0's search about 2 ms in c7c's profile) would gain
+  the same share there; whether that makes the full flow affordable is a picture question (lite differs from full in
+  0.004 to 0.4% of the pixels).
+- The mask: 8 dependent fetches fewer a texel, perhaps 0.05 to 0.15 ms of its 0.41 / 0.54. `fi_reconstruct_previous_depth`:
+  one, perhaps 0.02 to 0.05 of 0.14 / 0.17.
+- `hud_coarse`: from latency-bound towards its 0.08 ms floor, perhaps 0.05 to 0.08 of its 0.16.
+- Together perhaps 0.4 to 0.7 ms a list.
+
+### Looked at, not changed
+
+- `fi_interpolate` (1.64 / 1.90 ms): its largest part is the optical flow's colour and its mix into the game vectors'
+  one. The weight of that mix is computed from the same colours (a similarity through `NormalizedDot3`), so it is not
+  known before they are fetched, and where it saturates is not provably exact (the normalised dot product can round
+  past 1). Not taken. Its HUD tests are `FSR_HUDCOARSE`'s already.
+- `fi_game_motion_vector_field` (0.50 / 0.83): its result depends on the order of its atomics (above), so no change to it
+  can be proven equal on lavapipe.
+- The clears: `vg_clear` writes at about 530 GB/s by the profile's clocks, at the memory's rate.
+- `light_ov`, `pxl_mean_rgb_ov`: each reads both frames once near the memory's rate ("A cheaper list", above).
+- The scale passes and the upper levels' searches: tens of microseconds each, mostly the dispatch and its barrier.
+
+### Builds (out/; of2 and int21mp ran in run 96, below)
+
+int18's defines with `FSR_PXSPLIT=1 FSR_HUDCOARSE=1` (perf1) and the ones named, `FSR_CAP=pair` unless another is named.
+Each passed listlint and its selftest (20 faults caught), 208 MiB in a 256 MiB cut. int18's defines alone gave int18's
+ELF again (d862d6cfabc7), and the normal build stayed f5df9d5217e7.
+
+| ELF (`out/lpz_framegen_fsrtest_*.elf` of the worktree) | defines | sha256 (first 12) | list words |
+|---|---|---|---|
+| perf1c | perf1, rebuilt: perf1's ELF | f192c6f97774 | 2528 |
+| perf2 | perf1 + `FSR_PERF2=1` | 16adae393c8c | 2528 |
+| perf2p | perf2 + `FSR_PROF=1` | 16ccb2f46e35 | 2976 |
+
+perf2m (a capture sibling) and of2 (`FSR_SEQ=of` with it) were not built: the agent that made these was stopped by the
+machine running out of memory.
+
+On the console: perf2 against perf1 in one session (the first log line names `FSR_PERF2=1`, "GPU our list" standing and
+turning); perf2p for the passes' own times (`check-prof.py`); perf2m's captures at a fast turn with `fsr_cap_norebuild`
+(`check-fg.py`: `recon` and `disocc` equal, judged with the stock kernels); of2's captures (`check-of.py`: every stage
+equal to the model, the full flow with level 0), at least one of a dark picture whose census shows blocks with a zero
+luma byte, which is the only test of the correction branch on the hardware.
+
+### On the console (run 96: of2 and int21mp, HDR, by day at the deck house, on foot)
+
+perf2m was not built; of2 (`FSR_SEQ=of FSR_PERF2=1`, the full flow with level 0) and int21mp (int20m with `FSR_PERF2=1
+FSR_PROF=1`: `FSR_CAP=pair,placemean,place FSR_WIN=704x344 FSR_WINY=952`) took its place, each in its own session after
+a clean close (the launcher killed first, 90 s, only RemoteEye left).
+
+- **of2**: lists of 2871 words, "GPU our list" 2.01 ms mean (1.86 to 2.03), 2.14 to 2.19 at most, for the full flow;
+  o1 (the same passes with the stock search, other days) took 3.5 to 3.8. Three captures, `check-of.py` every stage equal
+  to the model in every texel: a slow one (5% of the blocks moving), a fast turn (99.4% moving, vectors to 351 px, median
+  218) and the pause menu fading in (96.2%, median 5 px). **No zero luma byte in any of them** (luma 2 to 174, in the
+  menu 2 to 160): the correction branch did not run on the hardware. Nor would it in HDR: the luma pyramids' level 3 in
+  the 27 HDR captures of runs 75, 76, 90 and 93 (drives by day and at night, on foot) never reads below 2 either,
+  so 2 is this game's floor in HDR. In SDR a pixel can read 0, and there the branch is proven on lavapipe only.
+- **int21mp**: armed at t=36, every list fresh, no failed check. The list ("GPU our list", with the profile's clocks)
+  6.49 to 6.57 ms standing. Per pass (`check-prof.py`, against int20p of the same run, which stood at the same deck by
+  night, so the scene is not the same):
+
+| ms a list | int20p standing | int21mp standing |
+|---|---|---|
+| list total (profile) | 7.095 | 6.568 |
+| list total turning | 8.284 | 7.819 |
+| the search, all levels | 0.76 | 0.31 |
+| of that level 1 | 0.53 | 0.19 |
+| `hud_coarse` / `_batch` | 0.161 | 0.111 |
+| `fi_reconstruct_previous_depth` / `_nd` | 0.144 | 0.155 |
+| the mask / `_nd` | 0.409 | 0.446 |
+
+  So the masked SAD instruction does what the estimate said and more (the search 0.45 ms cheaper), `hud_coarse` 0.05;
+  the two `_nd` kernels show no gain in these figures (with `FSR_BARRIER=lean` the clocks of a group overlap, and the
+  scenes differ: not resolved). The list 0.47 to 0.53 ms cheaper in all. One capture at a fast turn, `check-fg.py
+  --hdr`: `placemean` ok (place4 96.0% equal, 99.97% by the rule; place16 97.0% / 100%), `place` ok (636054 pixels,
+  99.9992% equal, all within one code; the rule changed 258 of them on the console and the same 258 on the PC).

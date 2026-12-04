@@ -1,0 +1,162 @@
+Changes to AMD FidelityFX SDK v2.4.0's FSR shader sources (MIT, see the SDK's docs/license.md), on top of
+ffx-glslang.patch (it touches no file of the optical flow, so any patch of the interpolation may go before it).
+tools/fsr/build.py applies this to the SDK only when one of the groups "ofm", "oftl" or "ofml" is asked for (FSR_PERF2=1,
+and the test kernels of tools/fsr/check-same.py msad).
+
+FSR_PERF2: the optical flow's search, of_compute_optical_flow_advanced_v5, with the same result for less work. glslang
+has no msad4, so FSR's header leaves its msad4 path out (FFX_PREFER_WAVE64 undefined) and the search sums the absolute
+differences of bytes one by one: about 56 instructions for each of a thread's 64 QSads a block (16 a block, 4 blocks).
+RADV has the hardware's masked SAD: Mesa's nir_opt_algebraic folds vkd3d-proton's open-coded msad (the absolute
+difference of each byte, left out where the reference byte is 0) into msad_4x8, and nir_opt_mqsad folds four of them
+over windows shifted by 0, 8, 16 and 24 bits into mqsad_4x8 (v_mqsad_u32_u8): one instruction a QSad. FSR's own msad4
+path makes every luma at least 1 so the mask never acts; that changes the sums, so here the plain sum is kept instead:
+where a pixel word of the block has a zero byte, the masked sums leave |0 - src| = src out at that byte, and
+SadCorrection adds it back as 255 * (zero bytes) - msad(z, src) with z = 0xff at those bytes. The block's pixel words
+are the same for every thread, so a group runs the correction everywhere or nowhere. Integers throughout: the sums, the
+minimum and the stored vectors are the stock kernel's, bit for bit (tools/fsr/check-same.py msad on lavapipe). Everything
+behind FFX_OPTICALFLOW_SAD_MSAD; without it the shader preprocesses to the same text.
+
+FFX_OPTICALFLOW_TEST_LDS_REDUCE, for lavapipe only, never on the console: the block's sum (BlockSad64) and the search's
+minimum (SadMapMinReduction256) through LDS over the group. lavapipe's waves have 8 or 16 lanes and the stock
+reductions assume 32 or 64; an integer sum or minimum does not depend on the order, so the test kernels with it compute
+what the console's kernels compute, and check-same.py compares the stock kernel and this one that way.
+
+diff --git a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/opticalflow/ffx_opticalflow_compute_optical_flow_v5.h b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/opticalflow/ffx_opticalflow_compute_optical_flow_v5.h
+index a96184e..773d51c 100644
+--- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/opticalflow/ffx_opticalflow_compute_optical_flow_v5.h
++++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/opticalflow/ffx_opticalflow_compute_optical_flow_v5.h
+@@ -43,12 +43,34 @@ FFX_GROUPSHARED FfxUInt32 sadMapBuffer[4][SearchRadiusY * 2][(SearchRadiusX * 2)
+ FFX_GROUPSHARED FfxUInt32 sWaveSad[MaxWaves];
+ FFX_GROUPSHARED FfxUInt32 sWaveMin[MaxWaves];
+ 
++#if defined(FFX_OPTICALFLOW_TEST_LDS_REDUCE)
++// TEST ONLY (tools/fsr/check-same.py msad, lavapipe): the group's sum or minimum through LDS. lavapipe's waves have 8 or 16
++// lanes, the stock reductions assume 32 or 64; an integer sum or minimum is the same in any order, so this kernel computes
++// what the console's computes.
++FFX_GROUPSHARED FfxUInt32 sTestReduce[ThreadCount];
++FfxUInt32 TestGroupReduce(FfxUInt32 v, FfxInt32 iLocalIndex, FfxBoolean bMin)
++{
++    FFX_GROUP_MEMORY_BARRIER;
++    sTestReduce[iLocalIndex] = v;
++    FFX_GROUP_MEMORY_BARRIER;
++    FfxUInt32 r = sTestReduce[0];
++    for (FfxInt32 i = 1; i < ThreadCount; i++)
++    {
++        r = bMin ? ffxMin(r, sTestReduce[i]) : r + sTestReduce[i];
++    }
++    return r;
++}
++#endif
++
+ FfxUInt32 BlockSad64(FfxUInt32 blockSadSum, FfxInt32 iLocalIndex, FfxInt32 iLaneToBlockId, FfxInt32 block)
+ {
+     if (iLaneToBlockId != block)
+     {
+         blockSadSum = 0u;
+     }
++#if defined(FFX_OPTICALFLOW_TEST_LDS_REDUCE)
++    return TestGroupReduce(blockSadSum, iLocalIndex, false);
++#endif
+     blockSadSum = ffxWaveSum(blockSadSum);
+ 
+     if (ffxWaveLaneCount() == 32)
+@@ -70,6 +92,9 @@ FfxUInt32 SadMapMinReduction256(FfxInt32x2 iSearchId, FfxInt32 iLocalIndex)
+     FfxUInt32 min01 = ffxMin(sadMapBuffer[0][iSearchId.y][iSearchId.x], sadMapBuffer[1][iSearchId.y][iSearchId.x]);
+     FfxUInt32 min23 = ffxMin(sadMapBuffer[2][iSearchId.y][iSearchId.x], sadMapBuffer[3][iSearchId.y][iSearchId.x]);
+     FfxUInt32 min0123 = ffxMin(min01, min23);
++#if defined(FFX_OPTICALFLOW_TEST_LDS_REDUCE)
++    return TestGroupReduce(min0123, iLocalIndex, true);
++#endif
+     min0123 = ffxWaveMin(min0123);
+ 
+     if (ffxWaveLaneCount() == 32)
+@@ -103,6 +128,53 @@ void LoadSearchBuffer(FfxInt32 iLocalIndex, FfxInt32x2 iPxPosShifted)
+     FFX_GROUP_MEMORY_BARRIER;
+ }
+ 
++#if defined(FFX_OPTICALFLOW_SAD_MSAD)
++// FSR_PERF2=1 (tools/fsr/ffx-msad.patch): the search's sums of absolute differences on gfx10.3's masked SAD instruction.
++// MsadOpen is NIR's msad_4x8 written out the way vkd3d-proton's DXIL translation writes it (Mesa's nir_opt_algebraic,
++// vkd3d_proton_msad): the absolute difference of each byte, left out where the reference byte (ref) is 0. RADV folds the
++// four bytes into v_msad_u8 and nir_opt_mqsad folds the four windows of QSadMasked into one v_mqsad_u32_u8. Where ref has a
++// zero byte the plain sum also counts |0 - src| = src there; SadCorrection adds exactly that back:
++// 255 * (zero bytes of ref) - msad(z, src), z = 0xff at those bytes, is the sum of src over them. Every step is an
++// integer, so the search's sums are the stock kernel's, bit for bit.
++FfxUInt32 MsadOpen(FfxUInt32 ref, FfxUInt32 src)
++{
++    FfxUInt32 sum = 0u;
++    for (FfxInt32 i = 0; i < 4; i++)
++    {
++        const FfxInt32 r = FfxInt32((ref >> (8 * i)) & 0xffu);
++        const FfxInt32 s = FfxInt32((src >> (8 * i)) & 0xffu);
++        sum += (r == 0) ? 0u : FfxUInt32(abs(r - s));
++    }
++    return sum;
++}
++
++// the four windows of QSad (a0, a1 shifted by 0 to 3 bytes) against b, masked, added to acc
++FfxUInt32x4 QSadMasked(FfxUInt32 a0, FfxUInt32 a1, FfxUInt32 b, FfxUInt32x4 acc)
++{
++    acc.x += MsadOpen(b, a0);
++    acc.y += MsadOpen(b, (a0 >> 8) | (a1 << 24));
++    acc.z += MsadOpen(b, (a0 >> 16) | (a1 << 16));
++    acc.w += MsadOpen(b, (a0 >> 24) | (a1 << 8));
++    return acc;
++}
++
++// non-zero exactly when a byte of b is 0 (the lowest zero byte borrows from no byte below it)
++FfxUInt32 HasZeroByte(FfxUInt32 b)
++{
++    return (b - 0x01010101u) & ~b & 0x80808080u;
++}
++
++// what the masked sums of QSadMasked(a0, a1, b) leave out: per window the sum of its bytes where b's byte is 0
++FfxUInt32x4 SadCorrection(FfxUInt32 a0, FfxUInt32 a1, FfxUInt32 b, FfxUInt32x4 acc)
++{
++    const FfxUInt32 t = ~(((b & 0x7f7f7f7fu) + 0x7f7f7f7fu) | b | 0x7f7f7f7fu);   // bit 7 of each zero byte of b
++    const FfxUInt32 z = (t >> 7) * 0xffu;                                         // 0xff there, 0 elsewhere
++    const FfxUInt32 full = 0xffu * countbits(t);
++    acc += ffxBroadcast4(full);
++    return acc - QSadMasked(a0, a1, z, ffxBroadcast4(0u));
++}
++#endif
++
+ FfxUInt32x4 CalculateQSads2(FfxInt32x2 iSearchId)
+ {
+     FfxUInt32x4 sad = ffxBroadcast4(0u);
+@@ -135,6 +207,35 @@ FfxUInt32x4 CalculateQSads2(FfxInt32x2 iSearchId)
+     sad = msad4(pixels[7][0], FfxUInt32x2(searchBuffer[0][idx], searchBuffer[0][idx + 1]), sad);
+     sad = msad4(pixels[7][1], FfxUInt32x2(searchBuffer[0][idx + 1], searchBuffer[0][idx + 2]), sad);
+ 
++#elif defined(FFX_OPTICALFLOW_SAD_MSAD)
++    FfxUInt32 zeroAny = 0u;
++    for (FfxInt32 dy = 0; dy < CompareSize; dy++)
++    {
++        FfxInt32 rowOffset = (iSearchId.y + dy) * SearchBufferSizeX;
++        FfxUInt32 a0 = searchBuffer[0][rowOffset + iSearchId.x];
++        FfxUInt32 a1 = searchBuffer[0][rowOffset + iSearchId.x + 1];
++        FfxUInt32 a2 = searchBuffer[0][rowOffset + iSearchId.x + 2];
++        const FfxUInt32 b0 = pixels[dy][0];
++        const FfxUInt32 b1 = pixels[dy][1];
++        sad = QSadMasked(a0, a1, b0, sad);
++        sad = QSadMasked(a1, a2, b1, sad);
++        zeroAny |= HasZeroByte(b0) | HasZeroByte(b1);
++    }
++    // the block's pixels are the same words for every thread, so the whole group takes this branch or none
++    if (zeroAny != 0u)
++    {
++        for (FfxInt32 dy = 0; dy < CompareSize; dy++)
++        {
++            FfxInt32 rowOffset = (iSearchId.y + dy) * SearchBufferSizeX;
++            FfxUInt32 a0 = searchBuffer[0][rowOffset + iSearchId.x];
++            FfxUInt32 a1 = searchBuffer[0][rowOffset + iSearchId.x + 1];
++            FfxUInt32 a2 = searchBuffer[0][rowOffset + iSearchId.x + 2];
++            const FfxUInt32 b0 = pixels[dy][0];
++            const FfxUInt32 b1 = pixels[dy][1];
++            if (HasZeroByte(b0) != 0u) sad = SadCorrection(a0, a1, b0, sad);
++            if (HasZeroByte(b1) != 0u) sad = SadCorrection(a1, a2, b1, sad);
++        }
++    }
+ #else
+     for (FfxInt32 dy = 0; dy < CompareSize; dy++)
+     {

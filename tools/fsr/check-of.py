@@ -172,6 +172,20 @@ def main(folder, manifest):
     print('  luma %d..%d (current), %d..%d (previous); %.1f%% of the texels differ between them'
           % (cur[0].min(), cur[0].max(), prv[0].min(), prv[0].max(), 100 * changed))
     ok &= report('previous is previous', prv[0], img['prev_luma_again'])
+    if man.get('perf2'):
+        # FSR_PERF2=1: the search runs on v_mqsad_u32_u8 (ffx-msad.patch), whose sums leave a byte out where the block's
+        # byte is 0, and the kernel adds those back. Only zero bytes tell that apart from the plain sum (or a mask on the
+        # other operand), so the capture shows it only as far as the frames have them on the searched levels.
+        d8 = np.arange(8); zc = zp = 0
+        for l in lv:
+            by, bx = np.mgrid[0:fs[l][1], 0:fs[l][0]]
+            c = fetch(cur[l], (by * 8)[..., None, None] + d8[:, None], (bx * 8)[..., None, None] + d8[None, :])
+            n, m = int((c == 0).any(axis=(2, 3)).sum()), int((prv[l] == 0).sum())
+            zc += n; zp += m
+            print('  FSR_PERF2: level %d, %d of %d blocks with a zero luma byte in the current frame, %d zero texels in the previous'
+                  % (l, n, fs[l][0] * fs[l][1], m))
+        if zc == 0 and zp == 0:
+            print('  NOTE: no zero luma byte on any searched level: this capture cannot show the masked sums\' correction (capture a dark scene)')
     print('pyramid: each level against level 0')
     for l in range(1, LEVELS):
         ok &= report('current, level %d' % l, cur[l], pyramid(cur[0], l), 1)

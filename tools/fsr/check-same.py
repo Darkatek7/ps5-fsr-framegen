@@ -5,6 +5,9 @@ run on lavapipe on the same inputs, and every texel they write is compared byte 
 
   tools/fsr/check-same.py pxsplit [--fuzz N] [--big N] [--scenes DIR ...] [--neg]
   tools/fsr/check-same.py hudcoarse --scenes DIR ... [--huds N] [--neg]
+  tools/fsr/check-same.py msad [--big 1] [--scenes DIR ...] [--neg]
+  tools/fsr/check-same.py nodist --scenes DIR ... [--neg]
+  tools/fsr/check-same.py hcbatch [--huds N] [--neg]
 
 Subjects (the old pass -> the new passes):
   pxsplit   FSR_PXSPLIT=1: pxl_apply_band[_hud[_ov]] -> pxl_apply_rgb[_hud[_ov]] (the step rule alone) and then
@@ -12,6 +15,20 @@ Subjects (the old pass -> the new passes):
   hudcoarse FSR_HUDCOARSE=1: fi_interpolate_hudfall_lightz_slide -> hud_coarse (two bits a cell of 8 x 8 pixels in the
             light buffer) and then fi_interpolate_hudfall_lightz_slide_hc (the HUD tests only where a bit is set);
             both outputs (the picture and the inpainting mask) compared
+  msad      FSR_PERF2=1: of_compute_optical_flow_advanced_v5 -> *_msad (ffx-msad.patch). lavapipe's waves are 8 or 16 lanes
+            wide and the search reduces across 32, so both run as their test kernels with the block's sum and the
+            search's minimum through LDS (*_ldsr and *_msad_ldsr, FFX_OPTICALFLOW_TEST_LDS_REDUCE): each level's vectors
+            compared with each other and the stock one with check-of.py's model (which equals the console's kernel), on
+            synthetic luma (texture, dark, black and white, zeros in noise, all 0; 1920 x 1080, 1000 x 604, --big 1 also
+            3840 x 2160; hints from the model's chain or random) and on lab scenes through fichain's optical flow (its
+            luma, pyramid and scale passes the kernels, its search the model). What lavapipe cannot show: that the console's
+            v_mqsad_u32_u8 masks the operand NIR's msad_4x8 masks (a capture with zero luma bytes, check-of.py, shows it)
+  nodist    FSR_PERF2=1: fi_reconstruct_previous_depth and int18's mask (PC kernel *_dm_sil_still_lightz_prevzk) ->
+            their *_nd variants (ffx-nodist.patch), on int18's chain on lab scenes; every image and buffer they write. The
+            console's mask (*_atlas_dm_sil_still_lightz_prevzk) and its _nd as well, on the same inputs with the pyramid as
+            its atlas
+  hcbatch   FSR_PERF2=1: hud_coarse -> hud_coarse_batch (HC_BATCH), on HUD layers and kept coverages made to find a wrong
+            bit (as hudcoarse's --huds) at four sizes, none, and HUD everywhere; every word of the buffer
 
 Inputs:
   --fuzz N    N random cases per kernel variant at 1920 x 1080 (render 1152 x 648), SDR and HDR alternately: frames of
@@ -30,7 +47,9 @@ Inputs:
               (bytes 5 and 6 of the layer, 127 and 128 of the coverage, LPZ's marks 191), thin lines and rectangles.
               The chain's own case runs with the bits the chain wrote (fichain's hud_coarse, as the console's list).
   --neg       negative controls: kernels with one threshold or one test changed must differ from the old pass in some
-              case, or the check could not have caught that change.
+              case, or the check could not have caught that change. msad and nodist build theirs from the SDK at
+              build.py's commit with the group's patches (git archive of out/ffx-sdk), nodist also runs the stock kernels
+              with the distortion field not 0.
 
 The kernels are the ones in $LSFG_FSR_DIR (default out/fsr; tools/fsr/build.py builds them). What this cannot show: that
 RADV's code for the new kernels rounds as RADV's code for the old one does. The new kernels evaluate the old expressions
@@ -543,9 +562,390 @@ def negatives(subject, tally, sizes):
         ref.FSR_DIR = real
 
 
+# ---- msad: FSR_PERF2's optical-flow search (ffx-msad.patch)
+
+OF_OLD, OF_NEW = 'of_compute_optical_flow_advanced_v5_ldsr', 'of_compute_optical_flow_advanced_v5_msad_ldsr'
+
+
+def check_of():
+    import importlib.util
+    s = importlib.util.spec_from_file_location('check_of', os.path.join(HERE, 'check-of.py'))
+    m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
+    return m
+
+
+def of_search(kernel, cur, prv, hint, W, H, level):
+    """one search pass on lavapipe as the console's list runs it (fichain.Chain.optical_flow): the two luma levels, the
+    vector image holding the scale pass's hint (it is read and then overwritten), cbOF of this level"""
+    import fichain
+    lh, lw = cur.shape
+    cb = fichain.uniform_members(kernel)
+    res = {'r_optical_flow_input': ref.Img('r8ui', cur.astype(np.uint8)), 'r_optical_flow_previous_input': ref.Img('r8ui', prv.astype(np.uint8)),
+           'rw_optical_flow': ref.Img('rg16i', hint.astype(np.int16)), 'rw_optical_flow_scd_output': ref.Img('r32ui', size=(3, 1)),
+           'cb0': fichain.pack(cb['members'], cb['bytes'], fichain.of_constants(dict(fichain.GAME, display=(W, H)), level))}
+    ref.run(kernel, (cdiv(cdiv(lw, 4) * 16, 64), cdiv(lh, 16), 1), res)
+    return res['rw_optical_flow'].data.astype(np.int32).copy(), res['rw_optical_flow_scd_output'].data.copy()
+
+
+def zero_blocks(co, cur, fsize):
+    """blocks whose 8 x 8 current-frame pixels (the reference words of the masked SAD) hold a zero byte: the correction runs"""
+    fw, fh = fsize
+    by, bx = np.mgrid[0:fh, 0:fw]; d8 = np.arange(8)
+    c = co.fetch(cur, (by * 8)[..., None, None] + d8[:, None], (bx * 8)[..., None, None] + d8[None, :])
+    return int((c == 0).any(axis=(2, 3)).sum())
+
+
+def msad_levels(co, levels, W, H, tally, what, hints=None, kernels=(OF_OLD, OF_NEW), model=True, quiet=False):
+    """levels: [(level, cur, prv, hint)]. Both kernels on each; equal to each other bit for bit, and the stock one to
+    check-of.py's model (which equals the console's kernel, so the test reduction stands in for the wave reductions)."""
+    _, fs = co.sizes(W, H)
+    ok = True
+    for l, cur, prv, hint in levels:
+        o, so = of_search(kernels[0], cur, prv, hint, W, H, l)
+        n, sn = of_search(kernels[1], cur, prv, hint, W, H, l)
+        same = np.array_equal(o, n) and np.array_equal(so, sn)
+        diff = int((o != n).any(-1).sum())
+        line = '  %-58s level %d %4dx%-4d blocks %6d, with a zero byte %6d, moving %6d: %s' % (
+            what, l, fs[l][0], fs[l][1], o.shape[0] * o.shape[1], zero_blocks(co, cur, fs[l]), int((o != 0).any(-1).sum()),
+            'same' if same else '%d blocks DIFFERENT' % diff)
+        if model:
+            # the blocks the dispatch reaches: a group searches 2 x 2 blocks (16 x 16 luma pixels), and FSR's group count
+            # leaves a last row of blocks out where the level's height is a multiple of 16 but its flow is not (1080 at
+            # level 6: 16 rows, 3 rows of blocks); there the image keeps the hint
+            lh, lw = cur.shape
+            ry, rx = min(fs[l][1], 2 * cdiv(lh, 16)), min(fs[l][0], 2 * cdiv(cdiv(lw, 4) * 16, 64))
+            m = hint.copy(); m[:ry, :rx] = co.search(cur.astype(np.int32), prv.astype(np.int32), hint, fs[l], l == 0)[:ry, :rx]
+            md = int((o != m).any(-1).sum())
+            line += ', the stock kernel %s the model%s' % ('equals' if md == 0 else 'differs from (%d blocks)' % md,
+                                                       '' if (ry, rx) == (fs[l][1], fs[l][0]) else ' (%d x %d blocks dispatched)' % (rx, ry))
+            if md: same = False
+        if not quiet: print(line)
+        tally.cases += 1; tally.fails += not same; ok = ok and same
+        tally.add('blocks with a zero byte', zero_blocks(co, cur, fs[l]))
+    return ok
+
+
+def msad_chain_levels(co, cur0, prv0, rng=None, random_hints=False):
+    """the levels as check-of.py's chain makes them (the model's filter and scale give the next level's hint), or with
+    random hints up to 48 luma pixels, so the windows reach past every edge (not on the top level: the search does not
+    read its image there, as fichain's chain passes no hint)"""
+    h, w = cur0.shape
+    _, fs = co.sizes(w, h)
+    cur = [co.pyramid(cur0, l) for l in range(co.LEVELS)]; prv = [co.pyramid(prv0, l) for l in range(co.LEVELS)]
+    out, hint = [], None
+    for l in range(co.LEVELS - 1, -1, -1):
+        fw, fh = fs[l]
+        if random_hints and l < co.LEVELS - 1: hint = rng.integers(-48, 49, (fh, fw, 2)).astype(np.int32)
+        elif hint is None: hint = np.zeros((fh, fw, 2), np.int32)
+        out.append((l, cur[l], prv[l], hint))
+        if l and not random_hints:
+            hint = co.scale(co.filt(co.search(cur[l], prv[l], hint, fs[l], False)), cur[l], prv[l], fs[l - 1])
+    return out
+
+
+def msad_synthetic(rng, W, H, kind):
+    """two luma pictures of W x H: texture moved by a vector; dark (most bytes 0, so the correction runs nearly
+    everywhere); black and white; zeros scattered in noise with no motion to find; everything 0"""
+    pad = 64
+    if kind == 'texture':
+        base = np.kron(rng.integers(0, 256, (H // 4 + pad, W // 4 + pad)), np.ones((4, 4)))[:H + 2 * pad, :W + 2 * pad]
+        pic = np.clip(base * 0.75 + rng.integers(0, 64, base.shape), 0, 255)
+    elif kind == 'dark':
+        base = np.kron(rng.integers(0, 256, (H // 2 + pad, W // 2 + pad)), np.ones((2, 2)))[:H + 2 * pad, :W + 2 * pad]
+        pic = np.clip(base - 200, 0, 255) * 4
+    elif kind == 'binary':
+        pic = 255 * (np.kron(rng.integers(0, 2, (H // 2 + pad, W // 2 + pad)), np.ones((2, 2)))[:H + 2 * pad, :W + 2 * pad])
+    elif kind == 'speckle':
+        a = rng.integers(0, 256, (H, W)) * (rng.random((H, W)) > 0.3); b = rng.integers(0, 256, (H, W)) * (rng.random((H, W)) > 0.3)
+        return a.astype(np.int32), b.astype(np.int32)
+    elif kind == 'zero':
+        return np.zeros((H, W), np.int32), np.zeros((H, W), np.int32)
+    pic = np.clip(pic, 0, 255).astype(np.int32)
+    mx, my = int(rng.integers(-40, 41)), int(rng.integers(-40, 41))
+    cur = pic[pad:pad + H, pad:pad + W]
+    prv = pic[pad - my:pad - my + H, pad - mx:pad - mx + W]
+    return cur, prv
+
+
+def msad_scene_levels(path):
+    """a lab scene (a console capture or a synthetic one) through the optical flow of fichain.Chain on lavapipe:
+    of_prepare_luma, the luminance pyramid and the scale passes are the kernels, the search between them check-of.py's
+    model; -> the inputs each level's search was given"""
+    lab = os.environ.get('LAB', os.path.expanduser('~/ps5-framegen-testlab'))
+    sys.path.insert(0, lab)
+    from lab import scene as S
+    import fichain
+    sc = S.Scene(path)
+    p = sc.pair()
+    got = []
+
+    class Tap(fichain.Chain):
+        def search_model(self, l, groups, binds, fsize):
+            hint = None if l == fichain.OF_LEVELS - 1 else self.res[binds['rw_optical_flow']].data.astype(np.int32)
+            cur = self.res['luma_cur_%d' % l].data.astype(np.int32); prv = self.res['luma_prev_%d' % l].data.astype(np.int32)
+            got.append((l, cur, prv, np.zeros(tuple(fsize[::-1]) + (2,), np.int32) if hint is None else hint))
+            return super().search_model(l, groups, binds, fsize)
+
+    game = dict(render=tuple(sc.render), display=tuple(sc.display), **sc.camera)
+    c = Tap(p['prev'], p['cur'], p['mv'], p['depth'], game=game, log=lambda *a: None, snapshots=False, border=True, of='full')
+    c.repair_border()
+    c.optical_flow()
+    return got, tuple(sc.display), '%s (%s)' % (sc.name, 'HDR' if p['prev'].dtype == np.uint32 else 'SDR')
+
+
+NEG['msad'] = [
+    # (the change in the patched ffx_opticalflow_compute_optical_flow_v5.h, what it would mean)
+    (('const FfxUInt32 full = 0xffu * countbits(t);', 'const FfxUInt32 full = 0xfeu * countbits(t);'),
+     'the correction\'s full byte 254, not 255'),
+    (('    if (zeroAny != 0u)\n', '    if (zeroAny == 0xffffffffu)\n'),
+     'the correction left out (the hardware\'s masked sum, as FSR\'s msad4 path would give it without its +1)'),
+    (('if (HasZeroByte(b1) != 0u) sad = SadCorrection(a1, a2, b1, sad);', 'if (HasZeroByte(b1) != 0u) sad = SadCorrection(a0, a1, b1, sad);'),
+     'the second word\'s correction on the first word\'s window'),
+    (('    const FfxUInt32 z = (t >> 7) * 0xffu;', '    const FfxUInt32 z = (t >> 7) * 0xfeu;'),
+     'the correction\'s mask 0xfe at the zero bytes'),
+]
+
+
+def sdk_tree(group, into):
+    """the SDK's sources at build.py's commit with ffx-glslang.patch and the group's patches applied, as build.py applies
+    them, in a folder of its own (out/ffx-sdk's working tree is whatever build.py's last run left)"""
+    import build
+    tree = os.path.join(into, 'sdk-' + group)
+    if os.path.isdir(tree): return tree
+    os.makedirs(tree)
+    paths = ['Kits/FidelityFX/api/internal/gpu', 'Kits/FidelityFX/framegeneration/fsr3', 'Kits/FidelityFX/upscalers/fsr3']
+    a = subprocess.run(['git', '-C', build.SDK, 'archive', build.SDK_COMMIT] + paths, stdout=subprocess.PIPE, check=True).stdout
+    subprocess.run(['tar', '-x', '-C', tree], input=a, check=True)
+    p = build.GROUPS[group].get('patch', ())
+    for q in dict.fromkeys(('ffx-glslang.patch',) + ((p,) if isinstance(p, str) else tuple(p))):
+        r = subprocess.run(['git', 'apply', os.path.join(HERE, q)], cwd=tree, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        if r.returncode: raise SystemExit('%s: %s' % (q, r.stdout[-300:]))
+    return tree
+
+
+def hlsl_variant(group, stem, header, change, name, into):
+    """a kernel of build.py's group (its pass <stem>.hlsl) with one text change in one header, compiled as build.py
+    compiles that group (SPIR-V only: lavapipe runs the SPIR-V)"""
+    import build
+    g = build.GROUPS[group]
+    kit = os.path.join(sdk_tree(group, into), 'Kits', 'FidelityFX')
+    path = os.path.join(kit, g['dir'], 'include', 'gpu', header)
+    text = open(path).read()
+    a, b = change
+    if text.count(a) != 1: raise SystemExit('%s: %r not found once' % (header, a))
+    open(path, 'w').write(text.replace(a, b))
+    src = os.path.join(kit, g['dir'], 'internal', 'shaders', g['prefix'] + stem + '.hlsl')
+    raw = os.path.join(into, name + '.raw.spv')
+    cmd = [build.GLSLANG, '-D', '-V', '--source-entrypoint', 'CS', '-e', 'main', '-S', 'comp', '--target-env', 'vulkan1.1',
+           '--shift-texture-binding', '0', '--shift-image-binding', '100', '--shift-uav-binding', '100',
+           '--shift-cbuffer-binding', '200', '--shift-sampler-binding', '300', '--shift-ssbo-binding', '400',
+           '-I' + os.path.join(kit, 'api', 'internal', 'gpu'), '-I' + os.path.join(kit, g['dir'], 'include', 'gpu')] \
+        + build.COMMON + g['defs'] + [src, '-o', raw]
+    r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    open(path, 'w').write(text)
+    if r.returncode: raise SystemExit('glslang: ' + r.stdout[-400:])
+    json.dump(spv.dense(raw, os.path.join(into, name + '.spv')), open(os.path.join(into, name + '.json'), 'w'))
+
+
+def msad_variant(change, name, into):
+    """the msad test kernel (msad + test reduction, group ofml) with one text change in the patched header"""
+    hlsl_variant('ofml', 'compute_optical_flow_advanced_pass_v5', os.path.join('opticalflow', 'ffx_opticalflow_compute_optical_flow_v5.h'),
+                 change, name, into)
+
+
+def msad_negatives(co, tally, cases):
+    """each change must make the msad kernel differ from the stock one on one of the cases"""
+    real = ref.FSR_DIR
+    with tempfile.TemporaryDirectory() as tmp:
+        for f in glob.glob(os.path.join(real, '*.json')) + glob.glob(os.path.join(real, '*.spv')): os.symlink(f, os.path.join(tmp, os.path.basename(f)))
+        for k, (change, what) in enumerate(NEG['msad']):
+            name = 'neg%d_%s' % (k, OF_NEW)
+            msad_variant(change, name, tmp)
+            ref.FSR_DIR = tmp
+            print('negative control: %s' % what)
+            caught = False
+            for W, H, levels, desc in cases:
+                t = Tally()
+                if not msad_levels(co, levels, W, H, t, desc, kernels=(OF_OLD, name), model=False, quiet=True):
+                    caught = True; print('  caught on %s' % desc); break
+            if not caught: print('  NOT CAUGHT: the check would not have seen this change')
+            tally.cases += 1; tally.fails += not caught
+        ref.FSR_DIR = real
+
+
+def msad_main(args, tally, neg):
+    co = check_of()
+    rng = np.random.default_rng(11)
+    cases = []
+    print('synthetic luma pictures (kernels from %s):' % ref.FSR_DIR)
+    sizes = [(1920, 1080), (1000, 604)] + [(3840, 2160)] * (args.big > 0)
+    for W, H in sizes:
+        for kind in ('texture', 'dark', 'binary', 'speckle', 'zero'):
+            cur, prv = msad_synthetic(rng, W, H, kind)
+            for hints in ('chain', 'random'):
+                if kind == 'zero' and hints == 'random': continue
+                levels = msad_chain_levels(co, cur, prv, rng, hints == 'random')
+                desc = '%s %dx%d, %s hints' % (kind, W, H, hints)
+                msad_levels(co, levels, W, H, tally, desc)
+                if W == 1000 and hints == 'chain': cases.append((W, H, levels, desc))
+    for path in args.scenes:
+        t = time.time()
+        levels, (W, H), what = msad_scene_levels(path)
+        print('%s, the luma and hints of fichain\'s optical flow (%.0f s):' % (what, time.time() - t))
+        msad_levels(co, levels, W, H, tally, what)
+    if args.neg: msad_negatives(co, neg, cases)
+
+
+# ---- nodist: FSR_PERF2's distortion field read as the 0 LPZ binds (ffx-nodist.patch)
+
+# fichain's pass label, the pass's file stem, build.py's PC group of the _nd kernel
+ND_PASSES = (('fi_reconstruct_previous_depth', 'reconstruct_previous_depth_pass', 'find'),
+             ('fi_disocclusion_mask', 'disocclusion_mask_pass', 'fisilstilllzpzknd'))
+ND_HEADER = os.path.join('frameinterpolation', 'ffx_frameinterpolation_callbacks_hlsl.h')
+NEG['nodist'] = [
+    (('        return FfxFloat32x2(0.0f, 0.0f);\n#else', '        return FfxFloat32x2(0.0f, 0.002f);\n#else'),
+     'the field read as (0, 0.002): one or two render pixels down'),
+    (('        return FfxFloat32x2(0.0f, 0.0f);\n#else', '        return FfxFloat32x2(-0.001f, 0.0f);\n#else'),
+     'the field read as (-0.001, 0): one or two render pixels left (the int() of a negative offset rounds towards 0)'),
+]
+
+
+def written(res):
+    return {k: (v.data if isinstance(v, ref.Buf) else v.data.tobytes()) for k, v in res.items() if k.startswith('rw_')}
+
+
+def nodist_compare(kernel, res, groups, new, what, tally):
+    o = copy_res(res); ref.run(kernel, groups, o, None)
+    n = copy_res(res); ref.run(new, groups, n, None)
+    wo, wn = written(o), written(n)
+    bad = [k for k in wo if wo[k] != wn[k]]
+    tally.cases += 1; tally.fails += bool(bad)
+    for k in wo:
+        a = o[k]
+        if not isinstance(a, ref.Buf): tally.add('texels written (%s)' % k, a.w * a.h)
+    print('  %-90s %s' % (what, 'same' if not bad else 'DIFFERENT: ' + ', '.join(bad)), flush=True)
+    return not bad, o
+
+
+def console_atlas(kernel):
+    """the console's *_atlas kernel for fichain's, when it differs and both it and its _nd are built"""
+    import fgcap
+    ak = fgcap.console_kernel(kernel)
+    ok = ak != kernel and all(os.path.exists(os.path.join(ref.FSR_DIR, k + '.json')) for k in (ak, ak + '_nd'))
+    return ak if ok else None
+
+
+def atlas_res(res):
+    """the tapped resources with the mip chain of r_inpainting_pyramid laid out as ffx-atlas.patch's atlas
+    (check-atlas.py's layout, which equals the chain bit for bit on lavapipe)"""
+    import importlib.util
+    sp = importlib.util.spec_from_file_location('check_atlas', os.path.join(HERE, 'check-atlas.py'))
+    ca = importlib.util.module_from_spec(sp); sp.loader.exec_module(ca)
+    pyr = res['r_inpainting_pyramid']
+    (aw, ah), rects = ca.layout(2 * pyr.w, 2 * pyr.h)
+    atlas = np.zeros((ah, aw, pyr.levels[0].shape[2]), pyr.levels[0].dtype)
+    for l, (x, y, w, h) in enumerate(rects[:pyr.mips]): atlas[y:y + h, x:x + w] = pyr.levels[l]
+    r = copy_res(res); r['r_inpainting_pyramid'] = ref.Img(pyr.fmt, atlas)
+    return r
+
+
+def nodist_main(args, tally, neg):
+    if not args.scenes: raise SystemExit('nodist: --scenes')
+    real = ref.FSR_DIR
+    first = None
+    for path in args.scenes:
+        t = time.time()
+        taps, what = scene_inputs(path, tuple(p[0] for p in ND_PASSES))
+        print('%s, int18\'s chain (%.0f s):' % (what, time.time() - t))
+        for label, stem, group in ND_PASSES:
+            kernel, groups, res, _ = taps[label]
+            d = res['r_input_distortion_field']
+            assert not d.data.any(), 'the chain\'s distortion field is not 0'
+            ok, o = nodist_compare(kernel, res, groups, kernel + '_nd', '%s -> %s_nd' % (kernel, kernel), tally)
+            if first is None or label not in first: first = dict(first or {}, **{label: (kernel, groups, res, stem, group, o)})
+            ak = console_atlas(kernel)
+            if ak:                                         # the console's kernel pair: the same inputs, the pyramid as its atlas
+                nodist_compare(ak, atlas_res(res), groups, ak + '_nd', '%s -> %s_nd' % (ak, ak), tally)
+        # the same with the field not 0 must differ: the stock kernel given 1 / 255 in x (9 render pixels at 2304)
+        for label, (kernel, groups, res, stem, group, o) in list(first.items()) if path == args.scenes[0] else []:
+            r = copy_res(res); r['r_input_distortion_field'] = ref.Img('rg8', np.array([[[1, 0]]], np.uint8))
+            ref.run(kernel, groups, r, None)
+            caught = written(r) != written(o)
+            print('  control: %s with the field at (1/255, 0) %s' % (kernel, 'differs' if caught else 'is THE SAME: the check could not see an offset'))
+            neg.cases += 1; neg.fails += not caught
+    if args.neg:
+        with tempfile.TemporaryDirectory() as tmp:
+            for f in glob.glob(os.path.join(real, '*.json')) + glob.glob(os.path.join(real, '*.spv')): os.symlink(f, os.path.join(tmp, os.path.basename(f)))
+            for k, (change, why) in enumerate(NEG['nodist']):
+                for label, (kernel, groups, res, stem, group, o) in first.items():
+                    name = 'neg%d_%s_nd' % (k, kernel)
+                    hlsl_variant(group, stem, ND_HEADER, change, name, tmp)
+                    ref.FSR_DIR = tmp
+                    r = copy_res(res); ref.run(name, groups, r, None)
+                    ref.FSR_DIR = real
+                    caught = written(r) != written(o)
+                    print('negative control: %s, %s: %s' % (why, kernel, 'caught' if caught else 'NOT CAUGHT: the check would not have seen this change'))
+                    neg.cases += 1; neg.fails += not caught
+
+
+# ---- hcbatch: FSR_PERF2's hud_coarse with its fetches batched (hud_coarse.comp's HC_BATCH)
+
+NEG['hcbatch'] = [
+    ('hud_coarse.comp', ['-DHC_BATCH=1'], ('if (k < 129u * 9u && max(', 'if (k < 128u * 9u && max('),
+     'hud_coarse_batch', 'the layer\'s last nine texels of a span not compared'),
+    ('hud_coarse.comp', ['-DHC_BATCH=1'], ('if (k < 65u * 5u && c[i] > 0.5)', 'if (k < 65u * 5u && c[i] > 0.75)'),
+     'hud_coarse_batch', 'the kept coverage\'s threshold 0.75 (LPZ\'s marks, 191 of 255, no longer HUD)'),
+    ('hud_coarse.comp', ['-DHC_BATCH=1'], ('c[i] = texelFetch(hud_prev, min(ivec2(g.x * 64 + int(k % 65u)', 'c[i] = texelFetch(hud_prev, min(ivec2(g.x * 64 + int(k % 64u)'),
+     'hud_coarse_batch', 'the coverage\'s span read as 64 texels a row, not 65'),
+]
+
+
+def hcbatch_run(kernel, hud, kept, base=37):
+    dh, dw = hud.shape[:2]
+    cw, ch = cdiv(dw, 8), cdiv(dh, 8); pitch = cdiv(cw, 16)
+    buf = ref.Buf(np.full(base + ch * pitch + 5, 0xa5a5a5a5, '<u4').tobytes())     # a word not written keeps the pattern
+    ref.run(kernel, (pitch, ch, 1), dict(hud_layer=ref.Img('rgba8', hud), hud_prev=ref.Img('r8', kept), rw_coarse=buf),
+            [dw, dh, base, pitch, cw, ch])
+    return np.frombuffer(buf.data, '<u4')
+
+
+def hcbatch_cases(args):
+    rng = np.random.default_rng(31)
+    for dw, dh in [(3840, 2160)] * max(1, args.huds) + [(1920, 1080), (1000, 604), (1928, 1090)]:
+        hud, kept = hud_variant(rng, dw, dh)
+        yield '%dx%d, a HUD made to find a wrong bit' % (dw, dh), hud, kept
+    for dw, dh in ((3840, 2160), (1000, 604)):
+        yield '%dx%d, no HUD' % (dw, dh), np.zeros((dh, dw, 4), np.uint8), np.zeros((dh // 2, dw // 2), np.uint8)
+        yield '%dx%d, HUD everywhere' % (dw, dh), np.full((dh, dw, 4), 255, np.uint8), np.full((dh // 2, dw // 2), 255, np.uint8)
+
+
+def hcbatch_main(args, tally, neg):
+    cases = []
+    print('hud_coarse -> hud_coarse_batch (kernels from %s):' % ref.FSR_DIR)
+    for what, hud, kept in hcbatch_cases(args):
+        o, n = hcbatch_run('hud_coarse', hud, kept), hcbatch_run('hud_coarse_batch', hud, kept)
+        same = np.array_equal(o, n)
+        tally.cases += 1; tally.fails += not same
+        tally.add('words', len(o)); tally.add('cells with bit 0', int(sum(bin(int(w) & 0x55555555).count('1') for w in o if w != 0xa5a5a5a5)))
+        tally.add('cells with bit 1', int(sum(bin(int(w) & 0xaaaaaaaa).count('1') for w in o if w != 0xa5a5a5a5)))
+        print('  %-60s %s' % (what, 'same' if same else 'DIFFERENT in %d words' % int((o != n).sum())), flush=True)
+        if 'wrong bit' in what and len(cases) < 3: cases.append((what, hud, kept, o))
+    if args.neg:
+        real = ref.FSR_DIR
+        with tempfile.TemporaryDirectory() as tmp:
+            for f in glob.glob(os.path.join(real, '*.json')) + glob.glob(os.path.join(real, '*.spv')): os.symlink(f, os.path.join(tmp, os.path.basename(f)))
+            for src, defs, change, name, why in NEG['hcbatch']:
+                build_variant(src, defs, change, 'neg_' + name, tmp)
+                ref.FSR_DIR = tmp
+                caught = any(not np.array_equal(hcbatch_run('neg_' + name, hud, kept), o) for _, hud, kept, o in cases)
+                ref.FSR_DIR = real
+                print('negative control: %s: %s' % (why, 'caught' if caught else 'NOT CAUGHT: the check would not have seen this change'))
+                neg.cases += 1; neg.fails += not caught
+
+
 def main(argv):
     ap = argparse.ArgumentParser()
-    ap.add_argument('subject', choices=['pxsplit', 'hudcoarse'])
+    ap.add_argument('subject', choices=['pxsplit', 'hudcoarse', 'msad', 'nodist', 'hcbatch'])
     ap.add_argument('--huds', type=int, default=2)
     ap.add_argument('--fuzz', type=int, default=0)
     ap.add_argument('--big', type=int, default=0)
@@ -574,7 +974,12 @@ def main(argv):
         print('census over the compared cases: ' + ', '.join('%s %d' % kv for kv in tally.census.items()))
         neg = Tally()
         if args.neg: hudcoarse_negatives(args, neg)
-    ok = tally.fails == 0 and (not args.neg or neg.fails == 0)
+    if args.subject in ('msad', 'nodist', 'hcbatch'):
+        neg = Tally()
+        dict(msad=msad_main, nodist=nodist_main, hcbatch=hcbatch_main)[args.subject](args, tally, neg)
+        print('census: %s' % ', '.join('%s %d' % kv for kv in tally.census.items()))
+        args.neg = args.neg or neg.cases > 0
+    ok =tally.fails == 0 and (not args.neg or neg.fails == 0)
     print('%d cases compared, %d different%s; %.0f s: %s' % (
         tally.cases, tally.fails, ', %d negative controls, %d not caught' % (neg.cases, neg.fails) if args.neg else '', time.time() - t0,
         'IDENTICAL' if ok else 'FAIL'))
