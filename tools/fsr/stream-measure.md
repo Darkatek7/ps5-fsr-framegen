@@ -5576,3 +5576,169 @@ a clean close (the launcher killed first, 90 s, only RemoteEye left).
   scenes differ: not resolved). The list 0.47 to 0.53 ms cheaper in all. One capture at a fast turn, `check-fg.py
   --hdr`: `placemean` ok (place4 96.0% equal, 99.97% by the rule; place16 97.0% / 100%), `place` ok (636054 pixels,
   99.9992% equal, all within one code; the rule changed 258 of them on the console and the same 258 on the PC).
+
+## The licence plate (FSR_LIGHTMV=1)
+
+The owner drove int18 in HDR behind the pickup (chase camera) and saw the licence plate flicker in the generated frames.
+Measured on the PC (2026-12-04), nothing run on the console. Three parts with three causes, of which `FSR_LIGHTMV=1`
+removes the first: block light that takes the plate's own content for light that stands still (strong in SDR, in HDR a
+thin bar at the plate's edge); the plate's lower rim drawn as road in a turn (HDR captures, stock FSR's fault where
+`FSR_STILLFIELD` is off); a generated plate a few per cent softer than both real frames around it (every chain, stock
+included).
+
+### Where and how it was measured
+
+- **The lab's skip-frame drives** `tri-tri-d01..d03` (SDR, and their PQ versions from `bin/lab convert pq`, white 203):
+  frames k-1, k, k+1 with k as the truth. Their vehicle is not the owner's pickup: a car whose plate sits in a dark
+  recess of the bumper. Three pairings each: F (k-1 and k+1, the plate 2 to 20 px apart, the truth between), A (k-1 ->
+  k) and B (k -> k+1). A and B have the console's spacing; with no truth between, their reference is both neighbours
+  moved half way along the plate's own measured shift (the plate taken as rigid). The plate's rect by Otsu in a box
+  around it; the lab's region `plate` is that rect plus 12 px (written into the three scenes' `regions.npz`).
+- **run 62's six console pairs** (`cap-run62-drive-1..6`, SDR, whole frames: the owner's pickup, its plate hanging below
+  the chrome bumper right above the road and the shadow), the same reference.
+- **The console's HDR captures while the owner drove the pickup** (run 90 int8m, run 75 g4brm, run 76 z1m; their window,
+  1920 x 496 display pixels from row 1568, holds the plate): what the console's `fi_interpolate` drew, against the same
+  half-way reference. `inpainting_mask` is 0 at every plate, so nothing there is a hole.
+- The measures at the plate: its gradient energy against the reference's (sharpness), its mean light, the mean error and
+  the pixels more than 8 codes off, the shift that best fits the reference, and the same in a 12-px ring and in a band
+  24 px high across its lower edge. The scripts are in `out/keep/run96/plate/scripts/` (not in the repository).
+
+### 1. Light that "stands still" on the plate
+
+`light.comp`'s 16 x 16 block light and `pxl_mean`'s 4 x 4 means are fixed on the screen. A plate that moves a few to
+twenty pixels a frame changes the light of the blocks under its edges and letters from frame to frame, as light moving
+over a still surface would. Two rules take that for light: `FSR_SLIDE`'s 5-pixel slide and its thresholds of at least
+0.35 of the contrast let the light rule paint one frame's pixel along the plate's vertical edges (bars about half the
+motion wide), and `pxl_apply`'s step rule, which has no motion gate, blends FSR's two samples by a "step" that is the
+letters' own contrast (spots on the letters and the sticker). On the lab's car the light rule without the slide does
+nothing at the plate (its pixels equal with and without the whole rule). On the drives (rms of the mean-free luma error
+at the plate; F against the truth):
+
+| pairing | int17 | without the slide | without pxl_apply | stock | g1 | int17 + FSR_LIGHTMV |
+|---|---|---|---|---|---|---|
+| d03 F (19.5 px) | 11.49 | 5.93 | 11.51 | 5.97 | 5.98 | 6.04 |
+| d03 A (9.8 px) | 2.33 | 1.49 | 2.02 | 0.90 | 0.95 | 0.95 |
+| d02 F | 14.80 | 12.92 | 14.71 | 12.01 | 12.03 | 12.80 |
+
+d03 A in plate pixels more than 8 codes off: int17 108 (58 of them in the ring), without the slide 54, without
+`pxl_apply` 62, stock 0, g1 8, with FSR_LIGHTMV 8 (0 in the ring). d02 B: `pxl_apply` changes 154 plate pixels, with
+FSR_LIGHTMV none (equal to g1). d01: small everywhere; there `pxl_apply` gains a little in F (pixels over 8 codes 516 ->
+486), which FSR_LIGHTMV gives back.
+
+**In the PQ versions the same rules hardly act at the console's spacing**: in A and B int17 differs from stock in 0 to 5
+plate pixels by more than two codes (d03-pq A 5, B 0; d02-pq A 0, B 0), in F in 38 (d03-pq) and 624 (d02-pq, mean error
+5.83 against stock's 5.48, with FSR_LIGHTMV 5.63). The block light's contrast in PQ codes is smaller, so the relative
+thresholds act less. On run 90's HDR captures of the owner's pickup (int8's `fi_interpolate`, which has the slide, on
+the console's own inputs, against the same kernel with FSR_LIGHTMV: `check-fg.py`'s interp_variant with
+`FSR_VARIANT_DIR`, the console equal to int8's kernel in 100% of the pixels where the two differ) it changes 284 pixels
+of the window in capture 7 (a turn, the plate 27 px a frame), all of them in the plate, a bar along its left edge, where
+the mean error to the reference falls from 9.2 to 6.5 codes (164 pixels better, 33 worse); 136 in capture 3 (at night,
+14 px), 97 of them in the plate along its upper edge, 4.1 -> 0.4 (none worse); 61 in capture 6 and none in capture 1,
+none of them near the plate (`h_variant.png`). So in HDR this part is there, but small: a thin bar at the plate's edge
+in some generated frames, 1 to 2% of the plate.
+
+### 2. The plate's lower rim drawn as road, in a turn (HDR)
+
+On the owner's pickup the plate hangs below the chrome bumper, its lower edge right above the road and the car's shadow,
+where the rules for the area below a vehicle act. Stock FSR draws that area wrong: the road coming out from under the
+car takes the previous frame's sample, which is the car, and the plate's lower rim is drawn as road. On run 62's six
+console pairs (SDR, the plate 2.3 to 7.1 px a frame) the mean error at the plate / in its ring / in the band across its
+lower edge:
+
+| drive (plate px a frame) | stock | g1 | g1 + field rules | int17 without FSR_STILLFIELD | int17 | int17 + FSR_LIGHTMV |
+|---|---|---|---|---|---|---|
+| 4 (6.3) | 12.0 / 54.4 / 79.3 | 18.6 / 56.9 / 90.2 | 4.1 / 51.1 / 72.1 | 16.5 / 5.7 / 24.0 | 3.4 / 4.1 / 4.6 | 3.4 / 4.1 / 4.6 |
+| 1 (7.1) | 4.8 / 10.6 / 16.5 | 8.2 / 11.4 / 26.4 | 3.8 / 11.3 / 14.9 | 6.2 / 10.4 / 19.8 | 4.0 / 10.4 / 14.3 | 4.0 / 10.4 / 14.3 |
+| 5 (4.9) | 3.2 / 4.2 / 7.7 | 3.2 / 4.8 / 8.5 | 3.2 / 4.8 / 8.5 | 3.3 / 3.9 / 7.1 | 3.3 / 3.9 / 7.1 | 3.3 / 3.9 / 7.1 |
+| 2 (4.1) | 2.7 / 7.7 / 8.5 | 2.7 / 6.2 / 6.4 | 2.7 / 6.1 / 6.2 | 2.7 / 6.7 / 7.0 | 2.7 / 6.7 / 7.1 | 2.7 / 6.7 / 7.1 |
+| 6 (2.9) | 5.1 / 29.9 / 46.4 | 5.5 / 54.1 / 82.0 | 5.5 / 54.1 / 82.0 | 4.1 / 2.8 / 4.8 | 4.1 / 2.8 / 4.8 | 4.0 / 2.8 / 4.8 |
+| 3 (2.3) | 6.7 / 26.9 / 38.9 | 6.7 / 32.8 / 47.5 | 6.7 / 32.4 / 46.8 | 6.4 / 4.3 / 5.5 | 6.3 / 4.3 / 5.4 | 6.3 / 4.3 / 5.4 |
+
+("g1 + field rules" is g1 with `FSR_EDGEFIELD=1 FSR_STILLFIELD=1`.) At these speeds int17's stack cures it: without
+`FSR_STILLFIELD` drive 4's plate is 10 codes too dark (its lower part drawn as road, `d62_4.png`); without the light
+rule (the column "g1 + field rules") the ring and the lower band of drives 3, 4 and 6 are 7 to 19 times worse, the
+sunlit road drawn into the shadow under the plate; without the slide drive 4's ring is 15.4 and drive 6's 4.4. So on the
+pickup the slide helps. FSR_LIGHTMV leaves all of it as it is (drives 5 and 6 a little better, where `pxl_apply` had
+touched the plate).
+
+**In a turn it comes back.** On the console's HDR captures the plate slides 0.3 to 34 px a frame (median 5); in the fast
+ones the generated plate's lower edge is stepped, a block of another shade sits below it and its lowest line of text is
+lost (`h_console.png`): run 90 captures 6 and 7 (int8, 18 and 27 px a frame), run 75 capture 3 (g4br, 12 px), run 76
+capture 6 (z1, 9 px). `FSR_STILLFIELD`'s rule is off where the vehicle slides on screen faster than 0.15 of the road
+("In a turn: two tries, not taken" above), so stock FSR's rim fault is back there, in every generated frame while the
+turn lasts. int18 has no other rule for it.
+
+### 3. Softer than both real frames
+
+Every chain's generated plate has less detail than both real frames around it. On the console's HDR captures the
+gradient energy of the generated plate is 0.90 to 0.94 of the mean of its two neighbours' where nothing else is wrong
+(run 90 captures 1 and 3, run 76 capture 3: mean error 0.2 to 0.5 codes; 15 captures: median 0.96); in the drives' F
+pairs stock's plate has 0.88 to 0.96 of the truth's. `fi_interpolate` samples both frames bilinearly at a fraction of a
+pixel and blends them, and a vector a fraction of a pixel off blurs the blend once more. Shown on the screen at 60 Hz
+that is a plate a few per cent sharper and softer in turn, at 30 Hz. The game's own frames differ too (by up to 15%
+between k-1 and k on d03), but not every other frame.
+
+### The change: FSR_LIGHTMV=1
+
+Both rules are ramped in with the pixel's own motion: the whole game vector at the pixel, none below 16 display pixels
+and fully from 32 (`build.py`'s `LIGHTMV_RAMP`). In `fi_interpolate` (`ffx-lightmv.patch` on top of `ffx-slide.patch`)
+the slide and the relative still thresholds are scaled by that weight, so a slow pixel gets the light rule of
+`FSR_LIGHTZ` without the slide; in `pxl_apply.comp` (`PXL_MV`) the step rule's weight is multiplied by it and a pixel
+below 16 px leaves at once. The road under a followed vehicle's shadow, which the rules are for, moves 50 to 300 pixels
+a frame on the drives. Kernels `fi_interpolate*_lightz_slide_mv[_hc]` and `pxl_apply*_mv` (groups `filightzsmv`,
+`fihmflightzsmv`, `fihflightzsmv`, `fihflightzsmvc`, `fihmflightzsmvc`, `hcmv`); `fichain.py`'s `lightmv=`, the lab's
+flag `lightmv`, `sequence.py`'s `FSR_LIGHTMV=1` (needs `FSR_SLIDE=1`), `check-fg.py` through `record_options`. Without
+it every build is byte for byte what it was.
+
+### Scored in the lab
+
+The drives' F pairs against the truth, int17 -> int17 + FSR_LIGHTMV (pixels more than 8 codes off / mean error; the
+whole frame by its mean error):
+
+| scene | plate | vehicle | below the vehicle | whole frame |
+|---|---|---|---|---|
+| tri-tri-d01 | 502 / 2.77 -> 532 / 2.78 | 11221 / 1.67 -> 11176 / 1.66 | 144973 / 10.36 -> same | 4.350 -> 4.334 |
+| tri-tri-d01-pq | 249 / 2.27 -> 259 / 2.28 | 20729 / 2.09 -> 20661 / 2.09 | 154973 / 9.68 -> 154963 / 9.68 | 3.410 -> 3.408 |
+| tri-tri-d02 (held out) | 3530 / 7.59 -> 3202 / 6.77 | 40940 / 2.72 -> 40037 / 2.67 | 124134 / 9.85 -> 124135 / 9.85 | 3.237 -> 3.228 |
+| tri-tri-d02-pq (held out) | 2072 / 4.47 -> 1960 / 4.34 | 52743 / 2.92 -> 51963 / 2.90 | 108104 / 7.35 -> same | 2.626 -> 2.622 |
+| tri-tri-d03 | 2707 / 6.17 -> 2536 / 5.32 | 93486 / 5.78 -> 89682 / 5.62 | 299767 / 24.77 -> same | 14.929 -> 14.912 |
+| tri-tri-d03-pq | 479 / 2.41 -> 478 / 2.40 | 46676 / 3.59 -> 45635 / 3.56 | 199079 / 11.65 -> same | 7.464 -> 7.462 |
+
+The ramp was chosen on d03 and d01 and held out on d02. Of 12:24, 16:32 and 24:48, 12:24 keeps part of d03's bars (plate
+mean error 5.79) and 24:48 gains a little more there (5.27 against 5.32); all three are equal on d01's and d02's plates.
+24:48 was not taken: it costs where the road under a vehicle moves 60 px a frame (chase-truck-60-sx-composed-plain 2811
+more pixels over 8 codes, 986 over 24; chase-car-60-s0 118 more over 24), where 16:32 is within ±60 of int17. d01's
+plate loses 30 pixels over 8 codes in F (in PQ 10), where `pxl_apply`'s small gain goes; its A and B pairs are equal.
+
+Every other scene with a truth (46: the chase scenes, on foot, n93, night, plane, tri-tri-foot1), whole frame, int17 ->
+FSR_LIGHTMV in pixels more than 8 / 24 codes off: 15 scenes equal in every region (all n93 scenes, the turn t36,
+foot-d43); better on foot where content moves slowly (tri-tri-foot1 -1341 / -561, foot-walk -977 / -357, foot-nf36 -618
+/ -660, foot-h20 -341 / -468); worse by at most 69 / 7 (foot-h61-composed-plain +69 / -58,
+chase-car-60-s0-composed-plain +43 / -50, chase-truck-60-sx-composed-plain +40 / +1, night-car-60 +14 / 0, the others
+within ±6). In the lab's smaller regions the largest loss is 56 / 4 at foot-h20's fence edge (its mean error lower) and
+46 / 0 in chase-car-60-s0-composed- plain's shadow. Summed over the 46 scenes: -5462 / -3054.
+
+### Builds (out/ of the worktree, not run on the console)
+
+- int18 rebuilt from the tree with FSR_LIGHTMV wired in (not set): `d862d6cfabc7...`, int18 byte for byte; the normal
+  build `f5df9d5217e7...`, byte for byte; int20 rebuilt `865ada9655dc...`, int20 byte for byte.
+- **int20lmv** (int18 + `FSR_PXSPLIT=1 FSR_HUDCOARSE=1 FSR_PLACE=1 FSR_LIGHTMV=1`, `FSR_CAP=pair`): `294c7aaf4753...`,
+  lists 2606 words (int20's), its kernels `fi_interpolate_atlas_hudfall_lightz_slide_mv_hc` and
+  `pxl_apply_rgb_hud_ov_mv`, listlint ok (20 faults injected, each caught). `out/lpz_framegen_fsrtest_int20lmv.elf`,
+  `out/fsrtest_int20lmv_manifest.json`, kernels `out/fsr-int20lmv/`.
+
+### What is left, and what it would need
+
+- **The plate's rim in a turn** (part 2) is what the owner most likely sees in HDR: in the fast captures it is in every
+  generated frame of the turn, and it is the same with FSR_LIGHTMV (`h_variant.png`, the block at the plate's lower
+  right). It needs `FSR_STILLFIELD` in a form for turns that does not fire on the road itself; the form tried in "In a
+  turn" did, on runs 75 and 76. To tune one: whole-frame captures (`FSR_SEQ=in` or `tri`) while the owner turns behind
+  the pickup, as lab scenes; the windows of runs 75, 76 and 90 hold too little of the frame and other builds' stages.
+- **The softness** (part 3) is stock FSR's. A sharper colour fetch in `fi_interpolate` (a 4 x 4 Catmull-Rom on both
+  frames in place of one bilinear tap each, on a pass of 2.1 to 2.7 ms), or a sharpening of the generated frame where
+  FSR keeps both samples (LPZ's `rcas.comp`, FSR 1's RCAS, already sharpens MihawkGen's frames), aimed at the mean
+  sharpness of the two real frames. Neither is built or measured.
+- FSR_LIGHTMV has not run on the console. Its HDR effect is the bar of part 1; in SDR, and for a plate in a dark recess
+  as on the lab's car, it removes most of what the light rules did to the plate.
+- One vehicle with a truth (the lab's car, three triples) and one with console pairs (the pickup, six SDR pairs and
+  fifteen HDR windows).
