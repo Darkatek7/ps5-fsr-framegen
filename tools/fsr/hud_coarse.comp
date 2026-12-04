@@ -12,6 +12,9 @@
 // texels of the layer and 65 x 5 of the coverage), the bits gathered in LDS.
 // Built by tools/fsr/build.py (group "hc") into out/fsr/hud_coarse.*.
 #extension GL_EXT_samplerless_texture_functions : require
+#ifdef HC_BATCH
+#extension GL_EXT_control_flow_attributes : require
+#endif
 layout(local_size_x = 64) in;
 layout(binding = 0) uniform texture2D hud_layer;
 layout(binding = 1) uniform texture2D hud_prev;
@@ -37,6 +40,33 @@ void main() {
 	barrier();
 	uint bits = 0u;
 	ivec2 last = ivec2(pc.dw - 1, pc.dh - 1);
+#ifdef HC_BATCH
+	// FSR_PERF2=1 (hud_coarse_batch): the same fetches and the same comparisons as the loops below, the loops unrolled and
+	// each batch's fetches issued before its first comparison (the loops wait for every fetch in turn). A position past a
+	// span fetches the thread's first position again and adds nothing.
+	vec4 v[10];
+	[[unroll]] for (uint i0 = 0u; i0 < 19u; i0 += 10u) {  // the layer's 129 x 9 texels: 19 a thread, in batches of 10 and 9
+		[[unroll]] for (uint i = 0u; i < min(10u, 19u - i0); i++) {
+			uint k = l + 64u * (i0 + i);
+			k = k < 129u * 9u ? k : l;
+			v[i] = texelFetch(hud_layer, min(ivec2(g.x * 128 + int(k % 129u), g.y * 8 + int(k / 129u)), last), 0);
+		}
+		[[unroll]] for (uint i = 0u; i < min(10u, 19u - i0); i++) {
+			uint k = l + 64u * (i0 + i);
+			if (k < 129u * 9u && max(v[i].a, max(v[i].r, max(v[i].g, v[i].b))) > 0.02) bits |= cells_of(int(k % 129u), 8, 1u);
+		}
+	}
+	float c[6];
+	[[unroll]] for (uint i = 0u; i < 6u; i++) {           // the kept coverage's 65 x 5 texels: 6 a thread
+		uint k = l + 64u * i;
+		k = k < 65u * 5u ? k : l;
+		c[i] = texelFetch(hud_prev, min(ivec2(g.x * 64 + int(k % 65u), g.y * 4 + int(k / 65u)), last >> 1), 0).r;
+	}
+	[[unroll]] for (uint i = 0u; i < 6u; i++) {
+		uint k = l + 64u * i;
+		if (k < 65u * 5u && c[i] > 0.5) bits |= cells_of(int(k % 65u), 4, 2u);
+	}
+#else
 	// the layer: display pixels 128 g.x .. 128 g.x + 128 across, 8 g.y .. 8 g.y + 8 down, clamped as IsHudPixel clamps
 	for (uint k = l; k < 129u * 9u; k += 64u) {
 		int xr = int(k % 129u), yr = int(k / 129u);
@@ -49,6 +79,7 @@ void main() {
 		int qr = int(k % 65u), yr = int(k / 65u);
 		if (texelFetch(hud_prev, min(ivec2(g.x * 64 + qr, g.y * 4 + yr), last >> 1), 0).r > 0.5) bits |= cells_of(qr, 4, 2u);
 	}
+#endif
 	atomicOr(s_bits, bits);
 	barrier();
 	// cells past the grid's last one (the last word of a row) are never read: left 0
