@@ -81,6 +81,10 @@ hudcoarse=True (with slide=True, hud_fall=True; FSR_HUDCOARSE=1): before the mas
 'hud_coarse') writes two bits a cell of 8 x 8 display pixels behind the gate's bits in 'light' (hud_coarse_base), where
 the HUD tests can be true, and fi_interpolate runs as *_lightz_slide_hc (ffx-hudcoarse.patch, groups fihmflightzsc and
 fihflightzsc), which makes them only there: the same picture with fewer fetches (tools/fsr/check-same.py hudcoarse).
+lightmv=True (with slide=True; FSR_LIGHTMV=1): FSR_SLIDE's slide and, with pxlight=True, pxl_apply's step rule ramped in
+with the pixel's own motion (build.py's LIGHTMV_RAMP): fi_interpolate as *_lightz_slide_mv (ffx-lightmv.patch, groups
+filightzsmv, fihmflightzsmv, fihflightzsmv; with hudcoarse=True *_lightz_slide_mv_hc) and pxl_apply* as pxl_apply*_mv
+(PXL_MV, group hcmv): the followed vehicle's own content, its licence plate, no longer taken for still light.
 nfill='own'|'blend'|'inpaint', nramp=0|8|16 (with slide=True; FSR_NFILL, PC only so far): the fill where neither frame is
 painted because one sample lies off screen and the mask rejects the other (the band below a vehicle the road leaves the
 screen through): the current frame's own pixel (the default, int18's), the mean of both frames' own pixels there, or FSR's
@@ -297,7 +301,7 @@ class Chain:
                  border=False, of='full', hud_prev=None, sil=False, hud_fall=False, still=False, shadow=False, hold=False, prevz=None,
                  prevz_test='', shade=False, edgefield=False, light=False, lightz=False, slide=False, stillfield=False,
                  pxlight=False, pxband=False, ovclean=False, ov_saves=None, pxsplit=False, hudcoarse=False, nfill='own', nramp=0,
-                 place=False):
+                 place=False, lightmv=False):
         self.g = dict(GAME, **(game or {}))
         self.given, self.log, self.snapshots, self.search = dict(given or {}), log, snapshots, search
         for k, v in self.given.items():
@@ -343,14 +347,16 @@ class Chain:
         assert not pxsplit or pxband, 'FSR_PXSPLIT splits FSR_PXBAND\'s pxl_apply_band'
         self.hudcoarse = hudcoarse                                       # fi_interpolate's HUD tests behind hud_coarse.comp's bits
         assert not hudcoarse or (slide and hud_fall), 'the FSR_HUDCOARSE kernel is built on FSR_SLIDE and FSR_HUDFALL'
+        self.lightmv = lightmv                                           # the slide and pxl_apply's step rule ramped in with the motion
+        assert not lightmv or slide, 'the FSR_LIGHTMV kernel is built on FSR_SLIDE'
         assert not stillfield or edgefield, 'the FSR_STILLFIELD kernel is built on FSR_EDGEFIELD'
         self.place = place                                               # the light of the place below a still vehicle (pxl_place)
         assert not place or (hud is None or hud_prev is not None), 'FSR_PLACE with the HUD layer needs the kept HUD coverage (FSR_HUDPREV)'
         # FSR_NFILL (ffx-nfill.patch, pxl_apply.comp's PXL_NFILL): the fill where neither frame is painted at a screen edge
         assert nfill in NFILL and nramp in (0, 8, 16), (nfill, nramp)
         self.nfill = nfill_suffix(nfill, nramp)
-        assert not self.nfill or (slide and not hudcoarse and not pxsplit), \
-            'the FSR_NFILL kernels are built on FSR_SLIDE, not with FSR_HUDCOARSE or FSR_PXSPLIT'
+        assert not self.nfill or (slide and not hudcoarse and not pxsplit and not lightmv), \
+            'the FSR_NFILL kernels are built on FSR_SLIDE, not with FSR_HUDCOARSE, FSR_PXSPLIT or FSR_LIGHTMV'
         assert not lightz or (light and dm and sil and still and (prevz is None or prevz_test in ('b', 'h', 'v', 'j', 'k'))), \
             'the FSR_LIGHTZ kernels are built on FSR_LIGHT, FSR_DM, FSR_SIL and FSR_STILL, with FSR_PREVZ only as its velocity test (b, h, v)'
         assert not shade or not (hold or shadow or edge), 'the FSR_SHADE kernels are not built with the hold, the shadow or the edge (PC: fi_interpolate_shade, no HUD)'
@@ -667,7 +673,7 @@ class Chain:
                           dict({'prev_color': 'prev_color', 'cur_color': 'cur_color', 'rw_light': 'light'}, **self.ov_binds()),
                           'light', 'tools/fsr/light.comp (FSR_LIGHT=1)', push=[dw, dh, lgw, lgh, (lgw + 63) & ~63, 2])
             sb = {'r_light': 'light'}
-        self.dispatch('fi_interpolate' + hud + hp + ('_edge' if self.edge else '') + ('_shadow' if self.shadow else '') + ('_hold' if self.hold else '') + ('_shade' if self.shade else '') + ('_lightz' + ('_slide' if self.slide else '') if self.lightz else '_light' if self.light else '') + ('_hc' if self.hudcoarse else '') + self.nfill, (dgx, dgy),
+        self.dispatch('fi_interpolate' + hud + hp + ('_edge' if self.edge else '') + ('_shadow' if self.shadow else '') + ('_hold' if self.hold else '') + ('_shade' if self.shade else '') + ('_lightz' + ('_slide' + ('_mv' if self.lightmv else '') if self.slide else '') if self.lightz else '_light' if self.light else '') + ('_hc' if self.hudcoarse else '') + self.nfill, (dgx, dgy),
                       dict({'r_game_motion_vector_field_x': 'game_motion_vector_field_x', 'r_game_motion_vector_field_y': 'game_motion_vector_field_y',
                             'r_optical_flow_motion_vector_field_x': 'optical_flow_motion_vector_field_x',
                             'r_optical_flow_motion_vector_field_y': 'optical_flow_motion_vector_field_y',
@@ -700,16 +706,17 @@ class Chain:
                           'pxl_mean': 'pxl_mean', 'rw_output': 'output'}, **({'hud_layer': 'hud_layer'} if self.hud else {}),
                          **({'hud_prev': 'hud_prev'} if self.ovclean else {}))
             ov = '_ov' if self.ovclean else ''
+            mv = '_mv' if self.lightmv else ''                           # FSR_LIGHTMV=1: the step rule ramped in with the motion
             if self.pxsplit:
                 # FSR_PXSPLIT=1: pxl_apply_band as two passes, which write disjoint pixels and each read the output only at
                 # the pixel it writes: the step rule (pxl_apply_rgb, the band rule's code left out) and the band rule alone
                 # (pxl_band: where exactly one of FSR's samples lies off screen). tools/fsr/check-same.py pxsplit.
-                self.dispatch('pxl_apply_rgb' + hud + ov, (cd(dw, 8), cd(dh, 8)), binds,
+                self.dispatch('pxl_apply_rgb' + hud + ov + mv, (cd(dw, 8), cd(dh, 8)), binds,
                               'pxl_apply', 'tools/fsr/pxl_apply.comp (FSR_PXLIGHT=1, FSR_PXSPLIT=1: the step rule)', push=[dw, dh, rw, rh, mw, mh])
                 self.dispatch('pxl_band' + hud + ov, (cd(dw, 8), cd(dh, 8)), binds,
                               'pxl_band', 'tools/fsr/pxl_apply.comp (FSR_PXBAND=1, FSR_PXSPLIT=1: the band rule)', push=[dw, dh, rw, rh, mw, mh])
             else:
-                self.dispatch('pxl_apply' + ('_band' if self.pxband else '') + hud + ov + (self.nfill if self.pxband else ''), (cd(dw, 8), cd(dh, 8)), binds,
+                self.dispatch('pxl_apply' + ('_band' if self.pxband else '') + hud + ov + (self.nfill if self.pxband else '') + mv, (cd(dw, 8), cd(dh, 8)), binds,
                               'pxl_apply', 'tools/fsr/pxl_apply.comp (FSR_PXLIGHT=1)', push=[dw, dh, rw, rh, mw, mh])
         if self.place:
             # FSR_PLACE=1: tools/fsr/pxl_place.comp, after FSR's (and pxl_apply's) last write of the output. pxl_place_mean: the

@@ -58,6 +58,13 @@
 // them out; the step rule would pull a pixel back towards a previous sample there (where the box is the light step), and
 // the band rule could pick the previous frame's sample or own pixel there. Where it would, the pixel stays FSR's. Without
 // marks (counter off, menu closed) the kernel does what pxl_apply_hud (pxl_apply_band_hud) does.
+// PXL_MV (FSR_LIGHTMV=1, pxl_apply*_mv): the step rule only where the pixel's own motion is large. The light is a mean of
+// 4 x 4 blocks fixed on the screen; content that moves with small vectors of its own (the vehicle the chase camera follows,
+// its licence plate: a few to twenty display pixels a frame while it slides on screen) has light at its two samples that
+// differs by the block grid's phase alone, and at the plate's letters and its sticker that phase passed the step test, so
+// the rule weighted FSR's two samples towards one of them: spots on the plate in the generated frames only. The rule's
+// weight ramps in from PXL_MV_NONE display pixels of the whole vector to PXL_MV_FULL; the ground under a vehicle's shadow,
+// which the rule is for, moves 50 to 300 pixels a frame (stream-measure.md, "The licence plate"). The band rule is unchanged.
 #extension GL_EXT_samplerless_texture_functions : require
 #ifdef PXL_BAND_ONLY
 #extension GL_EXT_control_flow_attributes : require
@@ -88,6 +95,14 @@ layout(push_constant) uniform Params { int dw, dh, rw, rh, mw, mh; } pc;
 #endif
 #ifndef PXL_NRAMP
 #define PXL_NRAMP 0.0
+#endif
+#endif
+#ifdef PXL_MV
+#ifndef PXL_MV_NONE
+#define PXL_MV_NONE 16.0
+#endif
+#ifndef PXL_MV_FULL
+#define PXL_MV_FULL 32.0
 #endif
 #endif
 
@@ -328,6 +343,10 @@ void main() {
 #endif
 #ifndef PXL_BAND_ONLY
 	if (any(greaterThanEqual(abs(2.0 * f) + 5.0, min(x, vec2(pc.dw, pc.dh) - x)))) return;
+#ifdef PXL_MV
+	const float wmv = clamp((2.0 * length(f) - PXL_MV_NONE) / (PXL_MV_FULL - PXL_MV_NONE), 0.0, 1.0);
+	if (wmv <= 0.0) return;                          // FSR_LIGHTMV: the pixel's own motion too small (above)
+#endif
 	float a = light(x - f).y - light(x + f).x;
 	if (abs(a) <= TAU0) return;
 	float b = light(x).y - light(x + 2.0 * f).x;
@@ -335,6 +354,9 @@ void main() {
 	float t1 = clamp(b / a, 0.0, 1.0), t2 = clamp(c / a, 0.0, 1.0);
 	float tc = 0.5 * (t1 + 1.0 - t2);
 	float w = clamp((abs(a) - TAU0) / (TAU1 - TAU0), 0.0, 1.0) * clamp(1.0 - abs(t1 + t2 - 1.0) / KC, 0.0, 1.0);
+#ifdef PXL_MV
+	w *= wmv;
+#endif
 	if (w <= 0.0) return;
 #ifdef PXL_HUD
 	vec4 h = texelFetch(hud_layer, p, 0);

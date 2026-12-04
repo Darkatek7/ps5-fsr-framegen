@@ -4,7 +4,7 @@
 them LPZ's sequence builder would accept.
 
   tools/fsr/docker-build.sh            every pass
-  tools/fsr/docker-build.sh fi of      only these groups (fi, of, up; fia, fih, fihm, fie, fiae, fihme, fihe, fidm, fiadm, fisil, fiasil, fistill, fiastill, fisilstill, fiasilstill, fihp, fihmp, fihf, fihmf, fis, fihfs, fihmfs, fisilstillh, fiasilstillh, fiho, fihmfh, fihfh, fisilstill2, fiasilstill2, fisilstill2h, fiasilstill2h, fisilpz, fisilpza, fisilpzb, fisilstillpz, fisilstillpza, fisilstillpzb, fiasilpz, fiasilstillpz, fishade, fihfshade, fief, filight, fihflight, fisilstilllz, fiasilstilllz, filightz, fihflightz, filightzs, fihflightzs, fihflightzsc, fihmflightzsc, filightzsnf.., fihmflightzsnf.., fihflightzsnf.., hcnf, hc only when named)
+  tools/fsr/docker-build.sh fi of      only these groups (fi, of, up; fia, fih, fihm, fie, fiae, fihme, fihe, fidm, fiadm, fisil, fiasil, fistill, fiastill, fisilstill, fiasilstill, fihp, fihmp, fihf, fihmf, fis, fihfs, fihmfs, fisilstillh, fiasilstillh, fiho, fihmfh, fihfh, fisilstill2, fiasilstill2, fisilstill2h, fiasilstill2h, fisilpz, fisilpza, fisilpzb, fisilstillpz, fisilstillpza, fisilstillpzb, fiasilpz, fiasilstillpz, fishade, fihfshade, fief, filight, fihflight, fisilstilllz, fiasilstilllz, filightz, fihflightz, filightzs, fihflightzs, fihflightzsc, fihmflightzsc, filightzsnf.., fihmflightzsnf.., fihflightzsnf.., hcnf, filightzsmv, fihmflightzsmv, fihflightzsmv, fihflightzsmvc, fihmflightzsmvc, hcmv, hc only when named)
   FSR_SDK_DIR, FSR_OUT_DIR    other directories than out/ffx-sdk, out/fsr (relative: to the repo); docker-build.sh
                               does not pass them on, so give them to its docker run with -e
 
@@ -49,7 +49,9 @@ list's kept depth and vectors): <pass>_dm_sil[_still]_prevz and <pass>_atlas_dm_
 the output, with its push constants, and the kernels of HC_VARIANTS: one of those sources again with a define
 (gate_copy_cut: gate_copy.comp with GATE_CUT, FSR_CUT=1). "filightzsnf<f>[r<r>]", "fihmflightzsnf<f>[r<r>]",
 "fihflightzsnf<f>[r<r>]" and "hcnf" are FSR_NFILL's fills where neither frame is painted at a screen edge (ffx-nfill.patch, pxl_apply.comp's
-PXL_NFILL; NFILL_VARIANTS below), PC only so far.
+PXL_NFILL; NFILL_VARIANTS below), PC only so far. "filightzsmv", "fihmflightzsmv", "fihflightzsmv", "fihflightzsmvc",
+"fihmflightzsmvc" and "hcmv" are FSR_LIGHTMV's: FSR_SLIDE's slide and pxl_apply's step rule ramped in with the pixel's own
+motion (ffx-lightmv.patch, pxl_apply.comp's PXL_MV; LIGHTMV_RAMP below).
 
 Output: out/fsr/<pass>.{spv,json,txt,bin,cache} and a table. The exit status is 0 only if every pass is accepted.
 Nothing here runs on the console and nothing under lpz/ is written."""
@@ -350,6 +352,29 @@ for _f, _r in NFILL_VARIANTS:
     NFILL_HC['pxl_apply_band_hud' + _s] = ('pxl_apply.comp', HC_VARIANTS['pxl_apply_band_hud'][1] + _p)
     NFILL_HC['pxl_apply_band_hud_ov' + _s] = ('pxl_apply.comp', HC_VARIANTS['pxl_apply_band_hud_ov'][1] + _p)
 GROUPS['hcnf'] = dict(glsl=True, optional=True, variants=NFILL_HC)   # only these kernels of tools/fsr/*.comp
+# FSR_LIGHTMV=1: FSR_SLIDE's slide (ffx-lightmv.patch on top of ffx-slide.patch) and pxl_apply's step rule (pxl_apply.comp's
+# PXL_MV) only where the pixel's own motion is large, ramped in over LIGHTMV_RAMP display pixels of the whole vector: the
+# followed vehicle's own content (its licence plate, a few to twenty pixels a frame) is no longer taken for still light.
+# filightzsmv <pass>_lightz_slide_mv (PC, no HUD), fihmflightzsmv <pass>_hudfall_lightz_slide_mv (PC, HUD), fihflightzsmv
+# <pass>_atlas_hudfall_lightz_slide_mv (console), with FSR_HUDCOARSE=1 fihflightzsmvc <pass>_atlas_hudfall_lightz_slide_mv_hc
+# (console) and fihmflightzsmvc <pass>_hudfall_lightz_slide_mv_hc (PC); in hcmv every pxl_apply*_mv (the step rule's kernels).
+LIGHTMV_RAMP = (16.0, 32.0)
+LIGHTMV = ['-DFFX_FRAMEINTERPOLATION_LIGHT_SLIDE_MV_NONE=%.1ff' % LIGHTMV_RAMP[0],
+           '-DFFX_FRAMEINTERPOLATION_LIGHT_SLIDE_MV_FULL=%.1ff' % LIGHTMV_RAMP[1]]
+LIGHTMV_PATCH = SLIDE_PATCH + ('ffx-lightmv.patch',)
+GROUPS['filightzsmv'] = dict(GROUPS['filightzs'], suffix='_lightz_slide_mv', patch=LIGHTMV_PATCH, defs=GROUPS['filightzs']['defs'] + LIGHTMV)
+GROUPS['fihmflightzsmv'] = dict(GROUPS['fihmflightzs'], suffix='_hudfall_lightz_slide_mv', patch=LIGHTMV_PATCH,
+                                defs=GROUPS['fihmflightzs']['defs'] + LIGHTMV)
+GROUPS['fihflightzsmv'] = dict(GROUPS['fihflightzs'], suffix='_atlas_hudfall_lightz_slide_mv', patch=LIGHTMV_PATCH,
+                               defs=GROUPS['fihflightzs']['defs'] + LIGHTMV)
+GROUPS['fihflightzsmvc'] = dict(GROUPS['fihflightzsmv'], suffix='_atlas_hudfall_lightz_slide_mv_hc', patch=LIGHTMV_PATCH + ('ffx-hudcoarse.patch',),
+                                defs=GROUPS['fihflightzsmv']['defs'] + HUDCOARSE)
+GROUPS['fihmflightzsmvc'] = dict(GROUPS['fihmflightzsmv'], suffix='_hudfall_lightz_slide_mv_hc', patch=LIGHTMV_PATCH + ('ffx-hudcoarse.patch',),
+                                 defs=GROUPS['fihmflightzsmv']['defs'] + HUDCOARSE)
+PXL_MV = ['-DPXL_MV=1', '-DPXL_MV_NONE=%.1f' % LIGHTMV_RAMP[0], '-DPXL_MV_FULL=%.1f' % LIGHTMV_RAMP[1]]
+MV_HC = dict({'pxl_apply_mv': ('pxl_apply.comp', PXL_MV)},
+             **{_k + '_mv': ('pxl_apply.comp', _v[1] + PXL_MV) for _k, _v in HC_VARIANTS.items() if _k.startswith('pxl_apply')})
+GROUPS['hcmv'] = dict(glsl=True, optional=True, variants=MV_HC)     # only these kernels of tools/fsr/*.comp
 RADV_ENV = dict(RADV_PERFTEST='cswave32', RADV_FORCE_FAMILY='navi21')
 
 

@@ -1,0 +1,63 @@
+Changes to AMD FidelityFX SDK v2.4.0's FSR shader sources (MIT, see the SDK's docs/license.md), on top of
+ffx-glslang.patch, ffx-atlas.patch, ffx-hud.patch, ffx-hudprev.patch, ffx-hudfall.patch, ffx-dm.patch, ffx-sil.patch,
+ffx-still.patch, ffx-light.patch, ffx-lightz.patch and ffx-slide.patch (each inert without its define). tools/fsr/build.py
+applies this to the SDK only when one of the groups "filightzsmv", "fihmflightzsmv", "fihflightzsmv", "fihmflightzsmvc"
+or "fihflightzsmvc" is asked for (FSR_LIGHTMV=1); ffx-hudcoarse.patch applies on top of it.
+
+FSR_SLIDE's slide only where the pixel's own motion is large. ffx-slide.patch lets the light rule count light as still
+up to a slide of 5 display pixels and with thresholds relative to the contrast along the vector: a vehicle's shadow
+slides a few pixels with it while the road under it moves 50 to 300 pixels a frame. The rule reads the light as means of
+16 x 16 display blocks. Content that moves with small vectors of its own (the vehicle the chase camera follows: a few to
+twenty pixels a frame while it slides on screen) has light at its two samples that differs by the block grid's phase
+alone, and the slide then matches light that moved with the content as well as light that stands still. On the vehicle's
+licence plate the rule took the current frame's own pixel along the plate's vertical edges: a bar half the plate's motion
+wide, light on one side and dark on the other, in the generated frames only, so it flickers at 30 Hz (the owner's drive
+with int18; stream-measure.md, "The licence plate").
+
+Both parts of the slide (the moved light and the relative thresholds) are scaled by a ramp of the whole vector's length,
+from 0 at FFX_FRAMEINTERPOLATION_LIGHT_SLIDE_MV_NONE display pixels to 1 at FFX_FRAMEINTERPOLATION_LIGHT_SLIDE_MV_FULL
+(set by build.py). Below the ramp the rule is FSR_LIGHTZ's as it is; above it FSR_SLIDE's. No constant of a vehicle,
+screen region or camera. Everything is behind FFX_FRAMEINTERPOLATION_LIGHT_SLIDE_MV_NONE; without it the shaders
+preprocess to the same text. Only fi_interpolate changes.
+
+diff --git a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h
+--- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h
++++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h
+@@ -205,7 +205,22 @@
+                 // and with the current frame's light moved by FFX_FRAMEINTERPOLATION_LIGHT_SLIDE display pixels along
+                 // either axis. Light that moves with content moving farther than that (the road's texture, a passing
+                 // object) is not matched by it.
++#if defined(FFX_FRAMEINTERPOLATION_LIGHT_SLIDE_MV_NONE)
++                // FSR_LIGHTMV (ffx-lightmv.patch): the slide only where the pixel's own motion is large against the light's
++                // 16 x 16 blocks. Content that moves with small vectors of its own (the followed vehicle, its licence plate:
++                // a few to twenty display pixels a frame) has light at its two samples that differs by the block grid's
++                // phase alone, and a slide of a few pixels then matches light that moved with the content as well as light
++                // that stands still: the rule took the current frame's own pixel at the plate's edges, a bar beside the
++                // plate in every generated frame while the vehicle slides on screen. Both parts of the slide (the moved
++                // light and the relative thresholds) ramp in from FFX_FRAMEINTERPOLATION_LIGHT_SLIDE_MV_NONE display pixels
++                // of the whole vector to FFX_FRAMEINTERPOLATION_LIGHT_SLIDE_MV_FULL; below, FSR_LIGHTZ's rule as it is. The
++                // road under a vehicle's shadow, which the slide is for, moves 50 to 300 pixels a frame.
++                const FfxFloat32 fSlideMv = ffxSaturate((2.0f * length(fHalfPx) - FFX_FRAMEINTERPOLATION_LIGHT_SLIDE_MV_NONE) /
++                                                        (FFX_FRAMEINTERPOLATION_LIGHT_SLIDE_MV_FULL - FFX_FRAMEINTERPOLATION_LIGHT_SLIDE_MV_NONE));
++                const FfxFloat32x2 fSlideUv = fSlideMv * FFX_FRAMEINTERPOLATION_LIGHT_SLIDE / FfxFloat32x2(DisplaySize());
++#else
+                 const FfxFloat32x2 fSlideUv = FFX_FRAMEINTERPOLATION_LIGHT_SLIDE / FfxFloat32x2(DisplaySize());
++#endif
+ #define FFX_FI_LIGHT_STILL_AT(fAtUv, fLAt) ffxMin(ffxMin(abs(LightLog(fLAt.x) - LightLog(fLAt.y)), \
+         ffxMin(abs(LightLog(fLAt.x) - LightLog(SampleLight(fAtUv + FfxFloat32x2(fSlideUv.x, 0.0f)).y)), \
+                abs(LightLog(fLAt.x) - LightLog(SampleLight(fAtUv - FfxFloat32x2(fSlideUv.x, 0.0f)).y)))), \
+@@ -249,8 +264,14 @@
+ #ifndef FFX_FRAMEINTERPOLATION_LIGHT_STILL_REL
+ #define FFX_FRAMEINTERPOLATION_LIGHT_STILL_REL 0.35f
+ #endif
++#if defined(FFX_FRAMEINTERPOLATION_LIGHT_SLIDE_MV_NONE)
++                    // FSR_LIGHTMV: the relative thresholds ramp in with the slide
++                    const FfxFloat32 fStillNone = ffxMax(FFX_FRAMEINTERPOLATION_LIGHT_STILL_NONE, fSlideMv * FFX_FRAMEINTERPOLATION_LIGHT_STILL_REL * (bNeither ? 0.0f : fAlong));
++                    const FfxFloat32 fStillFull = ffxMax(FFX_FRAMEINTERPOLATION_LIGHT_STILL_FULL, 0.5f * fSlideMv * FFX_FRAMEINTERPOLATION_LIGHT_STILL_REL * (bNeither ? 0.0f : fAlong));
++#else
+                     const FfxFloat32 fStillNone = ffxMax(FFX_FRAMEINTERPOLATION_LIGHT_STILL_NONE, FFX_FRAMEINTERPOLATION_LIGHT_STILL_REL * (bNeither ? 0.0f : fAlong));
+                     const FfxFloat32 fStillFull = ffxMax(FFX_FRAMEINTERPOLATION_LIGHT_STILL_FULL, 0.5f * FFX_FRAMEINTERPOLATION_LIGHT_STILL_REL * (bNeither ? 0.0f : fAlong));
++#endif
+                     const FfxFloat32 fStill = ffxSaturate((fStillNone - fStillWorst) / (fStillNone - fStillFull));
+ #else
+                     const FfxFloat32 fStill = ffxSaturate((FFX_FRAMEINTERPOLATION_LIGHT_STILL_NONE - fStillWorst) /
