@@ -4834,7 +4834,7 @@ n93-car140 -4.9%, night-car-60 -2.0%; the on-foot scenes within 0.3%. As on int8
 describe (a boat's wake, a lamp's glow on a standing scene) loses, and lite stays the default. It saves level 1's search
 and filter (the search alone 0.53 ms in int18p's profile; perf1l2's lists are 66 words and 6 passes shorter); perf1l2 is built for the owner to judge if a heavy scene needs it.
 
-### Builds (out/, not run on the console)
+### Builds (out/; of2 and int21mp ran in run 96, below)
 
 Each is int18's defines with the ones named (`FSR_CAP=pair` unless another is named). Every one passed listlint and its
 selftest (20 faults caught), the sequence is 208 MiB (222 with a capture) in a 256 MiB cut; int18's defines alone
@@ -5192,7 +5192,7 @@ better (n93-night3: glow -6.6%, shadow -3.7%). The real drives' depth is not lik
 - **Together** about 0.4 to 0.55 ms a list, 6 to 8% of int18's 6.8 ms standing. `FSR_PROF=1` would measure it; no such
   build is made.
 
-### Builds (out/, not run on the console)
+### Builds (out/; of2 and int21mp ran in run 96, below)
 
 Each is int18's defines plus `FSR_PLACE=1`. The first log line names it (`main.c`, behind `FSR_SEQ_PLACE`). int18's
 defines alone give int18's ELF again (`out/lpz_framegen_fsrtest_int18r.elf`, d862d6cfabc7).
@@ -5523,7 +5523,7 @@ memory's rate, so that is its floor.
 - `light_ov`, `pxl_mean_rgb_ov`: each reads both frames once near the memory's rate ("A cheaper list", above).
 - The scale passes and the upper levels' searches: tens of microseconds each, mostly the dispatch and its barrier.
 
-### Builds (out/, not run on the console)
+### Builds (out/; of2 and int21mp ran in run 96, below)
 
 int18's defines with `FSR_PXSPLIT=1 FSR_HUDCOARSE=1` (perf1) and the ones named, `FSR_CAP=pair` unless another is named.
 Each passed listlint and its selftest (20 faults caught), 208 MiB in a 256 MiB cut. int18's defines alone gave int18's
@@ -5543,3 +5543,35 @@ turning); perf2p for the passes' own times (`check-prof.py`); perf2m's captures 
 (`check-fg.py`: `recon` and `disocc` equal, judged with the stock kernels); of2's captures (`check-of.py`: every stage
 equal to the model, the full flow with level 0), at least one of a dark picture whose census shows blocks with a zero
 luma byte, which is the only test of the correction branch on the hardware.
+
+### On the console (run 96: of2 and int21mp, HDR, by day at the deck house, on foot)
+
+perf2m was not built; of2 (`FSR_SEQ=of FSR_PERF2=1`, the full flow with level 0) and int21mp (int20m with `FSR_PERF2=1
+FSR_PROF=1`: `FSR_CAP=pair,placemean,place FSR_WIN=704x344 FSR_WINY=952`) took its place, each in its own session after
+a clean close (the launcher killed first, 90 s, only RemoteEye left).
+
+- **of2**: lists of 2871 words, "GPU our list" 2.01 ms mean (1.86 to 2.03), 2.14 to 2.19 at most, for the full flow;
+  o1 (the same passes with the stock search, other days) took 3.5 to 3.8. Three captures, `check-of.py` every stage equal
+  to the model in every texel: a slow one (5% of the blocks moving), a fast turn (99.4% moving, vectors to 351 px, median
+  218) and the pause menu fading in (96.2%, median 5 px). **No zero luma byte in any of them** (luma 2 to 174, in the
+  menu 2 to 160): in HDR this game's darkest pixel reads 2 here, so the correction branch did not run on the hardware
+  and may rarely if ever run in HDR. In SDR, or at night, it may.
+- **int21mp**: armed at t=36, every list fresh, no failed check. The list ("GPU our list", with the profile's clocks)
+  6.49 to 6.57 ms standing. Per pass (`check-prof.py`, against int20p of the same run, which stood at the same deck by
+  night, so the scene is not the same):
+
+| ms a list | int20p standing | int21mp standing |
+|---|---|---|
+| list total (profile) | 7.095 | 6.568 |
+| list total turning | 8.284 | 7.819 |
+| the search, all levels | 0.76 | 0.31 |
+| of that level 1 | 0.53 | 0.19 |
+| `hud_coarse` / `_batch` | 0.161 | 0.111 |
+| `fi_reconstruct_previous_depth` / `_nd` | 0.144 | 0.155 |
+| the mask / `_nd` | 0.409 | 0.446 |
+
+  So the masked SAD instruction does what the estimate said and more (the search 0.45 ms cheaper), `hud_coarse` 0.05;
+  the two `_nd` kernels show no gain in these figures (with `FSR_BARRIER=lean` the clocks of a group overlap, and the
+  scenes differ: not resolved). The list 0.47 to 0.53 ms cheaper in all. One capture at a fast turn, `check-fg.py
+  --hdr`: `placemean` ok (place4 96.0% equal, 99.97% by the rule; place16 97.0% / 100%), `place` ok (636054 pixels,
+  99.9992% equal, all within one code; the rule changed 258 of them on the console and the same 258 on the PC).
