@@ -5773,3 +5773,22 @@ Reading int22p's profile on the console:
 
 int22mp's stages `placemean` and `place` show whether the console's `_fast` kernels equal the PC's old ones
 (`check-fg.py`, as for int20m).
+
+**On the console** (run 96, int22mp, HDR, by day at the deck house, on foot; the same place and session length as
+int21mp, which differs by `FSR_PERF3` alone): armed at t=36, no failed check. Per pass (`check-prof.py`, ms a list):
+
+| | int21mp standing | int22mp standing | int21mp turning | int22mp turning |
+|---|---|---|---|---|
+| list total | 6.568 | 6.445 | 7.819 | 7.142 |
+| `pxl_place_mean_hud` / `_fast` | 0.694 | 0.636 | 0.746 | 0.645 |
+| `pxl_place_hud` / `_fast` | 0.362 | 0.105 | 0.398 | 0.282 |
+
+The apply does what the estimate said (0.26 ms less standing, 0.12 turning); the mean pass gains only 0.06 to 0.10, so its
+time is not the reductions' latency but the reads (three 4K frames, the vectors and the HUD coverage, and in HDR the
+conversion of three lumas a pixel): about 0.64 ms where the bandwidth floor was put at 0.25 to 0.3. The turning totals
+differ by more than the place passes (the game vector field 0.84 against 0.69, `fi_interpolate` 1.89 against 1.76): two
+turns of the same stick are not the same picture. One capture at a fast turn: `placemean` ok (place4 97.66% equal, 100%
+by the rule), `place` ok (518488 pixels, every one equal), the rule firing on none of them, so only its early returns
+were compared there. What would cut the mean pass further is not computing it where no pixel's zone and depth test can
+need it (a map of the blocks the apply reads, from a pass of the apply's first tests); that changes `place4` and
+`place16` outside those blocks, so it is not an exact swap and is not built.
