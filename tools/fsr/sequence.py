@@ -121,6 +121,8 @@
 #                 trusted for the light and the light here stands still rather than moving with the road, FSR's picture
 #                 takes the light of the place, the mean of both real frames' light here, by the ratio of two block means
 #                 (stream-measure.md, "The light of the place below the vehicle (FSR_PLACE=1)"). Two passes, two kernels.
+#                 Capture stages placemean and place: the capture section runs both again on the picture of its second
+#                 fi_interpolate and pxl_apply (tools/fsr/fgcap.py; check-fg.py judges them).
 #                 FSR_SHADOW=1 (with FSR_HUDFALL=1 and the optical flow) runs tools/fsr/shadow_luma.comp (the previous
 #                 frame's luma levels 3 and 4, from the previous display buffer, every list) and tools/fsr/shadow_decide.comp
 #                 before the interpolation, once per history variant (the current luma is the variant's own pyramid):
@@ -779,7 +781,8 @@ else:
         RFMT = dict(r32f=FMT_R32F, rg16f=FMT_RG16F, r32ui=FMT_R32UI, rg8=FMT_RG8, r8=FMT_R8, r8ui=FMT_R8UI, **({'rgba16f': FMT_RGBA16F} if PXBAND or PLACE else {}))
         # FSR_PLACE=1: place4 and place16 lie in pxl_mean's memory (tiled RGBA16F as they are), which nothing reads after
         # pxl_apply until the next list's pxl_mean writes it again; not when a capture stage reads pxl_mean at the list's end
-        # (pxlmean, pxl, and FSR_CAP's default 'all'), which then finds what pxl_place_mean left there
+        # (pxlmean, pxl, and FSR_CAP's default 'all'), which then finds what pxl_place_mean left there. The stages placemean
+        # and place keep the alias: the capture section runs pxl_mean again before its second run of pxl_apply
         capenv = os.environ.get('FSR_CAP') or ('hud' if HUD else 'dilate,gfield' if HOOK == 'copy' else 'all')
         PLACE_IN_PXL = PLACE and PXBAND and capenv != 'all' and not {'pxl', 'pxlmean'} & set(capenv.split(','))
         for n, r in rec.res.items():
@@ -797,6 +800,9 @@ else:
                 images.append(dict(images[host], off=images[host]['off'] + at, w=r.w, h=r.h, size=0)); RES[n] = len(images) - 1
                 at += cd(r.w, bw) * cd(r.h, bh) * 0x10000
             assert at <= images[host]['size'], 'FSR_PLACE=1: place4 and place16 (%d bytes) do not fit into pxl_mean (%d)' % (at, images[host]['size'])
+            # each base on a 64 KiB boundary, as IMG places every image (sizes in 64 KiB blocks from a 2 MiB-aligned area;
+            # SW_64KB_R_X's block is 64 KiB), with no tile of the one inside the other
+            assert all(images[RES[n]]['off'] % 0x10000 == 0 for n in ('place4', 'place16')), [hex(images[RES[n]]['off']) for n in ('place4', 'place16')]
         assert (rec.res['output'].w, rec.res['output'].h) == (W, H) and (OF == 'off') == ('optical_flow' not in rec.res)
         assert OF == 'off' or rec.res['optical_flow'].w == FS[0][0]
         (AW, AH), ARECTS = fgcap.atlas_layout(W, H)
@@ -1074,17 +1080,17 @@ else:
         SCREENCAP = stages == 'screen'                    # the whole screen at every second pixel (check-screen.py)
         assert not HUDCAP or HUD, 'FSR_CAP=hud needs FSR_HUD=layer'
         assert not SCREENCAP or HUD, 'FSR_CAP=screen needs FSR_HUD=layer'
-        stages = [] if HUDCAP or SCREENCAP else fgcap.stages_of(OF, SHADOW, HOLD, LIGHT, LIGHTZ, PXLIGHT) if stages == 'all' else stages.split(',')
+        stages = [] if HUDCAP or SCREENCAP else fgcap.stages_of(OF, SHADOW, HOLD, LIGHT, LIGHTZ, PXLIGHT, PLACE) if stages == 'all' else stages.split(',')
         stages = [s for s in stages if s not in ('pair', 'prevz')]   # FSR_CAP=pair, prevz: this file's own, not fgcap's
-        STG = fgcap.stage_table(STILL, SHADOW, HOLD, LIGHT, LIGHTZ, PXLIGHT)
+        STG = fgcap.stage_table(STILL, SHADOW, HOLD, LIGHT, LIGHTZ, PXLIGHT, PLACE)
         assert set(stages) <= set(STG), 'FSR_CAP: unknown stage %s' % ', '.join(set(stages) - set(STG))
-        assert set(stages) <= set(fgcap.stages_of(OF, SHADOW, HOLD, LIGHT, LIGHTZ, PXLIGHT)), 'FSR_CAP: FSR_OF=%s runs no fi_optical_flow_vector_field (stage ofield)' % OF
+        assert set(stages) <= set(fgcap.stages_of(OF, SHADOW, HOLD, LIGHT, LIGHTZ, PXLIGHT, PLACE)), 'FSR_CAP: FSR_OF=%s runs no fi_optical_flow_vector_field (stage ofield)' % OF
         win = os.environ.get('FSR_WIN') or '640x400'
         window = None if win == 'full' else tuple(int(x) for x in win.split('x'))
         if os.environ.get('FSR_WINY'):                    # the window's top at this render row (default: centred)
             assert window is not None, 'FSR_WINY needs a window (FSR_WIN not full)'
             window = window + (int(os.environ['FSR_WINY']),)
-        items = fgcap.plan(W, H, RW, RH, stages, window, OF, STILLARG, SHADOW, HOLD, LIGHT, LIGHTZ, PXLIGHT)
+        items = fgcap.plan(W, H, RW, RH, stages, window, OF, STILLARG, SHADOW, HOLD, LIGHT, LIGHTZ, PXLIGHT, PLACE)
         before = sum(im['size'] for im in images)
         CAP, CAPS = [], {}
         for it in items:
@@ -1163,9 +1169,11 @@ else:
                                                    # garbage; not with FSR_PREVZ=4 or 5, whose 17 MiB of kept images leave no room for it)
             FLIPV = named(IMG(RW, RH, lin=True), 'flip_vectors', kind='raw_mv')
             passes.append(dict(k=K('rawmvf'), gx=cd(RW, 8), gy=cd(RH, 8), binds=[T(-20), S(FLIPV)], mode=2, push=[RW, RH], cap=1))
+        PLACECAP = [n for n in fgcap.PLACE_ITEMS if n in have]   # FSR_PLACE=1's stages placemean, place
+        rerun = 'interpolated' in have or bool(PLACECAP)          # fi_interpolate runs again (below)
         for nm in have:                                    # what the frame's passes left
-            if nm in ('game_vectors', 'game_depth', 'pyramid_game', 'interpolated', 'pxlout'): continue
-            if nm == 'inpainting_mask' and 'interpolated' in have: continue    # after the second run (below)
+            if nm in ('game_vectors', 'game_depth', 'pyramid_game', 'interpolated', 'pxlout') + fgcap.PLACE_ITEMS: continue
+            if nm == 'inpainting_mask' and rerun: continue    # after the second run (below)
             if nm.startswith('luma_cur'):                  # FSR_SHADOW=1: the variant's luma pyramid, as shadow_decide read it
                 l = int(nm[-1])
                 for h in range(3):
@@ -1173,22 +1181,36 @@ else:
                     passes[-1]['cap'] = 1
                 continue
             copy(nm, RES[fgcap.ITEMS[nm][0]])                # the colour pyramid: the atlas
-        if 'pyramid_game' in have or 'interpolated' in have:                    # computed again (fgcap.py says why)
+        if 'pyramid_game' in have or rerun:                                     # computed again (fgcap.py says why)
             console(BY_LABEL['fi_compute_game_vector_field_inpainting_pyramid'][0], 1)
             if 'pyramid_game' in have: copy('pyramid_game', ATLAS)
-            if 'interpolated' in have:
+            if rerun:
                 console(BY_LABEL['fi_interpolate'][0], 1)
-                copy('interpolated', GAME_GEN)
+                if 'interpolated' in have: copy('interpolated', GAME_GEN)
                 # the mask as fi_interpolate wrote it, which the colour pyramid and fi_inpainting read: fi_inpainting itself
                 # sets it to 1 wherever it inpaints (StoreFrameinterpolationOutput stores alpha 1 into it), so the frame's
                 # mask at the end is not what they read where it was between 0 and 1 (FSR_SHADOW's (1 - w) makes such)
                 if 'inpainting_mask' in have: copy('inpainting_mask', RES['inpainting_mask'])
-                if 'pxlout' in have:
+                if 'pxlout' in have or (PLACECAP and PXLIGHT):
                     # FSR_PXLIGHT=1's stage pxl: pxl_apply once more, on that picture (captured just before), with this list's
-                    # pxl_mean, field and mask: a pass whose every input the capture holds
+                    # pxl_mean, field and mask: a pass whose every input the capture holds. FSR_PLACE=1's stages: the same
+                    # picture as the frame's pxl_place read, but for the inpainting. With FSR_PXBAND=1 and no stage holding
+                    # pxl_mean, place4 and place16 lie in its memory (PLACE_IN_PXL) and pxl_place_mean has written them over
+                    # it: pxl_mean once more first, on the same frames (nothing has written them, nor FSR_OVCLEAN's saves,
+                    # which mklsfg.py's tail writes after this section)
+                    if 'pxl_mean' not in have: own_pass(BY_LABEL['pxl_mean'][0]); passes[-1]['cap'] = 1
                     own_pass(BY_LABEL['pxl_apply'][0]); passes[-1]['cap'] = 1
                     if 'pxl_band' in BY_LABEL: own_pass(BY_LABEL['pxl_band'][0]); passes[-1]['cap'] = 1    # FSR_PXSPLIT=1: and the band rule
-                    copy('pxlout', GAME_GEN)
+                    if 'pxlout' in have: copy('pxlout', GAME_GEN)
+                if PLACECAP:
+                    # FSR_PLACE=1's stages placemean and place: that picture ('placein'), pxl_place_mean once more on it (its
+                    # block images captured), then pxl_place on it, with this list's field, mask, dilated vectors and depth
+                    copy('placein', GAME_GEN)
+                    own_pass(BY_LABEL['pxl_place_mean'][0]); passes[-1]['cap'] = 1
+                    for nm in ('place4', 'place16'):
+                        if nm in have: copy(nm, RES[nm])
+                    own_pass(BY_LABEL['pxl_place'][0]); passes[-1]['cap'] = 1
+                    if 'placeout' in have: copy('placeout', GAME_GEN)
         if PAIR:
             # FSR_CAP=pair: levels 3 and 4 of all three luma pyramids; the same levels made in this list from the current and
             # from the previous display buffer (shadow_luma.comp, FSR's arithmetic: equal to the pyramid on lavapipe); the

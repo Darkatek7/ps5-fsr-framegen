@@ -217,8 +217,11 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   25 to 38%), and by 22 / 10 / 16% in PQ versions of the same frames. The on-foot scenes are unchanged since the depth
   gate, added after the held-out foot-nf36 had got 16% worse without it, so the rule does not act on foot at all. The three
   drives show one vehicle, the same pickup. The dark copy of the bumper's lower edge stays (it is texture). The HUD kernels
-  int19 runs equal the scored ones: the lab's `bin/lab placecheck`. In HDR both kernels read LPZ's UI word 2 (`g_hdr`) and take the PQ codes as the SDR codes of the same light (841d34d, int19h): below the vehicle -32 / -16 / -33% in the PQ versions (int19: -22 / -10 / -16%), SDR bit for bit int19's. On the console (run 96, int20p, on foot) the two passes cost about 1.0 ms a list, where the rule never acts. Cost estimated at 0.4 to 0.55 ms a list (three 4K frames read once); "The light of the place below the
-  vehicle (FSR_PLACE=1)" in stream-measure.md. `FSR_NFILL` (PC only so far, no `build-test.sh` define:
+  int19 runs equal the scored ones: the lab's `bin/lab placecheck`. In HDR both kernels read LPZ's UI word 2 (`g_hdr`) and take the PQ codes as the SDR codes of the same light (841d34d, int19h): below the vehicle -32 / -16 / -33% in the PQ versions (int19: -22 / -10 / -16%), SDR bit for bit int19's. On the console (run 96, int20p, on foot) the two passes cost about 1.0 ms a list, where the rule never acts (estimated 0.4 to 0.55); "The light of the place below the
+  vehicle (FSR_PLACE=1)" in stream-measure.md. Capture stages `placemean` and `place` (`check-fg.py`; 2026-12-04, not run on the console): int20 (int18 +
+  `FSR_PXSPLIT=1 FSR_HUDCOARSE=1 FSR_PLACE=1`) and int20m (`FSR_CAP=pair,placemean,place FSR_WIN=704x344 FSR_WINY=952`, the
+  tallest window to the screen bottom that fits) are built; on run 62's drives through int20m's manifest both stages pass
+  with the rule firing on 56k to 141k compared pixels, and injected faults fail them; "The place passes captured" there. `FSR_NFILL` (PC only so far, no `build-test.sh` define:
   `fichain.py`'s `nfill='own'|'blend'|'inpaint'` and `nramp=0|8|16`, `build.py`'s groups `filightzsnf<f>[r<r>]`,
   `fihmflightzsnf..`, `fihflightzsnf..` and `hcnf`, from `ffx-nfill.patch` and `pxl_apply.comp`'s `PXL_NFILL`; not with
   `FSR_PXSPLIT` or `FSR_HUDCOARSE`) chooses the fill of the band where neither frame is painted because one sample is off
