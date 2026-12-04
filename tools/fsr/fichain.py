@@ -75,6 +75,10 @@ shade=True (no hold, shadow or edge): fi_interpolate runs as fi_interpolate[_hud
 group fishade; FSR_SHADE=1): a one-sided sample takes the shading of what stands still on screen at the pixel.
 edgefield=True: fi_game_motion_vector_field runs as fi_game_motion_vector_field_edgefield (tools/fsr/ffx-edgefield.patch,
 group fief; FSR_EDGEFIELD=1): primary entries continued past the edge the picture leaves through.
+stillland=1, 2 or 3 (with stillfield=True; FSR_STILLLAND): fi_game_motion_vector_field runs as
+fi_game_motion_vector_field_edgefield_stillfield_land<k> (with ovclean=True its *_ov) (tools/fsr/ffx-stillland.patch, groups
+fiefsl<k> and fiefsl<k>ov): the still thing also kept where its own half vector lands (bit 1), and the surface also taken
+as come out from behind it where the previous frame there looks more like the still thing now than like the surface (bit 2).
 light=True (no hold, shadow, edge or shade): tools/fsr/light.comp (group hc, label 'light') makes both frames' light, and
 fi_interpolate runs as fi_interpolate[_hud...]_light (on the PC only fi_interpolate_light exists, no HUD) (ffx-light.patch,
 groups filight and fihflight; FSR_LIGHT=1): a game sample takes the pixel's light where the light stands still on screen.
@@ -305,7 +309,7 @@ class Chain:
                  border=False, of='full', hud_prev=None, sil=False, hud_fall=False, still=False, shadow=False, hold=False, prevz=None,
                  prevz_test='', shade=False, edgefield=False, light=False, lightz=False, slide=False, stillfield=False,
                  pxlight=False, pxband=False, ovclean=False, ov_saves=None, pxsplit=False, hudcoarse=False, nfill='own', nramp=0,
-                 place=False, lightmv=False, placegate=False):
+                 place=False, lightmv=False, placegate=False, stillland=0):
         self.g = dict(GAME, **(game or {}))
         self.given, self.log, self.snapshots, self.search = dict(given or {}), log, snapshots, search
         for k, v in self.given.items():
@@ -354,6 +358,8 @@ class Chain:
         self.lightmv = lightmv                                           # the slide and pxl_apply's step rule ramped in with the motion
         assert not lightmv or slide, 'the FSR_LIGHTMV kernel is built on FSR_SLIDE'
         assert not stillfield or edgefield, 'the FSR_STILLFIELD kernel is built on FSR_EDGEFIELD'
+        self.stillland = int(stillland)                                  # and where its own half vector lands, a relative colour test (ffx-stillland.patch)
+        assert self.stillland in (0, 1, 2, 3) and (not self.stillland or stillfield), 'the FSR_STILLLAND kernels (1, 2, 3) are built on FSR_STILLFIELD'
         self.place = place                                               # the light of the place below a still vehicle (pxl_place)
         assert not place or (hud is None or hud_prev is not None), 'FSR_PLACE with the HUD layer needs the kept HUD coverage (FSR_HUDPREV)'
         self.placegate = placegate                                       # pxl_place_need first: the blocks the apply can read
@@ -611,7 +617,8 @@ class Chain:
         # FSR_OVCLEAN=1: both field passes as their *_ov variants (ffx-ovclean.patch), the previous frame from the saves where
         # a filter tap lies on a mark
         ov = '_ov' if self.ovclean else ''
-        self.dispatch('fi_game_motion_vector_field' + ('_edgefield' + ('_stillfield' if self.stillfield else '') if self.edgefield else '') + ov, (rgx, rgy),
+        land = '_land%d' % self.stillland if self.stillland else ''      # FSR_STILLLAND (ffx-stillland.patch)
+        self.dispatch('fi_game_motion_vector_field' + ('_edgefield' + ('_stillfield' + land if self.stillfield else '') if self.edgefield else '') + ov, (rgx, rgy),
                       {'r_dilated_motion_vectors': 'dilated_motion_vectors', 'r_dilated_depth': 'dilated_depth',
                        'r_previous_interpolation_source': 'prev_color', 'r_current_interpolation_source': 'cur_color',
                        'r_input_distortion_field': 'distortion_field', 'rw_game_motion_vector_field_x': 'game_motion_vector_field_x',

@@ -930,6 +930,13 @@ int main(void) {
 #ifdef FSR_SEQ_STILLFIELD                              /* named only when set, as FSR_INSET */
           ", FSR_STILLFIELD=1"
 #endif
+#if defined(FSR_SEQ_STILLLAND) && FSR_SEQ_STILLLAND == 3   /* named only when set, as FSR_INSET */
+          ", FSR_STILLLAND=3"
+#elif defined(FSR_SEQ_STILLLAND) && FSR_SEQ_STILLLAND == 2
+          ", FSR_STILLLAND=2"
+#elif defined(FSR_SEQ_STILLLAND)
+          ", FSR_STILLLAND=1"
+#endif
 #ifdef FSR_SEQ_PXLIGHT                                 /* named only when set, as FSR_INSET */
           ", FSR_PXLIGHT=1"
 #endif

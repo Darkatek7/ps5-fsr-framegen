@@ -97,6 +97,12 @@
 #                 written where the current frame shows a thing standing still on screen and not clearly farther, when
 #                 the pixel's surface came out from behind it (the road from under a car no longer drawn over the car's
 #                 rim; stream-measure.md, "The car's rim (FSR_STILLFIELD=1)"). Same bindings; nothing else changes.
+#                 FSR_STILLLAND=1, 2 or 3 (with FSR_STILLFIELD=1) runs it as
+#                 fi_game_motion_vector_field_edgefield_stillfield_land<k>[_ov] (tools/fsr/ffx-stillland.patch, its two
+#                 bits): the still thing also kept where its own half vector lands (1), and the surface also taken as come
+#                 out from behind it by a relative colour test (2), so the followed vehicle's licence plate keeps its lower
+#                 edge in a turn (stream-measure.md, "The plate's lower edge in a turn (FSR_STILLLAND)"). Same bindings;
+#                 nothing else changes.
 #                 FSR_PXLIGHT=1 (with FSR_SEQ=fg) runs tools/fsr/pxl_mean.comp (both frames' local light, one RG16F texel a
 #                 4 x 4 display block, 2 MiB) and tools/fsr/pxl_apply.comp (pxl_apply_hud with FSR_HUD=layer) after
 #                 fi_inpainting, before the gate: where FSR's two samples lie on either side of a light edge (a shadow that
@@ -255,6 +261,9 @@ assert not SLIDE or LIGHTZ, 'FSR_SLIDE=1 needs FSR_LIGHTZ=1 (its kernel is built
 STILLFIELD = os.environ.get('FSR_STILLFIELD', '') not in ('', '0')  # FSR_STILLFIELD=1: a still thing kept in the field (ffx-stillfield.patch)
 assert os.environ.get('FSR_STILLFIELD', '') in ('', '0', '1'), 'FSR_STILLFIELD: 1, 0 or nothing'
 assert not STILLFIELD or EDGEFIELD, 'FSR_STILLFIELD=1 needs FSR_EDGEFIELD=1 (its kernel is built on fi_game_motion_vector_field_edgefield)'
+assert os.environ.get('FSR_STILLLAND', '') in ('', '0', '1', '2', '3'), 'FSR_STILLLAND: 1, 2, 3, 0 or nothing'
+STILLLAND = int(os.environ.get('FSR_STILLLAND', '') or 0)  # FSR_STILLLAND=1..3: and where its own half vector lands, a relative colour test (ffx-stillland.patch)
+assert not STILLLAND or STILLFIELD, 'FSR_STILLLAND needs FSR_STILLFIELD=1 (its kernels are built on fi_game_motion_vector_field_edgefield_stillfield)'
 PXLIGHT = os.environ.get('FSR_PXLIGHT', '') not in ('', '0')  # FSR_PXLIGHT=1: the light of the place per pixel (pxl_mean, pxl_apply)
 PXBAND = os.environ.get('FSR_PXBAND', '') not in ('', '0')    # FSR_PXBAND=1: and its band rule where one sample lies off screen
 assert os.environ.get('FSR_PXBAND', '') in ('', '0', '1'), 'FSR_PXBAND: 1, 0 or nothing'
@@ -687,7 +696,8 @@ else:
                            **({'slide': True} if SLIDE else {}), **({'stillfield': True} if STILLFIELD else {}), **({'pxlight': True} if PXLIGHT else {}),
                            **({'prevzh': PREVZH} if PREVZH else {}), **({'pxband': True} if PXBAND else {}), **({'pxsplit': True} if PXSPLIT else {}),
                            **({'hudcoarse': True} if HUDCOARSE else {}), **({'ovclean': True} if OVCLEAN else {}),
-                           **({'place': True} if PLACE else {}), **({'lightmv': True} if LIGHTMV else {}), **({'placegate': True} if PLACEGATE else {}))
+                           **({'place': True} if PLACE else {}), **({'lightmv': True} if LIGHTMV else {}), **({'placegate': True} if PLACEGATE else {}),
+                           **({'stillland': STILLLAND} if STILLLAND else {}))
         # constants: cbOF per level and cbOF_SPD (the optical flow above reads slots 0..7), cbFI, the two
         # cbInpaintingPyramid, the counters. Every block packed by fichain; with fichain's defaults its cbOF are this
         # file's CB_OF, which the console has run.
@@ -1048,6 +1058,7 @@ else:
                 if LIGHTZ: f.write('/* FSR_LIGHTZ=1: FSR_LIGHT\'s rule gated by depth and by light that moves with the vectors (ffx-lightz.patch) */\n#define FSR_SEQ_LIGHTZ 1\n')
                 if SLIDE: f.write('/* FSR_SLIDE=1: FSR_LIGHT\'s stillness with a small slide of the still light (ffx-slide.patch) */\n#define FSR_SEQ_SLIDE 1\n')
                 if STILLFIELD: f.write('/* FSR_STILLFIELD=1: a thing standing still on screen kept in the game vector field (ffx-stillfield.patch) */\n#define FSR_SEQ_STILLFIELD 1\n')
+                if STILLLAND: f.write('/* FSR_STILLLAND=%d: and where its own half vector lands, a relative colour test (ffx-stillland.patch) */\n#define FSR_SEQ_STILLLAND %d\n' % (STILLLAND, STILLLAND))
                 if PXLIGHT: f.write('/* FSR_PXLIGHT=1: the light of the place per pixel after fi_inpainting (pxl_mean.comp, pxl_apply.comp) */\n#define FSR_SEQ_PXLIGHT 1\n')
                 if PXBAND: f.write('/* FSR_PXBAND=1: and its band rule where one sample lies off screen (pxl_apply.comp, PXL_BAND) */\n#define FSR_SEQ_PXBAND 1\n')
                 if PXSPLIT: f.write('/* FSR_PXSPLIT=1: pxl_apply_band as two passes, the step rule and the band rule (pxl_apply.comp, PXL_BAND_ONLY) */\n#define FSR_SEQ_PXSPLIT 1\n')
@@ -1375,6 +1386,7 @@ else:
         if LIGHT: INFO['light'] = 1                      # FSR_LIGHT: light.comp and fi_interpolate_atlas_hudfall_light (absent without it)
         if LIGHTZ: INFO['lightz'] = 1                    # FSR_LIGHTZ: fi_disocclusion_mask_atlas_dm_sil_still_lightz and fi_interpolate_atlas_hudfall_lightz (absent without it)
         if STILLFIELD: INFO['stillfield'] = 1            # FSR_STILLFIELD: fi_game_motion_vector_field_edgefield_stillfield
+        if STILLLAND: INFO['stillland'] = STILLLAND      # FSR_STILLLAND: fi_game_motion_vector_field_edgefield_stillfield_land<k>[_ov] (absent without it)
         if PXLIGHT: INFO['pxlight'] = 1                  # FSR_PXLIGHT: pxl_mean and pxl_apply after fi_inpainting
         if PXBAND: INFO['pxband'] = 1                    # FSR_PXBAND: pxl_mean_rgb and pxl_apply_band (absent without it)
         if PXSPLIT: INFO['pxsplit'] = 1                  # FSR_PXSPLIT: pxl_apply_rgb and pxl_band in its place (absent without it)

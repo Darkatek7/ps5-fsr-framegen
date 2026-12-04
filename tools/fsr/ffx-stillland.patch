@@ -1,0 +1,100 @@
+Changes to AMD FidelityFX SDK v2.4.0's FSR shader sources (MIT, see the SDK's docs/license.md), on top of
+ffx-edgefield.patch and ffx-stillfield.patch. tools/fsr/build.py applies this to the SDK only for the groups "fiefsl1" to
+"fiefsl3" and "fiefsl1ov" to "fiefsl3ov" (FSR_STILLLAND=1, 2 or 3); it applies with and without ffx-ovclean.patch, which
+touches other files.
+
+fi_game_motion_vector_field keeps the lower edge of a followed vehicle's licence plate in a turn. ffx-stillfield.patch
+keeps a thing that stands still on screen where the current frame shows it, but in a turn the vehicle slides on screen by
+about 0.1 of the road's motion and the road's entry was still written over the plate's lower edge (a stepped block in the
+generated frame), for two reasons: (a) the still test looks at the current frame's vector at the target texel, which
+there is already the road's, and (b) the absolute colour test (more than 0.06 in a channel) does not see the road come
+out from behind the vehicle in HDR, where a shadowed road and the dark underside of the car differ by less.
+FFX_FRAMEINTERPOLATION_STILL_FIELD_LAND holds two bits:
+- bit 1, a landing test: no primary entry either on a texel that the still thing's own half vector carries a still texel
+  onto (the thing this pixel's surface came out from behind in the previous frame; FSR_STILL's rule against this pixel's
+  half vector; not clearly farther);
+- bit 2, a relative colour test: the surface also counts as come out from behind where the previous frame there looks
+  more like the still thing now (at its own place, moved by its own vector) than like the surface, whatever the size of
+  the colour step.
+Measured on the PC only: stream-measure.md, "The plate's lower edge in a turn (FSR_STILLLAND)". Everything is behind
+FFX_FRAMEINTERPOLATION_STILL_FIELD_LAND; without it the shader preprocesses to the same text.
+
+diff --git a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_game_motion_vector_field.h b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_game_motion_vector_field.h
+index 940b5c4..0676982 100644
+--- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_game_motion_vector_field.h
++++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_game_motion_vector_field.h
+@@ -64,6 +64,33 @@ FfxBoolean StillFieldHolds(FfxInt32x2 iTarget, FfxFloat32x2 fHalfPx, FfxFloat32
+     }
+     return false;
+ }
++#if defined(FFX_FRAMEINTERPOLATION_STILL_FIELD_LAND) && FFX_FRAMEINTERPOLATION_STILL_FIELD_LAND
++// FSR_STILLLAND (ffx-stillland.patch; FFX_FRAMEINTERPOLATION_STILL_FIELD_LAND is 1, 2 or 3, its two bits). In a turn
++// the followed vehicle slides on screen by about 0.1 of the road's motion, and StillFieldHolds lets the road's entry be
++// written over the lower edge of its licence plate for two reasons: the current frame's vector at the target texel is
++// already the road's there, and in HDR a shadowed road and the dark underside of the car differ by less than
++// FFX_FRAMEINTERPOLATION_STILL_FIELD_COLOUR. The still thing this pixel's surface came out from behind is the one the
++// current frame shows where the surface was in the previous frame (its texel iBehind, its half vector fBehindHalfPx).
++// Bit 1: the thing is kept where its own scatter lands half way, not only where the current frame shows it: a thing that
++// slides slowly on screen (a vehicle at 0.10 of the road's motion) covers, half way, texels where the current frame shows
++// the road. The texel whose own half vector carries it onto iTarget is a still thing of this kind (FSR_STILL's rule
++// against this pixel's half vector) and not clearly farther. Bit 2 (in computeGameFieldMvs): the surface also came out
++// from behind where the previous frame there looks more like the still thing does now (at its own place, moved by its own
++// vector) than like this surface, whatever the size of the colour step.
++FfxBoolean StillFieldLands(FfxInt32x2 iTarget, FfxFloat32x2 fHalfPx, FfxFloat32 fViewZ, FfxFloat32x2 fBehindHalfPx)
++{
++    const FfxInt32x2 iSrc = FfxInt32x2(floor(FfxFloat32x2(iTarget) + 0.5f - fBehindHalfPx));
++    if (!IsOnScreen(iSrc, RenderSize()))
++        return false;
++    const FfxFloat32x2 fSrcHalfPx = LoadDilatedMotionVector(iSrc) * 0.5f * FfxFloat32x2(RenderSize());
++    const FfxFloat32x2 fLand = FfxFloat32x2(iSrc) + fSrcHalfPx - FfxFloat32x2(iTarget);
++    if (length(fSrcHalfPx) < 0.15f * length(fHalfPx) && length(fHalfPx - fSrcHalfPx) > 4.0f && all(abs(fLand) < 1.0f))
++    {
++        return abs(ConvertFromDeviceDepthToViewSpace(LoadDilatedDepth(iSrc))) <= 1.25f * abs(fViewZ);
++    }
++    return false;
++}
++#endif
+ #endif
+ 
+ void computeGameFieldMvs(FfxInt32x2 iPxPos)
+@@ -101,6 +128,24 @@ void computeGameFieldMvs(FfxInt32x2 iPxPos)
+         const FfxFloat32x3 fColourStep = abs(prevBackbufferCol - curBackbufferCol);
+         const FfxBoolean bCameOut = ffxMax(fColourStep.x, ffxMax(fColourStep.y, fColourStep.z)) > FFX_FRAMEINTERPOLATION_STILL_FIELD_COLOUR;
+         const FfxFloat32x2 fHalfPxStill = fMotionVectorHalf * FfxFloat32x2(RenderSize());
++#if defined(FFX_FRAMEINTERPOLATION_STILL_FIELD_LAND) && FFX_FRAMEINTERPOLATION_STILL_FIELD_LAND
++        const FfxFloat32x2 fBehindUv = fUvInScreenSpace + fGameMotionVector;
++        const FfxInt32x2 iBehind = FfxInt32x2(floor(fBehindUv * FfxFloat32x2(RenderSize())));
++        const FfxFloat32x2 fBehindHalfPx = LoadDilatedMotionVector(clamp(iBehind, FfxInt32x2(0, 0), RenderSize() - 1)) * 0.5f * FfxFloat32x2(RenderSize());
++        const FfxBoolean bBehindStill = IsOnScreen(iBehind, RenderSize()) && length(fBehindHalfPx) < 0.15f * length(fHalfPxStill)
++                                        && length(fHalfPxStill - fBehindHalfPx) > 4.0f;
++        FfxBoolean bCameOutLand = bCameOut;
++#if (FFX_FRAMEINTERPOLATION_STILL_FIELD_LAND & 2)
++        if (bBehindStill && !bCameOut)
++        {
++            // the still thing now, at the place its part seen there in the previous frame has moved to
++            const FfxFloat32x2 fThingNowUv = fUvInInterpolationRect + (fGameMotionVector - 2.0f * fBehindHalfPx / FfxFloat32x2(RenderSize())) * fUvLetterBoxScale;
++            const FfxFloat32x3 fThingNow = SampleCurrentBackbuffer(fThingNowUv).xyz;
++            const FfxFloat32x3 fToThing = abs(prevBackbufferCol - fThingNow);
++            bCameOutLand = ffxMax(fToThing.x, ffxMax(fToThing.y, fToThing.z)) < ffxMax(fColourStep.x, ffxMax(fColourStep.y, fColourStep.z));
++        }
++#endif
++#endif
+ #endif
+ 
+         BilinearSamplingData bilinearInfo = GetBilinearSamplingData(fInterpolatedLocationUv, RenderSize());
+@@ -111,7 +156,15 @@ void computeGameFieldMvs(FfxInt32x2 iPxPos)
+ 
+             if (IsOnScreen(iSamplePos, RenderSize())
+ #if defined(FFX_FRAMEINTERPOLATION_STILL_FIELD) && FFX_FRAMEINTERPOLATION_STILL_FIELD
++#if defined(FFX_FRAMEINTERPOLATION_STILL_FIELD_LAND) && FFX_FRAMEINTERPOLATION_STILL_FIELD_LAND
++                && !(bCameOutLand && (StillFieldHolds(iSamplePos, fHalfPxStill, fViewSpaceDepth)
++#if (FFX_FRAMEINTERPOLATION_STILL_FIELD_LAND & 1)
++                                      || (bBehindStill && StillFieldLands(iSamplePos, fHalfPxStill, fViewSpaceDepth, fBehindHalfPx))
++#endif
++                                      ))
++#else
+                 && !(bCameOut && StillFieldHolds(iSamplePos, fHalfPxStill, fViewSpaceDepth))
++#endif
+ #endif
+                 )
+             {

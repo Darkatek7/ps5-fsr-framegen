@@ -66,7 +66,10 @@ those cells are left out of gfield_model, which models neither option. On run 75
 (stock kernel on the console; judged with FSR_EDGEFIELD=1 FSR_STILLFIELD=1 in the manifest) the two kernels differ in
 334 to 8003 cells in ten of twelve, and the console agrees with the kernel without FSR_STILLFIELD in 100% of them and
 with FSR_STILLFIELD's in 0%; with those cells replaced by the PC's FSR_STILLFIELD output (two captures) the other way
-round.
+round. FSR_STILLLAND=1, 2 or 3 (the manifest's "stillland", 2026-12-04, before any console run of it): the field is judged
+with fi_game_motion_vector_field_edgefield_stillfield_land<k> (the console runs its *_ov with FSR_OVCLEAN=1), against
+FSR_STILLFIELD's kernel as the one without its last option; the cells left out of gfield_model are those where the
+recorded kernel differs from FSR_STILLFIELD's or from FSR_EDGEFIELD's (it models neither option).
 FSR_OF (the manifest's "of", 2026-12-01, before any console run of it): with "lite" the optical flow FSR reads is level
 1's scale output, level 1's vectors doubled, so every component of the captured flow must be even ("flow"; a full flow
 has odd ones wherever level 0's search moved a block by an odd offset). The ofield stage is judged as before, from the
@@ -906,9 +909,10 @@ def field_variant(rec, cap, counters, m, mine, log):
     test's alone)."""
     e = [p for p in rec.recorded if p['label'] == fgcap.STAGE['gfield']['label']][0]
     name = e['name']
-    optioned = name.endswith(('_stillfield', '_edgefield'))
-    other = (name[:-len('_stillfield')] if name.endswith('_stillfield') else name[:-len('_edgefield')] if name.endswith('_edgefield')
-             else name + '_edgefield')
+    land = re.search(r'_land[123]$', name)                 # FSR_STILLLAND: against FSR_STILLFIELD's kernel
+    optioned = bool(land) or name.endswith(('_stillfield', '_edgefield'))
+    other = (name[:land.start()] if land else name[:-len('_stillfield')] if name.endswith('_stillfield')
+             else name[:-len('_edgefield')] if name.endswith('_edgefield') else name + '_edgefield')
     if not os.path.exists(os.path.join(ref.FSR_DIR, other + '.json')):
         log('   kernel variant: %s is not in %s, not compared' % (other, ref.FSR_DIR)); return None, None
     theirs = run_stage(rec, 'gfield', cap, counters, 0, other)[0]
@@ -925,13 +929,21 @@ def field_variant(rec, cap, counters, m, mine, log):
     far = lambda u, w, t: ~(np.abs(u - w) <= t).all(-1)        # a NaN or an infinity counts as far
     diff = m & ((pa != pb) | (pa & pb & far(va, vb, 2.0)))
     n = int(diff.sum())
+    option = diff if optioned else None                     # the cells gfield_model leaves to this test
+    base = other[:-len('_stillfield')] if land and other.endswith('_stillfield') else None
+    if base and os.path.exists(os.path.join(ref.FSR_DIR, base + '.json')):   # FSR_STILLLAND: and FSR_STILLFIELD's cells
+        b2 = run_stage(rec, 'gfield', cap, counters, 0, base)[0]
+        p2, v2 = entry(flat(b2[nx]), flat(b2[ny]))
+        option = diff | (m & ((pa != p2) | (pa & p2 & far(va, v2, 2.0))))
+        log('   kernel variant: %s and %s differ in %d determined cells more (left out of gfield_model too)'
+            % (name, base, int((option & ~diff).sum())))
     if os.environ.get('FSR_VARIANT_DUMP'):                 # where the two kernels differ, for a look (under out/ only)
         out = os.environ['FSR_VARIANT_DUMP']; os.makedirs(out, exist_ok=True)
         for k, v in dict(field_differ=diff, field_differ_all=(pa != pb) | (pa & pb & far(va, vb, 2.0)), determined=m,
                          field_console=vc, field_recorded=va, field_variant=vb).items(): np.save(os.path.join(out, k + '.npy'), v)
     if n < LIMITS['dm_min']:
         log('   kernel variant: %s and %s differ in %d determined cells: not told apart by this capture' % (name, other, n))
-        return None, diff if optioned else None
+        return None, option
     agree = lambda pk, vk: (pc == pk) & (~pk | ~far(vc, vk, 1.0))
     sa, sb = agree(pa, va)[diff].mean(), agree(pb, vb)[diff].mean()
     ys = np.nonzero(diff)[0]
@@ -939,7 +951,7 @@ def field_variant(rec, cap, counters, m, mine, log):
     log('   kernel variant: where %s and %s differ (%d determined cells, render rows %d to %d) the console agrees with %s in '
         '%.2f%%, %s in %.2f%% (limit %.0f%%)%s' % (name, other, n, ys.min(), ys.max(), name, 100 * sa, other, 100 * sb,
                                                    100 * LIMITS['dm_kernel'], '' if ok else ': the console ran the other one'))
-    return ok, diff if optioned else None
+    return ok, option
 
 
 def ofield_bounds(cap, log, verdict, notes):
@@ -1080,6 +1092,7 @@ def record_options(M):
     if prevzh: o['prevzh'] = 'h' if prevzh in (1, True) else prevzh
     for k in ('pxband', 'pxsplit', 'place', 'lightmv', 'placegate'):          # lightmv: FSR_LIGHTMV=1, fi_interpolate*_lightz_slide_mv and pxl_apply*_mv
         if M.get(k, 0): o[k] = True
+    if M.get('stillland', 0): o['stillland'] = int(M['stillland'])         # FSR_STILLLAND: the field's *_edgefield_stillfield_land<k>
     return o
 
 
@@ -1144,10 +1157,12 @@ def check(folder, manifest, log=print, hdr=False):
                    % ([p['name'] for p in rec.recorded if p['label'] == 'fi_disocclusion_mask'][0], fgcap.cd(M['height'], 16)))
     if light: log('FSR_LIGHT=1: stage light is light.comp\'s buffer, and fi_interpolate is judged as %s'
                   % [p['name'] for p in rec.recorded if p['label'] == 'fi_interpolate'][0])
-    if edgefield: log('FSR_EDGEFIELD=1%s: fi_game_motion_vector_field is judged as %s; gfield_model does not model the continuation past '
+    stillland = int(M.get('stillland', 0))                 # FSR_STILLLAND=1..3: the field's *_edgefield_stillfield_land<k> (ffx-stillland.patch)
+    if edgefield: log('FSR_EDGEFIELD=1%s%s: fi_game_motion_vector_field is judged as %s; gfield_model does not model the continuation past '
                       'the leaving edge%s, so a field passes there only by its rule against lavapipe'
-                      % (', FSR_STILLFIELD=1' if stillfield else '', [p['name'] for p in rec.recorded if p['label'] == fgcap.STAGE['gfield']['label']][0],
-                         ' nor the entries FSR_STILLFIELD leaves out' if stillfield else ''))
+                      % (', FSR_STILLFIELD=1' if stillfield else '', ', FSR_STILLLAND=%d' % stillland if stillland else '',
+                         [p['name'] for p in rec.recorded if p['label'] == fgcap.STAGE['gfield']['label']][0],
+                         ' nor the entries FSR_STILLFIELD%s leaves out' % (' and FSR_STILLLAND' if stillland else '') if stillfield else ''))
     if shade: log('FSR_SHADE=1: fi_interpolate is judged as %s' % [p['name'] for p in rec.recorded if p['label'] == 'fi_interpolate'][0])
     if hold: log('FSR_HOLD=1: stage hold is the gate bits of %s, and fi_interpolate is judged as %s'
                  % ([p['name'] for p in rec.recorded if p['label'] == 'fi_disocclusion_mask'][0],
@@ -1327,9 +1342,10 @@ PLACEGATE_FAULTS = ('placeneed',)                                      # only wi
 
 def chain_options(M):
     """fichain.Chain's keywords for the options a manifest names beyond simulate's own: FSR_SHADE, FSR_EDGEFIELD, FSR_SLIDE,
-    FSR_STILLFIELD, FSR_PXLIGHT, FSR_PXBAND, FSR_PXSPLIT, FSR_PLACE, FSR_PLACEGATE, FSR_LIGHTMV and FSR_PREVZ=4..6 (on a zero kept image,
+    FSR_STILLFIELD, FSR_STILLLAND, FSR_PXLIGHT, FSR_PXBAND, FSR_PXSPLIT, FSR_PLACE, FSR_PLACEGATE, FSR_LIGHTMV and FSR_PREVZ=4..6 (on a zero kept image,
     as fgcap.record has it). No HUD layer: check runs every stage with the kernels without it."""
     o = {k: True for k in ('shade', 'edgefield', 'slide', 'stillfield', 'pxlight', 'pxband', 'pxsplit', 'place', 'lightmv', 'placegate') if M.get(k, 0)}
+    if M.get('stillland', 0): o['stillland'] = int(M['stillland'])
     if M.get('prevzh'):
         rw, rh = M['render']
         o.update(prevz=np.zeros((-(-rh // 2), -(-rw // 2), 4), np.float16), prevz_test='h' if M['prevzh'] in (1, True) else M['prevzh'])
@@ -1564,8 +1580,8 @@ def selftest(args, hdr=False):
     with FSR_PLACEGATE=1's need pass and gated passes (needs FG_PLACE=1; the scene then has small patches that stand still on
     screen, so that the need pass marks blocks). A given fg
     manifest decides them by its "dm", "sil", "still", "shadow", "hold", "light", "lightz", "pxlight", "pxband", "pxsplit",
-    "place" and "placegate" (and runs the chain with its "shade", "edgefield", "slide", "stillfield", "lightmv" and "prevzh"
-    too: chain_options),
+    "place" and "placegate" (and runs the chain with its "shade", "edgefield", "slide", "stillfield", "stillland", "lightmv"
+    and "prevzh" too: chain_options),
     and the capture holds its stages; the faults of stages it does not hold are left out."""
     global FILTER, HDR
     FILTER = 'lavapipe'                                     # the captures here are lavapipe's (texture_filter)

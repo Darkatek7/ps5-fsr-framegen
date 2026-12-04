@@ -302,6 +302,16 @@ GROUPS['fiefsov'] = dict(GROUPS['fiefs'], suffix='_edgefield_stillfield_ov', pat
                          defs=GROUPS['fiefs']['defs'] + OV_HLSL)
 GROUPS['fiov'] = dict(GROUPS['fi'], name='fi', suffix='_ov', patch='ffx-ovclean.patch', optional=True, defs=GROUPS['fi']['defs'] + OV_HLSL,
                       only=['optical_flow_vector_field_pass'])
+# FSR_STILLLAND=1, 2 or 3 (with FSR_STILLFIELD=1): the still thing also kept where its own half vector lands (bit 1) and the
+# surface also taken as come out from behind by a relative colour test (bit 2) (ffx-stillland.patch on top of
+# ffx-stillfield.patch): fiefsl<k> <pass>_edgefield_stillfield_land<k> and, with FSR_OVCLEAN=1's previous frame, fiefsl<k>ov
+# <pass>_edgefield_stillfield_land<k>_ov, for the PC and the console alike (the plate's lower edge in a turn)
+for _k in (1, 2, 3):
+    _land = ['-DFFX_FRAMEINTERPOLATION_STILL_FIELD_LAND=%d' % _k]
+    GROUPS['fiefsl%d' % _k] = dict(GROUPS['fiefs'], suffix='_edgefield_stillfield_land%d' % _k,
+                                   patch=GROUPS['fiefs']['patch'] + ('ffx-stillland.patch',), defs=GROUPS['fiefs']['defs'] + _land)
+    GROUPS['fiefsl%dov' % _k] = dict(GROUPS['fiefsov'], suffix='_edgefield_stillfield_land%d_ov' % _k,
+                                     patch=GROUPS['fiefsov']['patch'] + ('ffx-stillland.patch',), defs=GROUPS['fiefsov']['defs'] + _land)
 # FSR_PERF2=1: the optical flow's search with its sums of absolute differences on the masked SAD instruction and an exact
 # correction where a pixel byte is 0 (ffx-msad.patch): ofm, of_compute_optical_flow_advanced_v5_msad (the console). For
 # tools/fsr/check-same.py msad on lavapipe, the stock search and that one with their reductions through LDS (any wave size):
