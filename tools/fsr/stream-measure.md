@@ -6465,7 +6465,9 @@ image (the window's depth and vectors moved back along their vectors), since tho
 - **(b) The kernels are the prototype's.** The plain kernels' SPIR-V (`_land1`, `_land2`, `_land3`) is byte for byte
   the prototype's. On lavapipe, through `check-fg.py`'s `run_stage` on run 90's capture 7 and through `fichain` on the
   synthetic car-60-s6, `_land3`, `_land3` again and `_land3_ov` give the prototype's field in all 2985984 texels.
-  `_land3_ov` ran on a chain recorded with `FSR_OVCLEAN`, with its marks and saves zero, so no box was involved.
+  `_land3_ov` ran on a chain recorded with `FSR_OVCLEAN`, with its marks and saves zero, so no box was involved. With a
+  box it is untested. By the code, bit 2 compares the previous frame's colour the field pass already read (in `_ov`
+  through `ffx-ovclean.patch`'s clean read) with one new sample of the current frame, which holds no box of LPZ's.
   `_stillfield_ov` equals `_stillfield` too. `_land3` differs from `_stillfield` in 1100 texels on capture 7 and 8312
   on the scene.
 - **`check-fg.py`'s `field_variant` tells the two kernels apart.** Run 90's capture 7 was judged through int8m's
@@ -6476,6 +6478,9 @@ image (the window's depth and vectors moved back along their vectors), since tho
   - Left out of `gfield_model` are the cells where `_land3` differs from `_stillfield`, and also where it differs from
     `_edgefield` (3132 cells more here), since the model has neither option.
 - **(c) listlint passes on both builds,** and its selftest catches 20 faults on each.
+- **`check-fg.py`'s old paths are unchanged.** Run 90's capture 7 through int8m's own manifest (no `"stillland"`, stage
+  gfield) gives the same lines with the new and the old `check-fg.py`: `_stillfield` against `_edgefield` in 3132 cells
+  at 100.00% / 0.00%, and `gfield_model` 99.9730%. The synthetic selftest with the faults `gfield` and `stale` passes.
 - **`check-fg.py --selftest` with int24m's manifest** (run 62's drive-4 inputs, `--hdr`): the clean capture passes, its
   kernel variant line at 100.00% / 0.00% in 933 determined cells (render rows 1078 to 1109), and the faults `gfield` and
   `stale` fail `gfield`. Two faults are not caught: `ofodd` and `interp`. That is the capture set and window, not the
@@ -6522,9 +6527,20 @@ int24's manifest differs from int22's only in the field kernel's name and `"stil
 words are int22's.
 
 int24m's window is render x 832 to 1472 and y 960 to 1216 (display 1088 x 432 at (1376, 1600)). That is the largest
-`gfield,interp` window under the 220 MiB. 1152 x 288 (int8m's) needs 229.2 MiB, and 768 x 224 needs 220.2. Where
-`_land3` and `_stillfield` differ on the older drive captures' inputs (render rows 971 to 1207, columns 805 to 1462), it
-holds most of it: on capture 7, 1091 of the 1100 texels lie more than 93 render pixels inside it. `disocc` is not
+`gfield,interp` window under the 220 MiB. 1152 x 288 (int8m's) needs 229.2 MiB, and 768 x 224 needs 220.2. On the older
+drive captures' inputs (int8m's wider window), `_land3` and `_stillfield` differ in render rows 970 to 1207 and columns
+805 to 1462, and this window holds only part of that. Counted are the texels more than 93 render pixels inside it (the
+road's largest half vector seen, so that a cell's sources lie in the window):
+
+| capture | inside | of |
+|---|---|---|
+| run 90's 7 | 1091 | 1100 |
+| run 90's 6 | 696 | 1337 |
+| run 90's 4 | 0 (51 at 64 px) | 274 |
+| run 75's 1, 2, 3, 5 | 239, 188, 404, 582 | 251, 4453, 558, 708 |
+
+`check-fg.py` tells the two kernels apart only with at least 100 determined cells where they differ (`dm_min`). A capture
+with the vehicle lower or farther to a side may read "not told apart", which is said, not a failure. `disocc` is not
 captured, because with `FSR_PREVZ=6` `check-fg.py` judges it only with a capture of the kept image (`FSR_CAP=prevz`), for
 which there is no room.
 
