@@ -6364,3 +6364,172 @@ the owner drives:
 - what the list costs then.
 
 int22 stays the play build.
+
+## The plate's lower edge in a turn (FSR_STILLLAND)
+
+2026-12-04, PC only; not run on the console. The play build int22 still draws the lower corner of the followed pickup's
+licence plate wrong in fast turns: in run 90's HDR captures 6 and 7 (int8m, which has `FSR_STILLFIELD`) the generated
+plate's lower edge is stepped and a block of another shade sits below it ("2. The plate's lower rim and the road under
+it" under "The licence plate").
+
+### The diagnosis
+
+Stock `fi_game_motion_vector_field` scatters the road that comes out from under the vehicle half way into the vehicle's
+outline, with its current depth, which is nearer than the vehicle's rear. So the road's entry is written over the plate's
+lower edge. `FSR_STILLFIELD` (`ffx-stillfield.patch`) was made against exactly that. Here it misses for two reasons:
+
+- **(a) The still test looks at the wrong texel.** It asks whether the current frame shows a still thing at the target
+  texel. In a turn the vehicle slides on screen by about 0.1 of the road's motion (in captures 6 and 7 the plate moved
+  18 and 27 px a frame, the road below it 185 and 219). So at the target texel the current frame already shows road,
+  though the vehicle covers it half way.
+- **(b) The colour test is absolute.** The road counts as come out from behind the vehicle only where the previous frame
+  at the road's vector differs from it by more than 0.06 in a channel. In HDR a shadowed road and the dark underside of
+  the car differ by less.
+
+### The change (`ffx-stillland.patch`, `FSR_STILLLAND=1`, `2` or `3`)
+
+`ffx-stillland.patch` goes on top of `ffx-stillfield.patch`. The still thing it reasons about is the one this pixel's
+surface came out from behind: the current frame's texel at the place the surface had in the previous frame (the pixel
+moved by its vector), with that texel's half vector. It counts as still by `FSR_STILL`'s rule: its half vector is shorter
+than 0.15 of the pixel's and more than 4 render pixels different. `FFX_FRAMEINTERPOLATION_STILL_FIELD_LAND` holds two
+bits:
+
+- **Bit 1, a landing test (`StillFieldLands`).** No primary entry is written either on a target texel onto which a
+  still texel's own half vector lands (within a texel), if that texel is not clearly farther (view depth at most 1.25
+  times the pixel's). That keeps the half-way position of a thing that slides slowly on screen.
+- **Bit 2, a relative colour test.** Where the absolute test says the surface did not come out from behind, it still
+  counts as come out if the previous frame there looks more like the still thing now than like the surface: the
+  largest channel difference to the current frame at the place that part of the thing has moved to (by the thing's own
+  vector) is smaller than the one to the surface.
+
+`FSR_STILLLAND=3` is both bits; 1 and 2 are one bit each. Same bindings as the kernel without it. The kernels are
+`fi_game_motion_vector_field_edgefield_stillfield_land<k>`, and `..._land<k>_ov` with `FSR_OVCLEAN=1` (build.py's groups
+`fiefsl<k>` and `fiefsl<k>ov`). Without the define every shader preprocesses to the same text as before.
+
+### Measured on the PC (the prototype's numbers)
+
+All of this is from the PC, on one vehicle (the owner's pickup). The console's captures are from builds before int22, so
+int22's chain ran from the field on with the field recomputed in the window, and `FSR_PREVZ=6` read a stand-in kept
+image (the window's depth and vectors moved back along their vectors), since those captures hold none.
+
+- **Run 90's HDR captures**, mean error in 10-bit codes against the plate of both real frames moved half way:
+
+  | capture | plate, int22 -> `FSR_STILLLAND=3` | lowest third of the plate |
+  |---|---|---|
+  | 7 | 4.00 -> 3.73 | 5.43 -> 4.62 |
+  | 6 | 2.30 -> 2.23 | 4.81 -> 4.60 |
+
+- **Run 62's SDR drives** (whole inputs), mean error in codes:
+  - drive-4 (the plate 6.3 px a frame): the band across the plate's lower edge 4.57 -> 1.33, the lowest third 2.30 ->
+    0.61, the plate 3.40 -> 2.85;
+  - drive-1 (7.1 px): the band 11.39 -> 8.03, the lowest third 5.12 -> 2.74, the plate 4.02 -> 3.25;
+  - drives 2, 3, 5 and 6: unchanged, or within 0.07.
+- **Synthetic chase scenes with a true mid frame** (`out/keep/run89/tpv.py`; per shape three motions and three slides
+  of the vehicle). Pixels more than 24 codes off, summed over each shape's nine scenes:
+
+  | shape | int22 | `FSR_STILLLAND=3` |
+  |---|---|---|
+  | car | 105560 | 47399 |
+  | motorbike | 50466 | 27028 |
+  | truck | 274575 | 73617 |
+  | boat | 111820 | 63906 |
+
+- **On foot** nothing changes. h61, sh61, nf36, sh120 and shv60 are bit for bit as before. The pole passing the
+  character is a little better: pole61 184 pixels better and 1 worse by more than 24 codes, pole61n 127 and 1. Of run
+  69's on-foot captures, sky-r2 changes 84 pixels by more than 24 codes, sky-r1 14, run-1 4, and the railings, the beach
+  and the water none.
+- **Bit 1 does most of it.** On run 62 bit 1 alone gives bit 3's plate numbers on drives 1 and 4. Bit 2 alone changes
+  drives 2 and 3 a little: 137 and 3 pixels by more than 24 codes, the plate's means within 0.07. Of drive 2's 137, the 59
+  that move with the plate come nearer the reference in 57; the other 78 lie left of the plate, where nothing is judged.
+
+### Regressions and limits
+
+- **Up to 230 pixels a scene got worse by more than 24 codes**, mostly where the vehicle slides:
+  - boat-140-s6 230, an 8-row line along the hull's edge (display rows 1616 to 1623);
+  - truck-140-s6 100, car-60-sx 78, car-140-s6 73, truck-60-s6 45;
+  - every other scene 0 to 18.
+- **Run 62's drive-6 is a wash:** 159 pixels change by more than 24 codes. Of the 76 that move with the plate, 39 come
+  nearer the reference and 37 go farther (their error 16.9 -> 17.2); the other 83 lie beside the plate.
+- **Most of the error at the plate stays.** In capture 7 the plate is 3.73 codes off, and the lowest third 4.62.
+- **The evidence is thin.** One vehicle, a stand-in kept image, HDR captures of older builds with the field recomputed in
+  the window (entries scattered from outside it are missing), and synthetic scenes.
+- **lavapipe is not deterministic on some captures.** On four HDR captures (run 75's g4brm-2 and -4, run 76's z1m-4 and
+  -6) int22's own field kernel gave different fields in two lavapipe runs on the same inputs (461 to 4246 texels of the
+  window). On run 90's captures 6 and 7 and on run 75's 1 and 3 two runs agree. Not looked into.
+
+### The proofs (PC)
+
+- **(a) Without the define nothing changes.** int22's defines give int22's ELF again (436cd52b11a4) with the new
+  patch, groups and plumbing, and the same manifest and `lsfg_pipe_ft.h`. The patch applies with `ffx-ovclean.patch`
+  before or after it.
+- **(b) The kernels are the prototype's.** The plain kernels' SPIR-V (`_land1`, `_land2`, `_land3`) is byte for byte
+  the prototype's. On lavapipe, through `check-fg.py`'s `run_stage` on run 90's capture 7 and through `fichain` on the
+  synthetic car-60-s6, `_land3`, `_land3` again and `_land3_ov` give the prototype's field in all 2985984 texels.
+  `_land3_ov` ran on a chain recorded with `FSR_OVCLEAN`, with its marks and saves zero, so no box was involved.
+  `_stillfield_ov` equals `_stillfield` too. `_land3` differs from `_stillfield` in 1100 texels on capture 7 and 8312
+  on the scene.
+- **`check-fg.py`'s `field_variant` tells the two kernels apart.** Run 90's capture 7 was judged through int8m's
+  manifest with `"stillland": 3` and the stage gfield alone:
+  - as captured (the console ran `_stillfield`), FAIL: in the 1047 determined cells where `_land3` and `_stillfield`
+    differ (render rows 1070 to 1118), the console agrees with `_land3` in 0.00% and with `_stillfield` in 100.00%;
+  - with those cells set to the PC's `_land3` output, ok: 100.00% and 0.00%.
+  - Left out of `gfield_model` are the cells where `_land3` differs from `_stillfield`, and also where it differs from
+    `_edgefield` (3132 cells more here), since the model has neither option.
+- **(c) listlint passes on both builds,** and its selftest catches 20 faults on each.
+- **`check-fg.py --selftest` with int24m's manifest** (run 62's drive-4 inputs, `--hdr`): the clean capture passes, its
+  kernel variant line at 100.00% / 0.00% in 933 determined cells (render rows 1078 to 1109), and the faults `gfield` and
+  `stale` fail `gfield`. Two faults are not caught: `ofodd` and `interp`. That is the capture set and window, not the
+  kernel. `ofodd` is judged only on a capture of the optical flow, which int24m does not hold. `interp`'s fault adds three
+  codes in display rows 720 to 990 and columns 1280 to 1760, above the window (rows 1600 to 2032). Any build with this
+  window would show the same.
+
+### The cost (static figures, not measured)
+
+`kstats.py`:
+
+| kernel | VGPRs (before scheduling) | waves a SIMD | code bytes | instructions | VALU | VMEM | ACO latency | inverse throughput |
+|---|---|---|---|---|---|---|---|---|
+| `..._stillfield_ov` (int22) | 48 (33) | 16 | 5640 | 990 | 627 | 49 | 10023 | 1536 |
+| `..._stillfield_land3_ov` (int24) | 64 (40) | 16 | 6812 | 1229 | 788 | 59 | 12657 | 1795 |
+| `..._stillfield_land1_ov` | 64 (40) | 16 | 6720 | 1213 | 777 | 58 | 12011 | 1779 |
+| `..._stillfield_land2_ov` | 64 (39) | 16 | 5880 | 1040 | 666 | 51 | 10624 | 1609 |
+
+- **Every pixel** that writes a primary entry fetches one dilated vector more (at the place the surface had). With no
+  motion that is its own texel, already in the cache.
+- **The landing test** fetches a vector and a depth for each of the four bilinear targets. It runs only where the
+  surface came out from behind a still thing and the old still test did not hold, which on foot is almost nowhere.
+- **The relative colour test** samples the current frame once, only where the thing behind is still and the absolute
+  test said no.
+- **Occupancy does not change:** 16 waves a SIMD at 64 VGPRs.
+- **Estimate.** int23mp's profile (run 96) has the field pass at 0.52 ms standing and 0.76 turning. The static inverse
+  throughput is 17% higher, which as an upper bound gives +0.09 / +0.13 ms. Expected: about +0.03 to 0.09 ms standing
+  and +0.05 to 0.15 ms turning or driving.
+
+### Builds (out/; not run on the console)
+
+int24 is int22's defines plus `FSR_STILLLAND=3`. int22's defines are int18's plus `FSR_PXSPLIT=1 FSR_HUDCOARSE=1
+FSR_PLACE=1 FSR_PERF2=1 FSR_PERF3=1 FSR_CAP=pair` (its log's first line on the console). The blob files were restored
+after each build. The first log line ends `..., FSR_STILLFIELD=1, FSR_STILLLAND=3, ...`. Script:
+`out/keep/run97/build22.sh <name> [defines]`.
+
+| build | defines | sha256 (first 12) | list words | images | sequence |
+|---|---|---|---|---|---|
+| int22 (rebuilt) | int22's | 436cd52b11a4 | 2606 | 204.2 MiB | 208 MiB |
+| int24 | int22 + `FSR_STILLLAND=3` | 2438b9573eb0 | 2606 | 204.2 MiB | 208 MiB |
+| int24m | int24 + `FSR_CAP=pair,gfield,interp FSR_WIN=640x256 FSR_WINY=960` | cec3bb480737 | 3458 | 219.8 MiB | 222 MiB (a 256 MiB cut) |
+
+int24's manifest differs from int22's only in the field kernel's name and `"stillland": 3`. Its barrier plan and list
+words are int22's.
+
+int24m's window is render x 832 to 1472 and y 960 to 1216 (display 1088 x 432 at (1376, 1600)). That is the largest
+`gfield,interp` window under the 220 MiB. 1152 x 288 (int8m's) needs 229.2 MiB, and 768 x 224 needs 220.2. Where
+`_land3` and `_stillfield` differ on the older drive captures' inputs (render rows 971 to 1207, columns 805 to 1462), it
+holds most of it: on capture 7, 1091 of the 1100 texels lie more than 93 render pixels inside it. `disocc` is not
+captured, because with `FSR_PREVZ=6` `check-fg.py` judges it only with a capture of the kept image (`FSR_CAP=prevz`), for
+which there is no room.
+
+To judge an int24m capture taken while driving in a turn, use `fsr_cap_norebuild`:
+`LSFG_FSR_DIR=out/fsr-int24m tools/fsr/check-fg.py <capture folder> out/fsrtest_int24m_manifest.json --hdr` in the
+`ps5fg-shaders` image. For `gfield`, the kernel variant line must say the console agrees with `..._land3` in at least
+90% of at least 100 determined cells. On foot, or where the vehicle does not slide, the two kernels do not differ:
+"not told apart".
