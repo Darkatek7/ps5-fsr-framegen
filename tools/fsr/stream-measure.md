@@ -5603,6 +5603,17 @@ per cent softer than both real frames around it (every chain, stock included).
   the pixels more than 8 codes off, the shift that best fits the reference, and the same in a 12-px ring and in a band
   24 px high across its lower edge. The scripts are in `out/keep/run96/plate/scripts/` (not in the repository).
 
+**Position and mean light.** No chain moves the plate. At the console's spacing every generated plate sits within 0.6 px
+of the half-way reference: the drives' A and B pairs within 0.05 px (SDR and PQ), run 62's six pairs within 0.56 px, the
+fifteen HDR windows within 0.51 px (their reference from a shift search 40 px wide, for the three fastest). Its mean
+light there: int17 and FSR_LIGHTMV within 1.2 codes of the reference on run 62's pairs, the console's builds within 1.4
+in fourteen HDR windows; off where part 2 acts: run 75's capture 2 -6.7 codes, on drives 1 and 4 stock -2.0 and -2.7, g1
+-5.1 and -7.9, int17 without `FSR_STILLFIELD` -3.4 and -10.2. In the F pairs every chain alike is off the truth by what
+the game's own motion does between the three frames: d02's plate 1.65 px to the left (horizontally it moved 1.1 px from
+k-1 to k and 4.4 px from k to k+1, so k is not half way), d01 and d03 within 0.1 px; the mean light within 2 codes
+(int17 -3.2 on d03, the slide's bars; with FSR_LIGHTMV -1.9, stock -1.8). So the flicker is not the plate jumping, nor
+the whole plate brightening: it is parts of it (1 to 3 below) changing from frame to frame.
+
 ### 1. Light that "stands still" on the plate
 
 `light.comp`'s 16 x 16 block light and `pxl_mean`'s 4 x 4 means are fixed on the screen. A plate that moves a few to
@@ -5726,12 +5737,13 @@ within ±6). In the lab's smaller regions the largest loss is 56 / 4 at foot-h20
 
 The 31 console captures without a truth (`cap-run38-*`, `cap-run52-*`, `cap-run62-*`, `cap-run69-*`, all 8-bit), int17
 against int17 + FSR_LIGHTMV: 150 to 41681 pixels a frame change by more than 2 codes, 39 to 18325 by more than 8 (the
-still railing 39, the slow turn 47, the drives 570 to 4643). Where most change (`cap_changes.png`) the pixel's own
-vector is short: a strand of hair against a door, an arm against a dark wall, foliage above the edge of a box while
-walking, the strip beside a still character's nose at a fast turn. There int17's light rules (the slide, `pxl_apply`'s
-step) left speckles and stepped bars, and FSR_LIGHTMV leaves FSR's blend; by eye the same or cleaner in each, worse in
-none looked at. The largest counts of run 38's in4 and run 62's drive 5 lie on the HUD, which the lab's chain
-interpolates as scene (no layer; on the console `FSR_HUD=layer` leaves it alone).
+still railing 39, the slow turn 47, the drives 570 to 4643). By construction it changes only pixels whose own vector is
+under 32 px. Where most change (`cap_changes.png`, the densest 64 x 64 tile of eight captures): a strand of hair against
+a door, an arm against a dark wall, foliage above the edge of a box while walking, the strip beside a still character's
+nose at a fast turn. There int17's light rules (the slide, `pxl_apply`'s step) left speckles and stepped bars, and
+FSR_LIGHTMV leaves FSR's blend; by eye the same or cleaner in each of the eight tiles, worse in none. The densest tiles
+of run 38's in4 and run 62's drive 5 lie on the HUD, which the lab's chain interpolates as scene (no layer; on the
+console `FSR_HUD=layer` leaves it alone).
 
 ### Builds (out/ of the worktree, not run on the console)
 
@@ -5742,11 +5754,15 @@ interpolates as scene (no layer; on the console `FSR_HUD=layer` leaves it alone)
   `pxl_apply_rgb_hud_ov_mv`, listlint ok (20 faults injected, each caught). `out/lpz_framegen_fsrtest_int20lmv.elf`,
   `out/fsrtest_int20lmv_manifest.json`, kernels `out/fsr-int20lmv/`.
 - The kernels the lab scored (`fi_interpolate_lightz_slide_mv`, `pxl_apply_band_mv` of the tuning build) are the merged
-  tree's, SPIR-V byte for byte. The cheaper forms the console runs compute what the unsplit `_mv` kernels compute:
-  `check-same.py pxsplit` (18 fuzz cases, tri-tri-d03 and cap-run52-walk) and `hudcoarse` (the same two scenes, the
-  chain's HUD and one more) with `LSFG_FSR_DIR` on a copy of int20lmv's kernels where each `_mv` kernel stands under the
-  name the check runs, IDENTICAL in every case (the step rule changed 0 to 104 pixels in the 8-px fuzz cases, 3.4
-  million in the fuzz). `check-fg.py`'s path with `lightmv` has not judged a capture.
+  tree's, SPIR-V byte for byte. Run with `LSFG_FSR_DIR` on a copy of int20lmv's kernels where each `_mv` kernel stands
+  under the name the check runs, `check-same.py pxsplit` (18 fuzz cases, tri-tri-d03 and cap-run52-walk) shows the
+  console's split `pxl_apply_rgb_hud_ov_mv` and `pxl_band_hud_ov` equal to `pxl_apply_band_hud_ov_mv`, and `hudcoarse`
+  (the same two scenes, the chain's HUD and one more) `fi_interpolate_hudfall_lightz_slide_mv_hc` behind `hud_coarse`
+  equal to `fi_interpolate_hudfall_lightz_slide_mv`: IDENTICAL in every case (the step rule changed 0 to 104 pixels in
+  the 8-px fuzz cases, 3.4 million in the fuzz). Those two `fi_interpolate` kernels are the PC's, without the atlas, as
+  in int20's own proof; the console runs the `_atlas_` ones. `check-fg.py`'s path with `lightmv` has not judged a
+  capture; on int20lmv's manifest its record and chain options both name it and the kernels they record are in the
+  build's folder.
 
 ### What is left, and what it would need
 
