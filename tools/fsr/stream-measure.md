@@ -5722,7 +5722,16 @@ foot-d43); better on foot where content moves slowly (tri-tri-foot1 -1341 / -561
 / -660, foot-h20 -341 / -468); worse by at most 69 / 7 (foot-h61-composed-plain +69 / -58,
 chase-car-60-s0-composed-plain +43 / -50, chase-truck-60-sx-composed-plain +40 / +1, night-car-60 +14 / 0, the others
 within ±6). In the lab's smaller regions the largest loss is 56 / 4 at foot-h20's fence edge (its mean error lower) and
-46 / 0 in chase-car-60-s0-composed- plain's shadow. Summed over the 46 scenes: -5462 / -3054.
+46 / 0 in chase-car-60-s0-composed-plain's shadow. Summed over the 46 scenes: -5462 / -3054.
+
+The 31 console captures without a truth (`cap-run38-*`, `cap-run52-*`, `cap-run62-*`, `cap-run69-*`, all 8-bit), int17
+against int17 + FSR_LIGHTMV: 150 to 41681 pixels a frame change by more than 2 codes, 39 to 18325 by more than 8 (the
+still railing 39, the slow turn 47, the drives 570 to 4643). Where most change (`cap_changes.png`) the pixel's own
+vector is short: a strand of hair against a door, an arm against a dark wall, foliage above the edge of a box while
+walking, the strip beside a still character's nose at a fast turn. There int17's light rules (the slide, `pxl_apply`'s
+step) left speckles and stepped bars, and FSR_LIGHTMV leaves FSR's blend; by eye the same or cleaner in each, worse in
+none looked at. The largest counts of run 38's in4 and run 62's drive 5 lie on the HUD, which the lab's chain
+interpolates as scene (no layer; on the console `FSR_HUD=layer` leaves it alone).
 
 ### Builds (out/ of the worktree, not run on the console)
 
