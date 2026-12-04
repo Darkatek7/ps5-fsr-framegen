@@ -5767,6 +5767,17 @@ crawling; on the drives it moves 180 to 400 px a frame. With the ramp 12:24 (`ou
 chase-truck-30-sx equal int17 in every region and chase-car-12-s0 is as with 16:32; on d03's plate it keeps more of the
 bars (F 5.79 against 5.32, int17 6.17).
 
+In PQ the cost is the same (chase-car-12-s0 through `bin/lab convert pq`: the shadow's pixels over 8 codes int17 2283,
+FSR_LIGHTMV 8094, stock 13354). **The step rule carries the slow road, the slide does not:** on chase-car-12-s0 int17
+without the slide is int17 (the shadow 1144 / 41 against 1160 / 39; in PQ 2283 both), without `pxl_apply` it is
+FSR_LIGHTMV (5001 / 769; PQ 7856). So the ramp on the slide alone (`out/var-slideonly`: the `_mv` `fi_interpolate`,
+`pxl_apply` without the ramp) costs nothing there: chase-car-24-s0 9552 / 3705 in the whole frame (int17 9571 / 3709),
+chase-truck-30-sx 43880 / 12484 (43825 / 12537), chase-car-12-s0 in SDR and PQ as int17 without the slide. At the plate
+it keeps the slide's share: d03 F rms 6.02 (FSR_LIGHTMV 6.04, int17 11.49), d02 F 12.92 (12.80, 14.80), and in HDR all
+of the bar (run 90's variant test is `fi_interpolate`'s). It leaves `pxl_apply`'s spots at the console's spacing: d03 A
+54 plate pixels over 8 codes (FSR_LIGHTMV 8, int17 108), d02 B 7 (0, 7). Not built as a define, and not scored on the
+other 46 scenes.
+
 ### Builds (out/ of the worktree, not run on the console)
 
 - int18 rebuilt from the tree with FSR_LIGHTMV wired in (not set): `d862d6cfabc7...`, int18 byte for byte; the normal
@@ -5825,18 +5836,22 @@ chain: 226.2 MiB with `pair,pxl`). Manifests `out/fsrtest_<build>_manifest.json`
   int22plate's (or int22lmvm's) for `fi_interpolate`'s picture and the kernel comparison. If it is still there, the
   lever run 92 found is a rejection of the previous frame there (its oracle on capture 7); `FSR_STILLFIELD` in a form
   for turns was tried ("In a turn") and fired on the road. Whole-frame captures (`FSR_SEQ=in` or `tri`) of such a drive
-  would make it a lab scene. - **The softness** (part 3) is stock FSR's. A sharper colour fetch in `fi_interpolate` (a 4
-  x 4 Catmull-Rom on both frames in place of one bilinear tap each, on a pass of 2.1 to 2.7 ms), or a sharpening of the
-  generated frame where FSR keeps both samples (LPZ's `rcas.comp`, FSR 1's RCAS, already sharpens MihawkGen's frames),
-  aimed at the mean sharpness of the two real frames. Neither is built or measured. - **FSR_LIGHTMV is a trade, not a
-  default.** In HDR it removes a thin bar at the plate's edge in some generated frames (1 to 2% of the plate in run 90's
-  captures) and leaves parts 2 and 3 as they are. Where the road under the vehicle moves less than 32 px a frame
-  (starting, stopping, crawling) it gives back part of int17's cure of the still shadow: at 12 px the shadow's pixels
-  over 8 codes four times int17's, still a third of stock's. In SDR, and for a plate in a dark recess as on the lab's
-  car, it removes most of what the light rules did to the plate. Its cost on the GPU: the same registers (64 VGPRs), 24
-  and 44 bytes more code in `fi_interpolate` and `pxl_apply`, no binding and no list word more; not measured, and not
-  run on the console. - One vehicle with a truth (the lab's car, three triples) and one with console pairs (the pickup,
-  six SDR pairs and fifteen HDR windows).
+  would make it a lab scene.
+- **The softness** (part 3) is stock FSR's. A sharper colour fetch in `fi_interpolate` (a 4 x 4 Catmull-Rom on both
+  frames in place of one bilinear tap each, on a pass of 2.1 to 2.7 ms), or a sharpening of the generated frame where
+  FSR keeps both samples (LPZ's `rcas.comp`, FSR 1's RCAS, already sharpens MihawkGen's frames), aimed at the mean
+  sharpness of the two real frames. Neither is built or measured.
+- **FSR_LIGHTMV is a trade, not a default.** In HDR it removes a thin bar at the plate's edge in some generated frames
+  (1 to 2% of the plate in run 90's captures) and leaves parts 2 and 3 as they are. Where the road under the vehicle
+  moves less than 32 px a frame (starting, stopping, crawling) it gives back part of int17's cure of the still shadow:
+  at 12 px the shadow's pixels over 8 codes four times int17's, still a third of stock's, in SDR and in PQ. In SDR, and
+  for a plate in a dark recess as on the lab's car, it removes most of what the light rules did to the plate. Its cost
+  on the GPU: the same registers (64 VGPRs), 24 and 44 bytes more code in `fi_interpolate` and `pxl_apply`, no binding
+  and no list word more; not measured, and not run on the console. The next candidate is the ramp on the slide alone
+  ("Scored in the lab"): in the lab it keeps the HDR gain and costs nothing on the slow roads; it needs its define
+  (`fichain.py`, `sequence.py`: `fi_interpolate*_mv` with `pxl_apply` as it is) and a run over every scene.
+- One vehicle with a truth (the lab's car, three triples) and one with console pairs (the pickup, six SDR pairs and
+  fifteen HDR windows).
 
 ## Cheaper place passes (FSR_PERF3=1)
 
