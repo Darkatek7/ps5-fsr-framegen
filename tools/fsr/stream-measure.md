@@ -5619,10 +5619,16 @@ Why this is exact:
   (`!o1 && (s1 || !o2 && (s2 || ...))`). That is what the old loop finds, from the same expressions.
 - **(6) first.** The HUD texel and both depths are fetched together after the zone. The kernel returns where (6)'s
   factor 1 - ramp(dz) is 0.
-  - The test is written `== 0`, so a NaN goes on, as w * NaN did in the old kernel.
   - The factor is still multiplied into w where (6) stood, so w is the same product in the same order.
   - In the old kernel w (in [0, 1] for finite block light) times 0 returned too. The block light `pxl_place_mean`
     writes is finite, at most about 5.3 in HDR.
+  - With finite block light and finite depth no NaN arrives here (the depth goes through `max(z, 1e-9)` before its
+    log). The kernels still agree where one would.
+    - The early test is written `== 0` (`v_cmpx_neq`), so a NaN factor goes on.
+    - The old kernel compiled its w tests after (5) and (6) as `0 < w5` (a NaN returns) and `!(0 >= w6)` (a NaN goes
+      on).
+    - The new kernel fuses the two into `0 < min(w5, w6)`. `v_min_f32` returns the other operand when one is NaN, so
+      a NaN factor alone goes on and a NaN w5 returns, as before.
 - **(2) to (5).** Their five 16 x 16 light reads go out in one batch with the mask, with no branch around them.
 
 lavapipe runs the SPIR-V and cannot show how RADV fuses or reorders, so the float operations of the old and the new
@@ -5650,6 +5656,8 @@ listing were compared as well:
 - **Lab scenes:** int18's chain with `FSR_PLACE=1` (its synthetic HUD, kept coverage and LPZ's box) ran on 28 scenes.
   The inputs it gave `pxl_place_mean_hud` and `pxl_place_hud` then went through both kernel pairs; the pair without
   the HUD took the same inputs.
+  - Run one 4K scene per process: each takes about 0.86 GB, and one process over twelve grew past a 3 GB container
+    limit.
   - Run 62's six drives, and the three tri drives in SDR and in their PQ versions in HDR: 73094 to 1324060 pixels
     relit a scene.
   - Five synthetic chases: car, truck, bike, boat, and the car in a turn. 0 to 24551 relit.
@@ -5695,7 +5703,7 @@ What decides the cost is the chains of waits. Memory round trips per pixel, read
 | short vector (standing) | 5 (the field, then four places in a row) | 1 |
 | (1) holds nowhere (turning, most pixels) | 2 to 5 | 2 |
 | (1) holds and (6) returns (beside the character on foot) | 7 to 12 | 3 |
-| relit | 9 to 12 | 6 |
+| relit | 8 to 13 (at least one of (3)'s light batches) | 6 |
 
 | | `pxl_place_mean_hud` | `pxl_place_mean_hud_fast` |
 |---|---|---|
@@ -5711,7 +5719,7 @@ the memory's rate. That is its floor.
 | `pxl_place_hud` (the field, the vectors and the depth read about once) | 0.39 ms | 0.15 to 0.25 ms |
 
 Together that saves perhaps 0.35 to 0.55 ms a list on foot. When driving, where the rule acts, a relit pixel takes 6
-round trips in place of 9 to 12.
+round trips in place of 8 to 13.
 
 ### Builds (out/ of the worktree, not run on the console)
 
@@ -5727,7 +5735,8 @@ Reading int22p's profile on the console:
 
 - int22p differs from int20p (run 96) by `FSR_PERF2=1` too, so its list total measures the two options together.
 - With `FSR_BARRIER=lean` the profile's clocks of one barrier group overlap. The two place passes can still be compared
-  with int20p's pass by pass: each has a barrier of its own after it.
+  with int20p's pass by pass: the barrier plan is int20's, with a lean barrier after each of them in every history
+  variant.
 
 int22mp's stages `placemean` and `place` show whether the console's `_fast` kernels equal the PC's old ones
 (`check-fg.py`, as for int20m).

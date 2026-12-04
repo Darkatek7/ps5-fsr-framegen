@@ -36,7 +36,9 @@ Subjects (the old pass -> the new passes):
             texel, filled with a pattern first) and then the output of both applies on the old block light. --fuzz cases
             at 1920 x 1080 and 1000 x 604 (six kinds in turn: field motion up to 8, 60, 250 and 700 px, the whole vector
             at the early return's bound, a followed vehicle with its depth on both sides of (6)'s bounds), SDR and HDR in
-            turn (LPZ's UI word 2), with and without the HUD; --scenes through int18's chain with FSR_PLACE=1
+            turn (LPZ's UI word 2), with and without the HUD; --scenes through int18's chain with FSR_PLACE=1, both
+            pairs on the inputs it gave the _hud pair (a 4K scene takes about 0.86 GB: one scene a process under a
+            memory limit, since one process over many grows)
 
 Inputs:
   --fuzz N    N random cases per kernel variant at 1920 x 1080 (render 1152 x 648), SDR and HDR alternately: frames of
