@@ -5791,7 +5791,8 @@ turns of the same stick are not the same picture. One capture at a fast turn: `p
 by the rule), `place` ok (518488 pixels, every one equal), the rule firing on none of them, so only its early returns
 were compared there. What would cut the mean pass further is not computing it where no pixel's zone and depth test can
 need it (a map of the blocks the apply reads, from a pass of the apply's first tests); that changes `place4` and
-`place16` outside those blocks, so it is not an exact swap and is not built.
+`place16` outside those blocks, so it is not an exact swap of the pass (the picture stays the same): built since as
+`FSR_PLACEGATE=1`, "Only the blocks the apply reads" below.
 
 **Frame generation on and off in one session** (int22mp, run 88's method, the same place by day; on first, then
 `fsr_copy_off`, which sets the kill switch, so a second on phase needs the payload again). Lines wholly inside a part:
@@ -5804,3 +5805,233 @@ need it (a map of the blocks the apply reads, from a pass of the apply's first t
 Standing the list costs the game nothing measurable, as in run 88; turning it costs about 1.3 ms a frame, where int7
 cost 2.2 (run 88: 35.6 against 33.4 ms). int22's list is the cheapest of the combined builds so far, and the game is
 still at its budget while the camera turns.
+
+## Only the blocks the apply reads (FSR_PLACEGATE=1)
+
+2026-12-04, PC only. In run 96 (int22mp, HDR, on foot) `pxl_place_mean_hud_fast` took 0.636 ms a list standing and 0.645
+turning, `pxl_place_hud_fast` 0.105 and 0.282. On foot the rule almost never acts, yet the mean pass computes all 32400
+16 x 16 blocks of a 4K frame, and its cost is its reads (three frames, the vectors and the kept HUD coverage). The apply
+reads the block light only at a pixel that passes its first tests, and then only in a few blocks around it.
+`FSR_PLACEGATE=1` (with `FSR_PERF3=1`) computes the block light only in those blocks, and runs the apply only there.
+The final picture is the same bit for bit; the block light outside those blocks is not.
+
+### The passes
+
+- **`pxl_place_need[_hud]`** (`pxl_place.comp`'s `PLACE_NEED`) runs before the mean pass, after a `vg_clear` of its
+  bitmap. One group of 16 x 16 threads covers one display block.
+  - Each pixel runs the apply's own first tests, each loosened (below): a field entry, the bound on |v|, the zone (1),
+    the HUD layer and (6).
+  - Where a pixel passes, the pass marks every 16 x 16 block the apply's light reads can touch:
+    - light16's 2 x 2 texels at x;
+    - at x + f and at x - f, where neither lies off screen;
+    - at x + v and at x - v, each where it lies on screen;
+    - the blocks of light4's 2 x 2 texels at x. These lie inside light16's at x (proven below); they are marked anyway.
+  - A 2 x 2 read is marked whole: a texel of weight 0 still enters LIGHT's mix and its maximum over w.
+  - The marks go into a bitmap of the whole grid in LDS first. Each wave marks a word once (the wave's smallest word,
+    with the OR of the bits of the lanes on it; a lane on another word alone). Then every word that is not 0 goes into
+    the list's bitmap by one atomic OR.
+- **`pxl_place_mean[_hud]_gate`**: the `_fast` kernel, and a group whose block's bit is clear returns before it reads
+  anything (one scalar load of the word).
+- **`pxl_place[_hud]_gate`**: the `_fast` kernel, and a group of 8 x 8 pixels (it lies inside one 16 x 16 block) returns
+  where its block's bit is clear.
+- **The bitmap:** bit x & 31 of word y * 8 + (x >> 5), 8 words a row, up to 136 rows (a display up to 4096 x 2176). As a
+  linear R32UI image of rows of 64 words, as a capture copies it: 17 rows at 4K, 4352 bytes.
+  - It lies in F1[0]'s memory, which `FSR_OF=lite` and `lite2` never touch (level 0's search and level 1's scale into
+    F1[0] do not run). The passes bind F1[0]'s entry raw; a linear R32UI entry over the same memory is what a capture
+    copies. Its `vg_clear` zeroes the first 1536 words (three rows of 512; the kernel's bound is its push constants).
+  - In int23's and int23mp's six lists (HDR and SDR, decoded by listlint's own reader) only these touch F1[0]'s memory:
+    the bitmap's clear, the need pass, the gated mean and apply (in int23mp also their second runs in the capture
+    section) and int23mp's capture copy of the bitmap. No pass of the optical flow binds it.
+  - With another `FSR_OF` it is an image of its own (64 KiB). int23mp's build would then need 64 KiB more than the
+    220 MiB its cut holds: int22mp had exactly 64 KiB left, and the capture adds 64 KiB.
+- **What the unmarked blocks hold:** whatever lies in that memory. In int23 `place4` and `place16` share `pxl_mean`'s
+  memory, so those are this list's `pxl_mean` texels. No pixel the apply writes reads them.
+- **Barriers** (`FSR_BARRIER=lean`): the clear, the need pass, the mean pass and the apply each end with a lean barrier in
+  every history variant. `access.py` reads the need pass's atomics as read-write. listlint is clean.
+- `fichain.py` records the clear and the need pass and binds `place_need` to the mean pass and the apply, but keeps their
+  old kernels. `check-fg.py` judges the console's gated passes against those (below).
+- Without `FSR_PLACEGATE=1` every build is byte for byte what it was: int22 rebuilt gives 436cd52b11a4.
+
+### Why the picture is the same
+
+1. **A pixel the apply writes passes the need pass.** The apply writes only past (6). Each of its tests up to there is
+   loosened in the need pass:
+   - the bound at 1.3 (the apply's 1.25);
+   - (1) with STILL 1% larger and APART 1% smaller. The test is evaluated at every place k where no earlier place lies
+     surely off screen (0.01 px beyond the edge), not only at the first place where it holds: a loosened test can hold
+     at an earlier place than the apply's. The apply's place is among them;
+   - (6) at each such place: the apply returns only where dz >= 0.3, the need pass where dz >= 0.303 (a NaN goes on in
+     both);
+   - the HUD layer's threshold 1% higher.
+
+   The margins are 1 to 4%; the two kernels' roundings of the lengths, the products and the logs are a few float steps
+   (under 1e-6 relative). The places' render texels come from the same float operations in both listings: x + f an
+   add, x + 2f exact, x + 3f `v_fmamk_f32` and x + 4f `v_fma_f32` with 4.0 in both.
+2. **The marks cover the reads.** The read positions are the apply's expressions (x + f is one add, x + v one fused or
+   unfused add of an exact 2f: the same float either way), so each mark is the apply's 2 x 2 window exactly. The
+   off-screen tests are looser than the apply's (`off_surely` is false wherever `off` is).
+3. **Two facts proven for every pixel coordinate** of the sizes used (604, 1000, 1080, 1920, 2160, 3840 along an axis):
+   - light4's 2 x 2 at x lie in the 16 x 16 blocks of light16's 2 x 2 at x;
+   - x's own block is one of light16's 2 x 2 at x, and the window lies inside the grid.
+4. So the gated mean pass computes every block a pixel past (6) reads. A pixel before (6) reads no block light. A
+   group whose block's bit is clear has no pixel past (6), since every such pixel marks its own block.
+
+What lavapipe cannot show: how RADV rounds the loosened tests. The margins are there for that.
+
+### The proof (`tools/fsr/check-same.py placegate`, lavapipe)
+
+The ungated chain (`pxl_place_mean*_fast`, `pxl_place*_fast`) against the gated one (`pxl_place_need*`, then
+`pxl_place_mean*_gate` and `pxl_place*_gate`).
+
+- The gated mean runs twice, its images first filled with what an unmarked block may hold:
+  - NaN, +-65504 and the flag w set, by texel;
+  - finite lights from -4 to 1.5 with w = 0, as the pass writes them.
+- Compared: the final picture of both chains, every pixel; the marked blocks of `place4` and `place16`.
+- **The blocks the apply really reads** at the pixels past (6) are checked against the bitmap. Trace kernels
+  (`pxl_place[_hud]_fast` storing a mark right after (6)) give lavapipe's own pixels past (6); their windows are computed
+  with the kernel's float operations.
+
+Results:
+
+- **Window proofs:** hold at every coordinate.
+- **Fuzz:** placefast's inputs (the same seeds), 18 cases for each kernel set, 12 at 1920 x 1080 and 1000 x 604 and 6 at
+  3840 x 2160.
+  - The kinds in turn: motion up to 8, 60, 250 and 700 px; the whole vector at the bound; a followed vehicle with its
+    depth on both sides of (6)'s bounds.
+  - SDR and HDR in turn; the HUD layer and kept coverage with texels on both sides of their thresholds.
+  - Results:
+    - 36 cases, every picture equal and every read block marked.
+    - 4556948 pixels relit and 9977966 past (6), as in placefast.
+    - 123282 blocks read, 126676 marked, of 515448.
+- **Lab scenes:** int18's chain with `FSR_PLACE=1` on 30 scenes, both kernel sets on its inputs, every picture
+  equal and every read block marked:
+
+  | scene | | relit | past (6) | blocks read / marked (HUD kernels) | without the HUD layer |
+  |---|---|---|---|---|---|
+  | run 62's drive-1 to drive-6 | SDR | 73094 to 193130 | 643274 to 1851566 | 5286 / 5327 to 13105 / 13165 | within 0.8% of those |
+  | tri-d01, tri-d02, tri-d03 | SDR | 193003 to 1249796 | 803714 to 3330122 | 10760 / 10923 to 20604 / 20794 | within 1% |
+  | the same in PQ | HDR | 251589 to 1324060 | 803987 to 3331700 | 10758 / 10920 to 20608 / 20797 | within 1% |
+  | chases: car, truck, bike, boat | SDR | 1335 to 24551 | 70175 to 266776 | 683 / 683 to 2365 / 2365 | the same |
+  | the car in a turn (t36), nights (run 93's, SDR and HDR; night-car-60) | both | 0 | 0 | 0 / 0 | the same |
+  | on foot: h61, nf36, walk | SDR | 0 | 0 | 0 / 0 | the same |
+  | on foot: tri-foot1, run 69's sky-r2 and railing-1, run 52's strafe-r | SDR | 0 to 426 | 19 to 15308 | 55 / 64 to 996 / 998 | the same |
+
+  Of the 32400 blocks of a 4K frame the drives mark 16 to 64% (tri-d01 the most), the chases 2 to 7%, the scenes on foot
+  0 to 3%. The marks exceed the blocks read by under 2%.
+
+- **Negative controls** (`--neg`, on the fuzz cases at 1000 x 604): thirteen, twelve kernels with one change each and
+  the missing clear; twelve caught, light4's mark not, as proven. A kernel control must make the picture differ or leave
+  a read block unmarked.
+  - Caught:
+    - each of light16's five marks dropped (x, x + f, x - f, x + v, x - v);
+    - every 2 x 2 mark shrunk to its upper row;
+    - every 2 x 2 mark shrunk to its left column;
+    - the zone's still test 1% tighter than the apply's;
+    - the bound at 1.0 (on only from |v| max(rs) 8, where the apply goes on from 6.4 and (1) holds from 6.96);
+    - the apply's group gate on the block half a block on;
+    - the mean's gate on the next block's bit.
+  - Not caught, as proven: light4's mark dropped.
+  - The list without the bitmap's clear (the second of two cases on the first's bitmap) is caught at the bitmap: it
+    differs from the second case's own. A missing clear only adds bits, so the picture cannot show it; it would cost the
+    gain, not the picture. `vg_clear` is bounded by its push constants (512 x 3 words), so its one group row clears
+    exactly those three rows.
+
+### check-fg.py
+
+- **Stage `placeneed`.** The bitmap (item `placeneed`, whole) is captured with the place stages, and the stage is judged
+  whenever `place` is.
+  - It runs `pxl_place_need_strict`, a PC-only kernel: the apply's first tests as the apply runs them, with its
+    thresholds, (6) only at the first place where (1) holds. The console's need pass is 1% looser and tests (6) at every
+    place, so the PC's bitmap lies inside the console's whatever the two round. Like the place stages it runs without the
+    HUD layer, so it holds where the window has no HUD.
+  - Its field entries are cleared at every render texel one of whose display pixels the capture does not determine
+    (`placeneed_alive`: the field, then the dilated vectors and depths at the places up to the zone, a place within
+    0.01 px of a texel's edge read on both sides, the walk ending at a place only where (1) holds there by a margin, and
+    only a pixel beyond the screen). So its bits come from determined pixels alone.
+  - A first form walked as the console's need pass does (every place, the apply's thresholds). On run 62's drive-4
+    through int23mp's window it marked nothing: below a vehicle the walk goes on past it and out of the window, so every
+    pixel where the rule fires was undetermined.
+  - Rule `needbits`: every block it marks must be marked on the console. The console may mark more: pixels outside the
+    window mark blocks inside it.
+  - No block marked by the PC: inconclusive. On foot the rule never acts, so an on-foot capture can show only that the
+    passes ran. **The gate's proof on the console needs a capture while driving, so it needs the owner.**
+- **`placemean`** compares only the blocks the captured bitmap marks.
+- **`place`** runs `pxl_place_gate` on the captured bitmap, as the console ran it.
+- **Self-test** (`FG_PLACEGATE=1`): the simulated console runs the gated passes on block light filled first with finite
+  lights. The synthetic scene then has small patches that stand still on screen at the background's depth, so that
+  blocks are marked (295 by the PC, 418 on the simulated console). A new fault, 40% of the bitmap's set bits cleared after
+  the need pass, must fail `placeneed` only.
+
+- **Results:**
+  - The synthetic self-test, SDR and `--hdr`: the clean capture passes every stage, each of the 17 faults fails its own
+    stage and only that (`placemean` and the flag fault `placemean`, `place` `place`, `placeneed` `placeneed`).
+  - Run 62's drive-4 (an SDR `in` capture) through int23mp's manifest, SDR and `--hdr` (its frames as PQ codes), with the
+    faults `placemean`, `placeflag`, `place` and `placeneed`: the clean capture passes, each fault fails its own stage
+    and only that.
+    - `placeneed`: the PC marks 2792 blocks (2791 in HDR), the simulated console 13213 (40.8% of the grid), none of the
+      PC's missing.
+    - `placemean`: 41276 of the 41756 determined `place4` blocks marked, every compared one by the rule.
+    - `place`: 575708 pixels compared, every one equal; the rule changed 123250 of them (252932 in HDR) on both sides,
+      so the gated apply was judged where it acts.
+  - With the gate off (int22's options: the synthetic self-test, and drive-4 through int22mp's manifest) every stage
+    passes and each fault fails its own stage, as before.
+
+### What it should save (estimates from the kernels, not measured)
+
+`kstats.py` (ACO's figures, every block counted once):
+
+| kernel | VGPRs (before scheduling) | waves a SIMD | code bytes | instructions | VALU | VMEM | ACO latency |
+|---|---|---|---|---|---|---|---|
+| `pxl_place_mean_hud_fast` | 64 (17) | 16 | 2852 | 501 | 330 | 7 | 1319 |
+| `pxl_place_mean_hud_gate` | 64 (17) | 16 | 2896 | 510 | 330 | 7 | 1058 |
+| `pxl_place_hud_fast` | 64 (40) | 16 | 3964 | 734 | 550 | 37 | 1192 |
+| `pxl_place_hud_gate` | 64 (40) | 16 | 4016 | 745 | 550 | 37 | 994 |
+| `pxl_place_need_hud` | 64 (43) | 16 | 8284 | 1459 | 943 | 13 | 2455 |
+
+The need kernel's code is large, but most of it is the marks, which a wave runs only where one of its pixels passes.
+
+Memory round trips a pixel:
+
+| path | `pxl_place_need_hud` | `pxl_place_hud_fast` |
+|---|---|---|
+| no field entry, or the bound (standing) | 1 | 1 |
+| (1) holds nowhere (turning, most pixels) | 2 | 2 |
+| (1) holds somewhere | 3, then the marks in LDS | 3 (6 where relit) |
+
+- **The gated passes** add one scalar load of the bitmap's word before anything else. A group whose bit is clear does
+  only that.
+- **The need pass** has two LDS barriers. A group zeroes and scans 1080 words of LDS at 4K, about 4 per thread each
+  way. The zeroing is issued while the field's fetch is in flight.
+- **The atomics** are one per non-zero word a group, without return.
+
+| | int22 (measured, run 96) | `FSR_PLACEGATE=1` (estimated) |
+|---|---|---|
+| on foot, standing | mean 0.636 + apply 0.105 = 0.74 ms | need about 0.1 + gated mean and apply about 0.03 each = 0.16 ms |
+| on foot, turning | 0.645 + 0.282 = 0.93 ms | need about 0.25 + 0.06 = 0.31 ms |
+| driving (lab drives: 16 to 64% of the blocks marked) | 0.93 ms and more where relit | from about 0.5 to about the same |
+
+- On foot (0 to 3% of the blocks marked) that saves about 0.6 ms a list.
+- While driving the gain shrinks with the marked share. At 64% the mean pass still costs about 0.4 ms and the need pass
+  0.25, so the list is about as long as int22's.
+
+### Builds (out/ of the worktree, not run on the console)
+
+int23 is int22's defines plus `FSR_PLACEGATE=1`. Each build passed listlint and its selftest (20 faults caught); the
+blob files were restored afterwards.
+
+| build | defines | sha256 | list words | images | sequence |
+|---|---|---|---|---|---|
+| int22 (rebuilt) | as in "Cheaper place passes" | 436cd52b11a4 | 2606 | 204.2 MiB | 208 MiB |
+| int23 | int22 + `FSR_PLACEGATE=1` | d087edb5917e | 2670 | 204.2 MiB (the bitmap in F1[0]) | 208 MiB |
+| int23mp | int22 + `FSR_PLACEGATE=1`, `FSR_CAP=pair,placemean,place FSR_WIN=704x344 FSR_WINY=952 FSR_PROF=1` (int22mp's) | a50fd7a98600 | 4164 | 202.3 + 17.7 MiB of captures: the 220 MiB exactly | 224 MiB (a 256 MiB cut) |
+
+int23's lists are 64 words longer than int22's: the bitmap's clear and the need pass, each with its barrier. int23mp's
+capture section also copies the bitmap (64 x 17 words).
+
+Reading int23mp on the console:
+
+- Its profile (`FSR_PROF=1`) has `pxl_place_need_hud`, `pxl_place_mean_hud_gate` and `pxl_place_hud_gate` where int22mp
+  had the two `_fast` passes. The list totals compare with int22mp's at the same place (run 96: 6.445 ms standing, 7.142
+  turning).
+- On foot its capture shows that the passes ran: `placeneed` inconclusive, `placemean` with few or no marked blocks, and
+  `place` equal on the window. The gate's proof needs a capture while driving, so it needs the owner.
