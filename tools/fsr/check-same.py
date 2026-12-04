@@ -24,7 +24,9 @@ Subjects (the old pass -> the new passes):
             luma, pyramid and scale passes the kernels, its search the model). What lavapipe cannot show: that the console's
             v_mqsad_u32_u8 masks the operand NIR's msad_4x8 masks (a capture with zero luma bytes, check-of.py, shows it)
   nodist    FSR_PERF2=1: fi_reconstruct_previous_depth and int18's mask (PC kernel *_dm_sil_still_lightz_prevzk) ->
-            their *_nd variants (ffx-nodist.patch), on int18's chain on lab scenes; every image and buffer they write
+            their *_nd variants (ffx-nodist.patch), on int18's chain on lab scenes; every image and buffer they write. The
+            console's mask (*_atlas_dm_sil_still_lightz_prevzk) and its _nd as well, on the same inputs with the pyramid as
+            its atlas
   hcbatch   FSR_PERF2=1: hud_coarse -> hud_coarse_batch (HC_BATCH), on HUD layers and kept coverages made to find a wrong
             bit (as hudcoarse's --huds) at four sizes, none, and HUD everywhere; every word of the buffer
 
@@ -825,6 +827,28 @@ def nodist_compare(kernel, res, groups, new, what, tally):
     return not bad, o
 
 
+def console_atlas(kernel):
+    """the console's *_atlas kernel for fichain's, when it differs and both it and its _nd are built"""
+    import fgcap
+    ak = fgcap.console_kernel(kernel)
+    ok = ak != kernel and all(os.path.exists(os.path.join(ref.FSR_DIR, k + '.json')) for k in (ak, ak + '_nd'))
+    return ak if ok else None
+
+
+def atlas_res(res):
+    """the tapped resources with the mip chain of r_inpainting_pyramid laid out as ffx-atlas.patch's atlas
+    (check-atlas.py's layout, which equals the chain bit for bit on lavapipe)"""
+    import importlib.util
+    sp = importlib.util.spec_from_file_location('check_atlas', os.path.join(HERE, 'check-atlas.py'))
+    ca = importlib.util.module_from_spec(sp); sp.loader.exec_module(ca)
+    pyr = res['r_inpainting_pyramid']
+    (aw, ah), rects = ca.layout(2 * pyr.w, 2 * pyr.h)
+    atlas = np.zeros((ah, aw, pyr.levels[0].shape[2]), pyr.levels[0].dtype)
+    for l, (x, y, w, h) in enumerate(rects[:pyr.mips]): atlas[y:y + h, x:x + w] = pyr.levels[l]
+    r = copy_res(res); r['r_inpainting_pyramid'] = ref.Img(pyr.fmt, atlas)
+    return r
+
+
 def nodist_main(args, tally, neg):
     if not args.scenes: raise SystemExit('nodist: --scenes')
     real = ref.FSR_DIR
@@ -839,6 +863,9 @@ def nodist_main(args, tally, neg):
             assert not d.data.any(), 'the chain\'s distortion field is not 0'
             ok, o = nodist_compare(kernel, res, groups, kernel + '_nd', '%s -> %s_nd' % (kernel, kernel), tally)
             if first is None or label not in first: first = dict(first or {}, **{label: (kernel, groups, res, stem, group, o)})
+            ak = console_atlas(kernel)
+            if ak:                                         # the console's kernel pair: the same inputs, the pyramid as its atlas
+                nodist_compare(ak, atlas_res(res), groups, ak + '_nd', '%s -> %s_nd' % (ak, ak), tally)
         # the same with the field not 0 must differ: the stock kernel given 1 / 255 in x (9 render pixels at 2304)
         for label, (kernel, groups, res, stem, group, o) in list(first.items()) if path == args.scenes[0] else []:
             r = copy_res(res); r['r_input_distortion_field'] = ref.Img('rg8', np.array([[[1, 0]]], np.uint8))
