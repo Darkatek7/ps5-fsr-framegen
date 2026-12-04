@@ -4834,7 +4834,7 @@ n93-car140 -4.9%, night-car-60 -2.0%; the on-foot scenes within 0.3%. As on int8
 describe (a boat's wake, a lamp's glow on a standing scene) loses, and lite stays the default. It saves level 1's search
 and filter (the search alone 0.53 ms in int18p's profile; perf1l2's lists are 66 words and 6 passes shorter); perf1l2 is built for the owner to judge if a heavy scene needs it.
 
-### Builds (out/; of2 and int21mp ran in run 96, below)
+### Builds (out/; perf1p ran in run 95, below)
 
 Each is int18's defines with the ones named (`FSR_CAP=pair` unless another is named). Every one passed listlint and its
 selftest (20 faults caught), the sequence is 208 MiB (222 with a capture) in a 256 MiB cut; int18's defines alone
@@ -5192,7 +5192,7 @@ better (n93-night3: glow -6.6%, shadow -3.7%). The real drives' depth is not lik
 - **Together** about 0.4 to 0.55 ms a list, 6 to 8% of int18's 6.8 ms standing. `FSR_PROF=1` would measure it; no such
   build is made.
 
-### Builds (out/; of2 and int21mp ran in run 96, below)
+### Builds (out/; int20p ran in run 96, below)
 
 Each is int18's defines plus `FSR_PLACE=1`. The first log line names it (`main.c`, behind `FSR_SEQ_PLACE`). int18's
 defines alone give int18's ELF again (`out/lpz_framegen_fsrtest_int18r.elf`, d862d6cfabc7).
