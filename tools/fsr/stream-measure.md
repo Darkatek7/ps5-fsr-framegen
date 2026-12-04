@@ -5241,3 +5241,114 @@ int19m's captures judge FSR's stages below the vehicle, not the place passes: no
 - **HDR** is judged only on the PQ versions of SDR frames.
 - **The cost** of 0.4 to 0.55 ms adds to a list that already costs frames in turns (run 88: 35.6 ms a frame turning
   with the list on, 33.4 without).
+
+## The place passes captured (FSR_CAP=placemean,place; int20, int20m)
+
+2026-12-04, PC only. Until now no capture held `place4`, `place16` or the picture before and after `pxl_place`, so a
+console capture could not show that the console computes what the PC computes for `FSR_PLACE=1`'s two passes. The rule
+acts only below a followed vehicle, so these captures are for the owner's drives, with the window below the vehicle.
+
+### The stages
+
+- **`placemean`** is `pxl_place_mean`, **`place`** is `pxl_place` (`tools/fsr/fgcap.py`, `PLACEMEAN_STAGE`,
+  `PLACE_STAGE`). The picture they read in the frame is gone by the capture section, so the section computes it again, as
+  it does for `interp` and `pxl`: the game field's pyramid and `fi_interpolate` again, then `pxl_mean` (only when `place4`
+  and `place16` lie in its memory, which `pxl_place_mean` has overwritten), `pxl_apply` and `pxl_band`, then a copy of that
+  picture (`placein`), `pxl_place_mean` (copies of `place4`: the window's 4 x 4 blocks and one more around them;
+  `place16`: whole, 0.25 MiB), `pxl_place` and a copy of its picture (`placeout`). The capture frame's generated frame then
+  stays without inpainting, as with `interp`.
+- **Rules** (`check-fg.py`): `place4` and `place16` by "block": the three ln of block means (16-bit floats) within two
+  16-bit steps and the flag w equal, in 99% of the compared blocks (log() is the GPU's on the console and llvmpipe's on the
+  PC, the console truncates float-to-half, lavapipe rounds); `placeout` by "unorm". A block counts only when every pixel of
+  it and its dilated vector are in the capture, a pixel of `placeout` only when every read is (`place_determined`: the
+  field, mask and depth at its texel, the dilated vectors and depths of the walk along the half vector, up to four half
+  vectors towards the vehicle, and the block light at the five points it reads). The check prints how many compared pixels
+  the rule changed against `placein`, on both sides: none means only its early returns were compared.
+- **HUD.** Both are judged with the kernels without the HUD layer (the console runs `pxl_place_mean_hud`, `pxl_place_hud`).
+  They compute the same where the window holds no HUD and none of LPZ's boxes. A HUD element in the window would show as
+  failed blocks (its coverage is left out of the light on the console) and, where the rule fires on it, failed pixels.
+- **Bindings.** The check asserts that every binding of the two passes is an item of its stage: a binding added to
+  `pxl_place.comp` later (an HDR flag, say) fails the check loudly instead of being read as zeros. The capture section
+  re-dispatches the recorded passes with their own bindings, so such a change needs only a rebuild there.
+- Without `placemean` or `place` in `FSR_CAP` the lists are what they were: int18, int19, int19m and int20p rebuild byte
+  for byte (below). With `pxl` or `pxlmean` in `FSR_CAP`, `place4` and `place16` get images of their own, as before.
+
+### Order and barriers in pxl_mean's memory (FSR_PXSPLIT=1)
+
+int20m's list h0, passes that touch pxl_mean's memory (barrier.py's access model, `out/keep/capbar.py`):
+
+| pass | kernel | pxl_mean's memory | barrier after |
+|---|---|---|---|
+| 82 | `pxl_mean_rgb_ov` | write | lean |
+| 83, 84 | `pxl_apply_rgb_hud_ov`, `pxl_band_hud_ov` | read | lean, lean |
+| 85 | `pxl_place_mean_hud` | write (`place4`, `place16`) | lean |
+| 86 | `pxl_place_hud` | read | lean |
+| 104 (capture) | `pxl_mean_rgb_ov` | write | full |
+| 105, 106 (capture) | `pxl_apply_rgb_hud_ov`, `pxl_band_hud_ov` | read | full |
+| 108 (capture) | `pxl_place_mean_hud` | write | full |
+| 109, 110 (capture) | boxcopy of `place4`, `place16` | read | full |
+| 111 (capture) | `pxl_place_hud` | read | full |
+
+Every pair of these with a write has a barrier between (0 pairs without), the frame's `pxl_place` and the capture's
+`pxl_mean` included; listlint's replay of the list with its capture section is clean. `place4` lies at pxl_mean's base
+(0x96c0000 in int20m: 960 x 540 tiled RGBA16F, 72 blocks of 64 KiB), `place16` 0x480000 behind it (240 x 135, 6 blocks),
+inside its 8640 KiB. Both bases are on 64 KiB, as `IMG` places every image (sizes in 64 KiB from a 2 MiB-aligned area,
+the block of `SW_64KB_R_X`); sequence.py asserts it since this change.
+
+### The window
+
+The test build's images may take 220 MiB (a 256 MiB cut). int20's chain takes 202.3 MiB and `pair` 1.9, which leaves
+15.8 MiB for these stages. With `interp` the capture at 768 x 288 needs 23.9 MiB instead of 14.1, and `pxl` or `pxlmean`
+need pxl_mean whole (7.9 MiB): neither fits beside a window of useful height, so int20m captures `pair,placemean,place` only. The rule's walk reads up to four
+half vectors above the pixel, so the window's height decides what can be judged. The tallest window reaching the screen
+bottom per width, and on run 62's six SDR drive captures (int20's chain without the HUD layer, `out/keep/winchoice.py`)
+the pixels the rule changes that the window determines:
+
+| render window (top row) | display window | drive-1 | drive-2 | drive-3 | drive-4 | drive-5 | drive-6 | sum |
+|---|---|---|---|---|---|---|---|---|
+| 768 x 320 (976) | 1280 x 544 at 1280, 1616 | 111824 | 107856 | 55993 | 86256 | 103855 | 60253 | 526037 |
+| **704 x 344 (952)** | **1184 x 576 at 1328, 1584** | 107102 | 102003 | **56526** | 123849 | 101199 | 62381 | **553060** |
+| 640 x 384 (912) | 1088 x 640 at 1376, 1520 | 102419 | 95121 | 51457 | 125501 | 96842 | 60227 | 531567 |
+| 576 x 424 (872) | 960 x 720 at 1440, 1440 | 94809 | 89176 | 45310 | 113943 | 91531 | 55033 | 489801 |
+| 512 x 464 (832) | 864 x 784 at 1488, 1376 | 84636 | 78929 | 39710 | 98775 | 83080 | 47608 | 432738 |
+
+704 x 344 has the largest sum and the best worst case (drive-3). It holds 64 to 91% of all the pixels the rule changes in
+these frames (142919 / 160475 / 75744 / 196579 / 111428 / 75406), and determines 90 to 99.7% of those it holds. A capture of `place`
+alone (no previous and current frame) would fit 704 x 528 (top row 768); `placemean` then goes unjudged.
+
+### Builds (out/ of the worktree, not run on the console)
+
+int20 is int18's defines plus `FSR_PXSPLIT=1 FSR_HUDCOARSE=1 FSR_PLACE=1`. Scripts: `out/keep/build20.sh`,
+`build18x.sh`.
+
+| ELF (`out/lpz_framegen_fsrtest_*.elf`) | `FSR_CAP` | sha256 (first 12) | list words | images | listlint |
+|---|---|---|---|---|---|
+| int20 | pair | 351eb084f49c | 2606 | 204.2 MiB (captures 1.9), sequence 208 MiB | ok, 20 faults caught |
+| int20m | pair,placemean,place, `FSR_WIN=704x344 FSR_WINY=952` | f85c868ddbd6 | 3566 | 220.0 MiB (captures 17.6), sequence 222 MiB | ok, 20 faults caught |
+| int20p | int20 + `FSR_PROF=1` | ab9369719b30 | 3070 | as int20 | ok, 20 faults caught |
+
+From the committed tree (c0d919b) int18 (`FSR_CAP=pair`) gives d862d6cfabc7, int19 92a23f909aaa, int19m 2ddc54d9ae99 and
+the normal build f5df9d5217e7 again, listlint ok on each. int20m's list 0 equals int20's packet for packet up to pass 95,
+the first of the capture section (listlint `--diff`).
+
+### On the PC
+
+- **Self-tests** (`check-fg.py --selftest`, the synthetic scene): `FG_PLACE=1` in SDR and `--hdr`, with
+  `FG_PXLIGHT=1 FG_PXBAND=1 FG_PXSPLIT=1` too, and without them: the clean capture passes every stage and each fault fails
+  its own stage. Its scene has no followed vehicle, so there the rule changes no pixel.
+- **Run 62's drives through int20m's manifest** (`check-fg.py --selftest <capture> fsrtest_in3_manifest.json
+  fsrtest_int20m_manifest.json`, a capture written as the injector writes one, the console's float-to-half truncation
+  simulated):
+
+| capture | place4 / place16 compared, rule | placeout compared | equal | the rule changed |
+|---|---|---|---|---|
+| drive-4 | 40608 / 2244, 100% / 100% | 575642 | 100% | 123243 |
+| drive-4, `--hdr` | 40608 / 2244, 100% / 100% | 575484 | 100% | 141093 |
+| drive-1 | 40608 / 2244, 100% / 100% | 623318 | 100% | 107076 |
+| drive-3 | 40608 / 2244, 100% / 100% | 600426 | 100% | 56079 |
+
+  Faults on drive-4, one a run: 3% of `pxl_place`'s pixels three codes off fails `place` only (97.03% equal, also in
+  HDR); 5% of `place4`'s texels three 16-bit steps off fails `placemean` only (rule 96.55%); the flag of 3% of `place16`'s
+  texels flipped fails `placemean` only (rule 96.70%). `place` stays ok under a `placemean` fault: each stage is judged
+  on the console's own inputs.
+- Not shown: anything on the console; the HUD layer inside the window while driving (the kernels without it are judged).
