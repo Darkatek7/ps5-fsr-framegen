@@ -17,7 +17,7 @@
 
 <p align="center"><img src="assets/comparison.webp" width="900" alt="Side by side, slowed down four times: on the left only the game's own frames, on the right every frame with the generated ones in between."></p>
 
-<p align="center"><sub>One recording of the console's output with v0.2.0 (HDR, tone-mapped here), slowed down four times.<br>
+<p align="center"><sub>One recording of the console's output with v0.3.0 while driving (HDR, tone-mapped here), slowed down four times.<br>
 Left: only the game's own frames, as it shows them at 30 a second. Right: every frame, the generated ones in between.</sub></p>
 
 <p align="center"><img src="assets/pipeline.svg" width="900" alt="The game's frames, motion vectors, depth and HUD layer go through FSR 3's optical flow and frame interpolation on the PS5's GPU; the display gets a generated frame between every two game frames."></p>

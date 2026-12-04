@@ -326,7 +326,8 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   generation on: left the game's own frames held twice, right every frame; it finds which frames are the game's from
   the HUD, frame by frame, and leaves a recording's repeated frames out. Tried on a synthetic clip and on one clip
   of the console's recorder. `--webp` writes the animated WebP the README shows (`assets/comparison.webp`: the owner's
-  recording `a1` of v0.2.0 in HDR from second 3, `--dur 3 --white 70 --slow 4`; 3.0 MiB; a GIF of it 720 wide is 21).
+  recording `i4` of v0.3.0 (int24, run 97) while driving, in HDR from second 2, `--start 2 --dur 3 --white 70 --slow 4
+  --hud 40,890,285,155`; 3.6 MiB; until v0.3.0 it was `a1` of v0.2.0 from second 3, 3.0 MiB).
   Recordings are game footage: under `out/` only.
 - Tests are the host programs `tools/fsr/test-*.c` (the hook routines, with a PM4 interpreter),
   `tools/fsr/check-same.py` (a cheaper kernel against the one it replaces on lavapipe, byte for byte),
