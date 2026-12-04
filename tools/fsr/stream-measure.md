@@ -5840,7 +5840,21 @@ chain: 226.2 MiB with `pair,pxl`). Manifests `out/fsrtest_<build>_manifest.json`
 - **The softness** (part 3) is stock FSR's. A sharper colour fetch in `fi_interpolate` (a 4 x 4 Catmull-Rom on both
   frames in place of one bilinear tap each, on a pass of 2.1 to 2.7 ms), or a sharpening of the generated frame where
   FSR keeps both samples (LPZ's `rcas.comp`, FSR 1's RCAS, already sharpens MihawkGen's frames), aimed at the mean
-  sharpness of the two real frames. Neither is built or measured.
+  sharpness of the two real frames. **Measured on the PC and dropped** (2026-12-04, numpy on the lab's saved int17
+  outputs, no build; scripts and tables in `out/keep/run96/sharp/`, not in the repository): RCAS ported from
+  `rcas.comp` and an unsharp mask, strengths swept, everywhere or only where FSR keeps both samples and the pixel moves,
+  in SDR and PQ, 13 scenes and 38 variants. No variant lowers the error against the true mid frame by more than 0.003
+  of the whole frame's mean error (the plate's at most 0.015, d03, 0.2%); every strength that makes the plate visibly
+  sharper raises it, more the stronger. RCAS sharpness 2 (scale 0.25), gated: plate +0.02 / +0.07 / -0.00, whole frame
+  +0.006 to +0.012 (d01 / d02 / d03), PQ +0.02 to +0.03, on foot +0.01 to +0.04. Sharpness 1, which brings the plate to
+  the truth's gradient energy (0.93 -> 1.02): the whole frame 0.7 to 3.7% worse on the drives, 4.4 to 5.5% on foot,
+  fence edges +0.56 to +0.64. Even with the plate aligned perfectly the 50/50 blend stays 3 to 9% softer than the true
+  frame: about half of that is the bilinear fetch (a Catmull-Rom fetch closes it and does not lower the error either),
+  the rest is detail the two real frames do not share, which a sharpening cannot bring back, only energy. On the
+  console's fifteen HDR windows a mild fixed strength narrows the generated plate's distance to its neighbours' mean
+  (0.048 -> 0.038) but not the spread between captures (0.91 to 1.06); it also oversharpens the HUD by 2 to 15%, and in
+  PQ the same strength acts several times more than in SDR. Cost not measured (estimated 0.15 to 0.3 ms at 4K, plus an
+  image or a copy, since FSR writes the display buffer in place). Not built.
 - **FSR_LIGHTMV is a trade, not a default.** In HDR it removes a thin bar at the plate's edge in some generated frames
   (1 to 2% of the plate in run 90's captures) and leaves parts 2 and 3 as they are. Where the road under the vehicle
   moves less than 32 px a frame (starting, stopping, crawling) it gives back part of int17's cure of the still shadow:
