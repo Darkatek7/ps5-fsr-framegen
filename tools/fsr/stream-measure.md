@@ -6098,7 +6098,7 @@ still at its budget while the camera turns.
 
 ## Only the blocks the apply reads (FSR_PLACEGATE=1)
 
-2026-12-04, PC only. In run 96 (int22mp, HDR, on foot) `pxl_place_mean_hud_fast` took 0.636 ms a list standing and 0.645
+2026-12-04; on the console in run 96 (int23mp, on foot; "On the console" at the end of this section). In run 96 (int22mp, HDR, on foot) `pxl_place_mean_hud_fast` took 0.636 ms a list standing and 0.645
 turning, `pxl_place_hud_fast` 0.105 and 0.282. On foot the rule almost never acts, yet the mean pass computes all 32400
 16 x 16 blocks of a 4K frame, and its cost is its reads (three frames, the vectors and the kept HUD coverage). The apply
 reads the block light only at a pixel that passes its first tests, and then only in a few blocks around it.
@@ -6304,7 +6304,7 @@ Memory round trips a pixel:
 - While driving the gain shrinks with the marked share. At 64% the mean pass still costs about 0.4 ms and the need pass
   0.25, so the list is about as long as int22's.
 
-### Builds (out/ of the worktree, not run on the console)
+### Builds
 
 int23 is int22's defines plus `FSR_PLACEGATE=1`. Each build passed listlint and its selftest (20 faults caught); the
 blob files were restored afterwards.
@@ -6318,10 +6318,48 @@ blob files were restored afterwards.
 int23's lists are 64 words longer than int22's: the bitmap's clear and the need pass, each with its barrier. int23mp's
 capture section also copies the bitmap (64 x 17 words).
 
-Reading int23mp on the console:
+### On the console (run 96, int23mp, HDR, on foot at the deck house, evening)
 
-- Its profile (`FSR_PROF=1`) has `pxl_place_need_hud`, `pxl_place_mean_hud_gate` and `pxl_place_hud_gate` where int22mp
-  had the two `_fast` passes. The list totals compare with int22mp's at the same place (run 96: 6.445 ms standing, 7.142
-  turning).
-- On foot its capture shows that the passes ran: `placeneed` inconclusive, `placemean` with few or no marked blocks, and
-  `place` equal on the window. The gate's proof needs a capture while driving, so it needs the owner.
+int23mp was sent with the game closed and armed at t=36. It then ran about 5.5 hours by the log, mostly in the game's
+idle camera with nobody at the controller:
+
+- 1994 ten-second lines, every one all fresh. No failed check.
+- The gate showed the current frame at the idle camera's cuts.
+- The list's 10-second means were 5.74 to 6.84 ms (median 6.01).
+- The game's 30-second means were 33.3 to 35.8 ms a frame (median 33.9).
+
+Profiles (`check-prof.py`, about 200 lists each), at the same place as int22mp's:
+
+| | int22mp standing | int23mp standing | int22mp turning | int23mp turning |
+|---|---|---|---|---|
+| list total | 6.445 ms | 6.137 ms | 7.142 ms | 7.128 ms |
+| place passes | mean 0.636 + apply 0.105 = 0.74 | need 0.228 + mean 0.062 + apply 0.060 = 0.35 | 0.645 + 0.282 = 0.93 | 0.416 + 0.070 + 0.064 = 0.55 |
+
+- **The place passes are about 0.39 ms cheaper on foot, standing and turning.** The gated passes cost what was
+  estimated.
+- **The need pass costs about twice its estimate** (0.23 / 0.42 ms against 0.1 / 0.25), so the saving is about 0.4 ms a
+  list, not 0.6.
+- **The turning list total gained only 0.014 ms.** The two turns differ: `fi_interpolate` took 1.87 ms against 1.76, and
+  the game field 0.76 against 0.69. With `FSR_BARRIER=lean` the clocks of one group overlap, so compare list totals
+  taken at the same motion.
+- **While driving int23 may cost more than int22** (not measured). With the need pass at 0.42 ms, at 64% of the blocks
+  marked the gated mean pass would take about 0.4 ms and the apply about 0.2, about 1.0 ms against int22's 0.93. At 16%
+  it would be about 0.6.
+
+One capture at a turn (`fsr_cap_norebuild`, LPZ's counter off, its menu closed), judged with `check-fg.py --hdr`:
+
+- **`placeneed` ok.** The bitmap's 32400 texels were compared. The PC marks 20 blocks from the pixels the capture
+  determines and the console 808 (2.5% of the grid; pixels outside the window mark blocks inside it). None of the PC's
+  blocks is missing on the console.
+- **`placemean` inconclusive.** 704 of the 41756 determined `place4` blocks are marked: 98.30% equal, 100% by the rule.
+  Of `place16`, 44 blocks are marked, every one equal. That is too few blocks for a verdict.
+- **`place` ok.** All 654941 compared pixels are equal. The rule changed none of them (on foot), so only its early
+  returns were compared.
+
+So the three kernels run on the console and write what the PC's do on foot. Two things need a capture of int23mp while
+the owner drives:
+
+- whether the bitmap holds every block the apply reads where the rule acts;
+- what the list costs then.
+
+int22 stays the play build.
