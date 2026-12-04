@@ -128,7 +128,12 @@
 #                 (stream-measure.md, "The light of the place below the vehicle (FSR_PLACE=1)"). Two passes, two kernels.
 #                 Capture stages placemean and place: the capture section runs both again on the picture of its second
 #                 fi_interpolate and pxl_apply (tools/fsr/fgcap.py; check-fg.py judges them). FSR_PERF3=1 runs both as their
-#                 *_fast kernels, every value the same (tools/fsr/check-same.py placefast).
+#                 *_fast kernels, every value the same (tools/fsr/check-same.py placefast). FSR_PLACEGATE=1 (with FSR_PERF3=1)
+#                 runs pxl_place_need[_hud] before them (after a vg_clear of its bitmap, in F1[0]'s memory with FSR_OF=lite): a bit a 16 x 16
+#                 block whose block light the apply can read in this list, from the apply's own tests up to (6), loosened;
+#                 pxl_place_mean[_hud]_gate computes only those blocks and pxl_place[_hud]_gate runs only in them, the
+#                 picture the same (tools/fsr/check-same.py placegate; stream-measure.md, "Only the blocks the apply reads
+#                 (FSR_PLACEGATE=1)"). Capture stage placeneed (its bitmap); placemean then compares the marked blocks.
 #                 FSR_SHADOW=1 (with FSR_HUDFALL=1 and the optical flow) runs tools/fsr/shadow_luma.comp (the previous
 #                 frame's luma levels 3 and 4, from the previous display buffer, every list) and tools/fsr/shadow_decide.comp
 #                 before the interpolation, once per history variant (the current luma is the variant's own pyramid):
@@ -297,6 +302,13 @@ assert not PLACE or not HUD or HUDPREV, 'FSR_PLACE=1 with FSR_HUD=layer needs FS
 PERF3 = os.environ.get('FSR_PERF3', '') not in ('', '0')
 assert os.environ.get('FSR_PERF3', '') in ('', '0', '1'), 'FSR_PERF3: 1, 0 or nothing'
 assert not PERF3 or PLACE, 'FSR_PERF3=1 needs FSR_PLACE=1 (it changes the place passes only)'
+# FSR_PLACEGATE=1 (with FSR_PERF3=1): pxl_place_need[_hud] marks the 16 x 16 blocks the apply can read in a list (a bitmap
+# cleared first), pxl_place_mean[_hud]_gate computes only those and pxl_place[_hud]_gate runs only in them; the picture is
+# the same (tools/fsr/check-same.py placegate), the block light outside those blocks is whatever lies in that memory (with
+# place4 and place16 in pxl_mean's, as in int23, this list's pxl_mean texels)
+PLACEGATE = os.environ.get('FSR_PLACEGATE', '') not in ('', '0')
+assert os.environ.get('FSR_PLACEGATE', '') in ('', '0', '1'), 'FSR_PLACEGATE: 1, 0 or nothing'
+assert not PLACEGATE or PERF3, 'FSR_PLACEGATE=1 needs FSR_PERF3=1 (its kernels are the *_fast ones with a gate)'
 assert not OVCLEAN or not (HOLD or SHADOW or SHADE), \
     'FSR_OVCLEAN=1 is not built with FSR_HOLD=1, FSR_SHADOW=1 or FSR_SHADE=1 (their fi_interpolate reads the previous frame\'s own pixels, unchecked against the box)'
 passes.clear(); del images[3:]; CAP = []
@@ -675,7 +687,7 @@ else:
                            **({'slide': True} if SLIDE else {}), **({'stillfield': True} if STILLFIELD else {}), **({'pxlight': True} if PXLIGHT else {}),
                            **({'prevzh': PREVZH} if PREVZH else {}), **({'pxband': True} if PXBAND else {}), **({'pxsplit': True} if PXSPLIT else {}),
                            **({'hudcoarse': True} if HUDCOARSE else {}), **({'ovclean': True} if OVCLEAN else {}),
-                           **({'place': True} if PLACE else {}), **({'lightmv': True} if LIGHTMV else {}))
+                           **({'place': True} if PLACE else {}), **({'lightmv': True} if LIGHTMV else {}), **({'placegate': True} if PLACEGATE else {}))
         # constants: cbOF per level and cbOF_SPD (the optical flow above reads slots 0..7), cbFI, the two
         # cbInpaintingPyramid, the counters. Every block packed by fichain; with fichain's defaults its cbOF are this
         # file's CB_OF, which the console has run.
@@ -814,7 +826,7 @@ else:
         capenv = os.environ.get('FSR_CAP') or ('hud' if HUD else 'dilate,gfield' if HOOK == 'copy' else 'all')
         PLACE_IN_PXL = PLACE and PXBAND and capenv != 'all' and not {'pxl', 'pxlmean'} & set(capenv.split(','))
         for n, r in rec.res.items():
-            if n in RES or n in ('dummy', 'counters', 'inpainting_pyramid', 'prevz_kept', 'ui') or n.startswith(('luma_', 'flow_')): continue
+            if n in RES or n in ('dummy', 'counters', 'inpainting_pyramid', 'prevz_kept', 'ui', 'place_need') or n.startswith(('luma_', 'flow_')): continue
             if PLACE_IN_PXL and n in ('place4', 'place16'): continue
             assert r.fmt in RFMT and r.mips == 1, (n, r.fmt, r.mips)
             RES[n] = IMG(r.w, r.h, RFMT[r.fmt])
@@ -831,6 +843,25 @@ else:
             # each base on a 64 KiB boundary, as IMG places every image (sizes in 64 KiB blocks from a 2 MiB-aligned area;
             # SW_64KB_R_X's block is 64 KiB), with no tile of the one inside the other
             assert all(images[RES[n]]['off'] % 0x10000 == 0 for n in ('place4', 'place16')), [hex(images[RES[n]]['off']) for n in ('place4', 'place16')]
+        NEED_BUF = NEED_CLEAR = None
+        if PLACEGATE:
+            # FSR_PLACEGATE=1: pxl_place_need's bitmap, a buffer to the need pass and the gated passes (fichain's ref.Buf
+            # 'place_need': a bit a 16 x 16 block, rows of 64 words), cleared by a vg_clear before the need pass and read
+            # inside the same list. With FSR_OF=lite or lite2 it lies in the memory of F1[0], which those lists never touch
+            # (level 0's search and level 1's scale into F1[0] do not run; see the optical flow above): the passes bind
+            # F1[0]'s entry raw, and a linear R32UI entry of the bitmap's rows over the same memory, no size of its own, is
+            # what a capture copies. Otherwise an image of its own, 64 KiB. Of its own it would take int23mp's build (the
+            # place stages' capture) 64 KiB over the 220 MiB its cut holds.
+            NR = fgcap.placeneed_rows(W, H)
+            assert len(rec.res['place_need'].data) == 4 * 64 * NR
+            NEED_CLEAR = cd(64 * NR, 512) * 512            # vg_clear's words: whole rows of 512, the bitmap's rows and a few more
+            if OF in ('lite', 'lite2'):
+                assert images[F1[0]]['size'] >= 4 * NEED_CLEAR and images[F1[0]]['sw']
+                images.append(dict(images[F1[0]], w=64, h=NR, fmt=FMT_R32UI, size=0, sw=0))
+                RES['place_need'], NEED_BUF = len(images) - 1, F1[0]
+            else:
+                RES['place_need'] = NEED_BUF = IMG(64, NR, FMT_R32UI, lin=True)
+                assert images[NEED_BUF]['size'] >= 4 * NEED_CLEAR
         assert (rec.res['output'].w, rec.res['output'].h) == (W, H) and (OF == 'off') == ('optical_flow' not in rec.res)
         assert OF == 'off' or rec.res['optical_flow'].w == FS[0][0]
         (AW, AH), ARECTS = fgcap.atlas_layout(W, H)
@@ -872,7 +903,12 @@ else:
             return passes[-1]
         def clears(names):                                 # vg_clear zeroes two buffers of n words, n a multiple of 512
             while names:
-                a = names.pop(0); b = names.pop(0) if names and images[RES[names[0]]]['size'] == images[RES[a]]['size'] else a
+                a = names.pop(0)
+                if a == 'place_need':                      # FSR_PLACEGATE=1: the bitmap's words alone, in NEED_BUF's memory
+                    passes.append(dict(k=K('vg_clear'), gx=cd(512, 8), gy=cd(NEED_CLEAR // 512, 8),
+                                       binds=[('B', NEED_BUF), ('B', NEED_BUF), ('B', DUMMY)], mode=2, push=[512, NEED_CLEAR // 512]))
+                    continue
+                b = names.pop(0) if names and names[0] != 'place_need' and images[RES[names[0]]]['size'] == images[RES[a]]['size'] else a
                 n = images[RES[a]]['size'] // 4
                 assert n % 512 == 0
                 passes.append(dict(k=K('vg_clear'), gx=cd(512, 8), gy=cd(n // 512, 8), binds=[('B', RES[a]), ('B', RES[b]), ('B', DUMMY)],
@@ -946,7 +982,8 @@ else:
             """A kernel of this directory with six push dwords (FSR_PXLIGHT=1's pxl_mean, pxl_apply), in every list (mode 2):
             its textures and storage images the console's images of fichain's resources (the frames, the output and the HUD
             layer through RES as FSR's passes have them)."""
-            name = e['name'] + ('_fast' if PERF3 and e['name'].startswith('pxl_place') else '')   # FSR_PERF3=1: pxl_place*_fast
+            name = e['name'] + ('_gate' if PLACEGATE else '_fast' if PERF3 else '') if e['name'].startswith(('pxl_place_mean', 'pxl_place_hud')) \
+                or e['name'] == 'pxl_place' else e['name']    # FSR_PERF3=1: pxl_place*_fast; FSR_PLACEGATE=1: pxl_place*_gate
             j = json.load(open(os.path.join(FSR_DIR, name + '.json')))
             assert not j['rejected'] and j['push_bytes'] == 24, (name, j['rejected'], j['push_bytes'])   # six push dwords, as hud_window
             EXTRA['fsr_' + name] = (6, [b['vk'] for b in j['bindings']])
@@ -954,6 +991,7 @@ else:
             for b in j['bindings']:
                 r = e['binds'][b['name']]
                 if r == 'ui': assert b['kind'] == 'buffer'; b_.append(('B', -11)); continue   # LPZ's UI words (pxl_place: word 2, HDR)
+                if r == 'place_need': assert b['kind'] == 'buffer'; b_.append(('B', NEED_BUF)); continue   # FSR_PLACEGATE=1's bitmap
                 assert b['kind'] in ('texture', 'image') and isinstance(r, str), (e['name'], b['name'], r)
                 b_.append(T(RES[r]) if b['kind'] == 'texture' else S(RES[r]))
             assert len(b_) == len(e['binds']) and len(e['push']) == 6
@@ -1017,6 +1055,7 @@ else:
                 if LIGHTMV: f.write('/* FSR_LIGHTMV=1: the slide and pxl_apply\'s step rule ramped in with the pixel\'s own motion (ffx-lightmv.patch, PXL_MV) */\n#define FSR_SEQ_LIGHTMV 1\n')
                 if PERF2: f.write('/* FSR_PERF2=1: the same bits for less work (ffx-msad.patch, ffx-nodist.patch, hud_coarse_batch) */\n#define FSR_SEQ_PERF2 1\n')
                 if PERF3: f.write('/* FSR_PERF3=1: the same bits for less work in the place passes (pxl_place*_fast, PLACE_FAST) */\n#define FSR_SEQ_PERF3 1\n')
+                if PLACEGATE: f.write('/* FSR_PLACEGATE=1: the place passes only in the blocks the apply reads (pxl_place_need, pxl_place*_gate) */\n#define FSR_SEQ_PLACEGATE 1\n')
                 if EDGEFIELD: f.write('/* FSR_EDGEFIELD=1: the game vector field continued past the edge the picture leaves through (ffx-edgefield.patch) */\n#define FSR_SEQ_EDGEFIELD 1\n')
                 if EDGE: f.write('/* FSR_EDGE=1: fi_interpolate leaves the frames\' outermost %d rows and columns out */\n#define FSR_SEQ_EDGE %d\n' % (2, 2))
                 if BORDER: f.write('/* FSR_BORDER=repair: the game frames\' outermost 2 rows and columns replaced by the third */\n#define FSR_SEQ_BORDER 1\n')
@@ -1113,17 +1152,17 @@ else:
         SCREENCAP = stages == 'screen'                    # the whole screen at every second pixel (check-screen.py)
         assert not HUDCAP or HUD, 'FSR_CAP=hud needs FSR_HUD=layer'
         assert not SCREENCAP or HUD, 'FSR_CAP=screen needs FSR_HUD=layer'
-        stages = [] if HUDCAP or SCREENCAP else fgcap.stages_of(OF, SHADOW, HOLD, LIGHT, LIGHTZ, PXLIGHT, PLACE) if stages == 'all' else stages.split(',')
+        stages = [] if HUDCAP or SCREENCAP else fgcap.stages_of(OF, SHADOW, HOLD, LIGHT, LIGHTZ, PXLIGHT, PLACE, PLACEGATE) if stages == 'all' else stages.split(',')
         stages = [s for s in stages if s not in ('pair', 'prevz')]   # FSR_CAP=pair, prevz: this file's own, not fgcap's
-        STG = fgcap.stage_table(STILL, SHADOW, HOLD, LIGHT, LIGHTZ, PXLIGHT, PLACE)
+        STG = fgcap.stage_table(STILL, SHADOW, HOLD, LIGHT, LIGHTZ, PXLIGHT, PLACE, PLACEGATE)
         assert set(stages) <= set(STG), 'FSR_CAP: unknown stage %s' % ', '.join(set(stages) - set(STG))
-        assert set(stages) <= set(fgcap.stages_of(OF, SHADOW, HOLD, LIGHT, LIGHTZ, PXLIGHT, PLACE)), 'FSR_CAP: FSR_OF=%s runs no fi_optical_flow_vector_field (stage ofield)' % OF
+        assert set(stages) <= set(fgcap.stages_of(OF, SHADOW, HOLD, LIGHT, LIGHTZ, PXLIGHT, PLACE, PLACEGATE)), 'FSR_CAP: FSR_OF=%s runs no fi_optical_flow_vector_field (stage ofield)' % OF
         win = os.environ.get('FSR_WIN') or '640x400'
         window = None if win == 'full' else tuple(int(x) for x in win.split('x'))
         if os.environ.get('FSR_WINY'):                    # the window's top at this render row (default: centred)
             assert window is not None, 'FSR_WINY needs a window (FSR_WIN not full)'
             window = window + (int(os.environ['FSR_WINY']),)
-        items = fgcap.plan(W, H, RW, RH, stages, window, OF, STILLARG, SHADOW, HOLD, LIGHT, LIGHTZ, PXLIGHT, PLACE)
+        items = fgcap.plan(W, H, RW, RH, stages, window, OF, STILLARG, SHADOW, HOLD, LIGHT, LIGHTZ, PXLIGHT, PLACE, PLACEGATE)
         before = sum(im['size'] for im in images)
         CAP, CAPS = [], {}
         for it in items:
@@ -1344,6 +1383,7 @@ else:
         if LIGHTMV: INFO['lightmv'] = 1                  # FSR_LIGHTMV: fi_interpolate_atlas_hudfall_lightz_slide_mv[_hc] and pxl_apply*_mv (absent without it)
         if PERF2: INFO['perf2'] = 1                      # FSR_PERF2: the *_msad search, the *_nd passes, hud_coarse_batch (absent without it)
         if PERF3: INFO['perf3'] = 1                      # FSR_PERF3: pxl_place_mean[_hud]_fast and pxl_place[_hud]_fast (absent without it)
+        if PLACEGATE: INFO['placegate'] = 1              # FSR_PLACEGATE: pxl_place_need, pxl_place_mean[_hud]_gate, pxl_place[_hud]_gate (absent without it)
         if SLIDE: INFO['slide'] = 1                      # FSR_SLIDE: fi_interpolate_atlas_hudfall_lightz_slide (absent without it)
         if PREVZH: INFO['prevzh'] = PREVZH               # FSR_PREVZ=4, 5: fi_disocclusion_mask_atlas_dm_sil_still_lightz_prevzh, _prevzv on the kept image (absent without it)
         if EDGEFIELD: INFO['edgefield'] = 1              # FSR_EDGEFIELD: fi_game_motion_vector_field_edgefield (absent without it)

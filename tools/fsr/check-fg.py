@@ -109,6 +109,15 @@ along the half vector reads up to four half vectors away, towards the still cont
 many pixels the rule changed is printed; none (no followed vehicle in the window) is no failure, but then only the
 rule's early returns were compared. Both are judged with the kernels without the HUD layer: a window with no HUD and
 none of LPZ's boxes in it.
+FSR_PLACEGATE=1 (the manifest's "placegate", 2026-12-04, before any console run): pxl_place_need's bitmap (item
+'placeneed', whole: a bit a 16 x 16 block) is captured with the place stages, and the stage 'placeneed' is judged whenever
+'place' is: pxl_place_need_strict (the apply's first tests as the apply runs them, with its thresholds, (6) only at the
+first place where (1) holds; the console's need pass is 1% looser and tests every place; without the HUD layer, as the
+place stages) on the capture's inputs, its field entries cleared at every render texel one of whose display pixels the capture does not
+determine (placeneed_alive), so its bits come from determined pixels alone; rule "needbits": every block it marks is
+marked on the console (which may mark more: pixels outside the window mark blocks inside it). No block marked by the PC:
+inconclusive (on foot the rule never acts). 'placemean' compares only the blocks the captured bitmap marks (the gated pass
+writes no other); 'place' runs pxl_place_gate on the captured bitmap, as the console ran it.
 A stage is inconclusive when it is not exercised: too little motion, too few determined texels, no inpainting.
 Also checked: the constant slots are fichain's for the manifest's game, the counters run, the picture's alpha is 1,
 and the second run of fi_interpolate in the capture section gives the frame's picture where fi_inpainting writes
@@ -145,7 +154,7 @@ RULES = dict(dilated_depth='exact', dilated_motion_vectors='f16', reconstructed_
              pyramid_game='f16', optical_flow_motion_vector_field_x='field', optical_flow_motion_vector_field_y='field',
              disocclusion_mask='unorm', interpolated='unorm', inpainting_mask='unorm', pyramid_color='f16', output='unorm',
              still_shadow='shadow', hold_gate='gate', light='light', pxl_mean='f16', pxlout='unorm', place4='block', place16='block',
-             placeout='unorm')
+             placeout='unorm', placeneed='needbits')
 LIMITS = dict(exact=0.999, exact_reprojected=0.995, f16=0.99, f16_within4=0.999, field=0.99, unorm1=0.995, unorm2=0.999,
               rerun=0.9999, min_texels=1000, min_moving=200, dm_kernel=0.9, dm_min=100, shadow=0.995, shadow_min=100,
               gate=0.995, gate_min=100, light=0.99, light_min=100,   # light_min: words (a block's light each; 32400 at 4K)
@@ -274,6 +283,10 @@ def compare(rule, con, pc):
             ok &= eq | (d <= 2)
         s['equal'] = (con == pc).mean(); s['rule'] = ok.mean()
         return s
+    if rule == 'needbits':                                 # FSR_PLACEGATE's bitmap, one way: con, pc a bool a 16 x 16 block
+        con, pc = con.reshape(-1).astype(bool), pc.reshape(-1).astype(bool)
+        s['missing'] = int((pc & ~con).sum()); s['pc'] = int(pc.sum()); s['console'] = int(con.sum())
+        return s
     if rule == 'block':                                    # FSR_PLACE's block light: three ln of means (16-bit floats) and the flag
         a, b = con.view(np.uint16).reshape(len(con), -1), pc.view(np.uint16).reshape(len(pc), -1)
         eq, _, d = f16_steps(a, b)
@@ -299,6 +312,7 @@ def holds(rule, s, name):
     if rule == 'gate': return s['equal'] >= LIMITS['gate']
     if rule == 'light': return s['rule'] >= LIMITS['light']
     if rule == 'block': return s['rule'] >= LIMITS['block']
+    if rule == 'needbits': return s['missing'] == 0
     return s['within1'] >= LIMITS['unorm1'] and s['within2'] >= LIMITS['unorm2']
 
 
@@ -372,6 +386,8 @@ def run_stage(rec, stage, cap, counters, fill, kernel=None):
         if isinstance(r, ref.Buf): continue
         for l in r.levels: l[...] = 0
     rec.res['counters'] = ref.Buf(struct.pack('<2I', *counters))
+    if stage == 'placeneed':                              # FSR_PLACEGATE=1: the list clears the bitmap before the pass
+        rec.res['place_need'] = ref.Buf(bytes(len(rec.res['place_need'].data)))
     if 'prevz_kept' in bound:                             # FSR_PREVZ=4: the kept image the capture list read
         rec.res['prevz_kept'].levels[0][...] = KEPT_PREV[0].reshape(rec.res['prevz_kept'].levels[0].shape)
     for i, n in enumerate(d['inputs']):
@@ -381,6 +397,10 @@ def run_stage(rec, stage, cap, counters, fill, kernel=None):
         res = fgcap.ITEMS[n][0]
         if pyr: rec._set(res, cap.levels(n, a, (0.0, 0.5, 0.25)[fill])[0])
         else: rec._set(res, a)
+    if stage == 'placeneed':                              # only the pixels the capture determines mark blocks (placeneed_alive)
+        alive = placeneed_alive(cap)
+        for n in ('game_motion_vector_field_x', 'game_motion_vector_field_y'):
+            a = rec.get(n); a.reshape(alive.shape + (-1,))[~alive] = 0; rec._set(n, a)
     t = time.time()
     fichain.Chain.dispatch(rec, kernel or e['name'], e['groups'], e['binds'], e['label'], e['src'], e.get('push'))
     if stage == 'pxl':                                    # FSR_PXSPLIT=1: the band rule's pass after the step rule's, as the capture ran it
@@ -395,7 +415,12 @@ def judge(rec, cap, stage, counters, log):
     """Runs a stage and compares. Returns 'ok', 'FAIL' or 'inconclusive'."""
     d = fgcap.STAGE[stage]
     needs_fill = any(not cap.items[n].known.all() for n in d['inputs'])
-    runs = [run_stage(rec, stage, cap, counters, f) for f in (range(FILLS) if needs_fill else [0])]
+    # FSR_PLACEGATE=1: the stage place runs the console's gated apply (without the HUD layer) on the captured bitmap, so the
+    # blocks it leaves alone are left alone here too; whether the bitmap holds what the apply reads is the stage placeneed's
+    # The stage placeneed runs pxl_place_need_strict, the need pass with the apply's own tests as the apply runs them: its
+    # bitmap lies inside the console's loosened one by their margins, whatever lavapipe and the console round
+    kern = 'pxl_place_gate' if stage == 'place' and getattr(rec, 'placegate', False) else 'pxl_place_need_strict' if stage == 'placeneed' else None
+    runs = [run_stage(rec, stage, cap, counters, f, kern) for f in (range(FILLS) if needs_fill else [0])]
     r0 = runs[0][0]
     log('%s (%s): ran in %.1f s%s' % (stage, d['label'], sum(r[1] for r in runs),
                                        ', %d times (unknown inputs 0, noise, the nearest known texel)' % FILLS if needs_fill else ''))
@@ -436,12 +461,23 @@ def judge(rec, cap, stage, counters, log):
                 det = placemean_determined(cap)[n]
                 m &= det
                 log('   %-40s %d blocks determined: every pixel of the block and its dilated vector are in the capture' % ('', det.sum()))
+                if 'placeneed' in cap.items:               # FSR_PLACEGATE=1: the gated pass writes only the blocks the bitmap marks
+                    mk = placeneed_marked(cap)[n]
+                    m &= mk
+                    log('   %-40s %d of them marked in the captured bitmap (the others hold whatever lies in that memory: with place4 and '
+                        'place16 in pxl_mean\'s, this list\'s pxl_mean texels)' % ('', (det & mk).sum()))
             if n == 'placeout':                            # only pixels whose every read the capture has (see place_determined)
                 det = place_determined(cap)
                 m &= det
                 log('   %-40s %d pixels determined: the field, mask and depth at the pixel, the dilated vectors and depths its walk '
                     'along the half vector reads, and the block light around it are in the capture' % ('', det.sum()))
             con, pc = it.a[m], p[m]
+            if rule == 'needbits':                         # the bitmap's words as blocks, the whole grid: the PC's bits come only
+                W_, H_ = cap.M['width'], cap.M['height']   # from the pixels the capture determines (placeneed_alive)
+                con = fichain.place_need_blocks(it.a.reshape(-1), W_, H_).reshape(-1)
+                pc = fichain.place_need_blocks(p.reshape(-1), W_, H_).reshape(-1)
+                if any(r[n].tobytes() != r0[n].tobytes() for r, _ in runs[1:]):
+                    notes.append('%s: the PC\'s bitmap differs between the fills (placeneed_alive let an undetermined pixel through)' % n)
             masks[n] = m
             extra = ''
             moving = len(con)
@@ -455,7 +491,7 @@ def judge(rec, cap, stage, counters, log):
         s = compare(rule, con, pc) if len(con) else {}
         ok = bool(s) and holds(rule, s, n)
         log('   %-40s %-5s compared %8d texels (%5.1f%% of the captured)  %s%s' % (
-            n, rule, len(con), 100.0 * len(con) / max(1, sum(k.sum() for k in (cap.levels(n)[1] if n.startswith('pyramid_') else [cap.items[n].known]))),
+            n, rule, len(con), 100.0 * len(con) / max(1, len(con) if rule == 'needbits' else sum(k.sum() for k in (cap.levels(n)[1] if n.startswith('pyramid_') else [cap.items[n].known]))),
             '  '.join('%s %s' % (k, ('%.4f%%' % (100 * v)) if isinstance(v, float) else v) for k, v in s.items()), extra))
         if rule == 'shadow':
             if len(con) < LIMITS['shadow_min']: notes.append('%s: %d blocks compared' % (n, len(con)))
@@ -468,6 +504,11 @@ def judge(rec, cap, stage, counters, log):
                 '' if s['set'] else ': no near surface under moving vectors here'))
         elif rule == 'light':
             if len(con) < LIMITS['light_min']: notes.append('%s: %d words compared' % (n, len(con)))
+        elif rule == 'needbits':
+            if s: log('   %-40s %d blocks marked by the PC from the pixels the capture determines, %d on the console (%.1f%% of the '
+                      'grid), %d of the PC\'s not on the console' % ('', s['pc'], s['console'], 100.0 * s['console'] / max(1, len(con)), s['missing']))
+            if s and not s['pc']: notes.append('%s: no pixel the capture determines passes the apply\'s tests (on foot the rule never acts); '
+                                               'nothing compared' % n)
         elif rule == 'block':
             if len(con) < LIMITS['block_min']: notes.append('%s: %d blocks compared' % (n, len(con)))
             elif s: log('   %-40s %d of the compared blocks valid (w = 0: some pixel of the block counts) on the console, %d on the PC'
@@ -651,6 +692,69 @@ def place_determined(cap):
     o = np.zeros(out.shape, bool)
     o[ys, xs] = det
     return o
+
+
+def placeneed_alive(cap):
+    """FSR_PLACEGATE=1: the render texels whose field entry the stage placeneed keeps (the others are set to no entry, so
+    their pixels mark nothing): those whose every display pixel the capture determines for pxl_place_need_strict. At a
+    pixel x that kernel reads the game vector field at its render texel t, then walks x + k f (k = 1..4, f the half vector)
+    as the apply does: the dilated vector at each place until (1) holds (the zone) or a place lies off screen, then the
+    dilated depth at t and at the zone's texel. A pixel is determined when all of these are in the capture; a place within
+    0.01 px of a texel's edge counts as read on both sides, the walk stops only a pixel beyond the screen's edge, and it
+    ends at a place only where (1) holds there by a margin at every texel the place can read. (The kernel fetches the later
+    places too; their values do not enter its result.) So the PC's bitmap comes from determined pixels alone, and every
+    block it marks must be marked on the console (the console marks more: pixels outside the window)."""
+    W, H = cap.M['width'], cap.M['height']
+    RW, RH = cap.M['render']
+    f32 = np.float32
+    names = ('game_motion_vector_field_x', 'game_motion_vector_field_y', 'dilated_motion_vectors', 'dilated_depth')
+    kr = np.logical_and.reduce([cap.items[n].known for n in names])
+    rsx, rsy = f32(RW) / f32(W), f32(RH) / f32(H)
+    tx_ = np.clip(np.floor((np.arange(W, dtype=f32) + f32(0.5)) * rsx).astype(np.int64), 0, RW - 1)
+    ty_ = np.clip(np.floor((np.arange(H, dtype=f32) + f32(0.5)) * rsy).astype(np.int64), 0, RH - 1)
+    ys, xs = np.nonzero(kr[ty_][:, tx_])
+    x, y = xs.astype(f32) + f32(0.5), ys.astype(f32) + f32(0.5)
+    tx, ty = tx_[xs], ty_[ys]
+    fx = cap.items['game_motion_vector_field_x'].a[..., 0].astype(np.uint32)[ty, tx]
+    fy = cap.items['game_motion_vector_field_y'].a[..., 0].astype(np.uint32)[ty, tx]
+    half = lambda w: (w & 0xffff).astype(np.uint16).view(np.float16).astype(f32)
+    hx, hy = half(fx) * f32(W), half(fy) * f32(H)
+    vx, vy = f32(2) * hx, f32(2) * hy
+    lv = np.sqrt(vx * vx + vy * vy)
+    dmv = cap.items['dilated_motion_vectors'].a.astype(f32)
+    det = np.ones(len(xs), bool)
+    going = ((fx >> 21) & 1023) != 0                       # no entry: the pixel reads nothing more
+    for k in range(1, 5):
+        qx, qy = x + f32(k) * hx, y + f32(k) * hy
+        going &= ~((qx < -1) | (qy < -1) | (qx > W + 1) | (qy > H + 1))    # surely off screen: the walk ends before reading
+        found = going.copy()
+        for ex in (-0.01, 0.01):
+            for ey in (-0.01, 0.01):
+                sx = np.clip(np.floor(qx * rsx + f32(ex)).astype(np.int64), 0, RW - 1)
+                sy = np.clip(np.floor(qy * rsy + f32(ey)).astype(np.int64), 0, RH - 1)
+                det &= ~going | kr[sy, sx]
+                dqx, dqy = dmv[sy, sx, 0] * f32(W), dmv[sy, sx, 1] * f32(H)
+                ld = np.sqrt(dqx * dqx + dqy * dqy)
+                ap = np.sqrt(((vx - dqx) * rsx) ** 2 + ((vy - dqy) * rsy) ** 2)
+                found &= (ld < f32(0.15) * lv * f32(0.999)) & (ap > f32(8.0 * 1.001))
+        going &= det & ~found                              # the zone surely found here: no further place enters the result
+    dead = np.zeros((RH, RW), bool)
+    dead[ty[~det], tx[~det]] = True
+    return kr & ~dead
+
+
+def placeneed_marked(cap):
+    """FSR_PLACEGATE=1: the texels of place4 and place16 whose 16 x 16 block the captured bitmap marks, by item name"""
+    W, H = cap.M['width'], cap.M['height']
+    b = fichain.place_need_blocks(cap.items['placeneed'].a.reshape(-1), W, H)
+    out = {}
+    for n, s in (('place4', 4), ('place16', 1)):
+        k = cap.items[n].known
+        g = np.repeat(np.repeat(b, s, 0), s, 1) if s > 1 else b
+        o = np.zeros(k.shape, bool)
+        o[:min(k.shape[0], g.shape[0]), :min(k.shape[1], g.shape[1])] = g[:k.shape[0], :k.shape[1]]
+        out[n] = o
+    return out
 
 
 def frame_luma_levels(a, known):
@@ -974,9 +1078,20 @@ def record_options(M):
              light=bool(M.get('light', 0)), lightz=bool(M.get('lightz', 0)), slide=bool(M.get('slide', 0)), stillfield=bool(M.get('stillfield', 0)),
              pxlight=bool(M.get('pxlight', 0)))
     if prevzh: o['prevzh'] = 'h' if prevzh in (1, True) else prevzh
-    for k in ('pxband', 'pxsplit', 'place', 'lightmv'):          # lightmv: FSR_LIGHTMV=1, fi_interpolate*_lightz_slide_mv and pxl_apply*_mv
+    for k in ('pxband', 'pxsplit', 'place', 'lightmv', 'placegate'):          # lightmv: FSR_LIGHTMV=1, fi_interpolate*_lightz_slide_mv and pxl_apply*_mv
         if M.get(k, 0): o[k] = True
     return o
+
+
+def judged_stages(M):
+    """The stages check judges on a capture of manifest M: its own, and those whose every item another stage's capture
+    holds: lightz (FSR_LIGHTZ=1) with disocc and light, placeneed (FSR_PLACEGATE=1) with place."""
+    stages = list(M['stages'])
+    if M.get('lightz', 0) and 'lightz' not in stages and 'disocc' in stages and 'light' in stages:
+        stages.insert(stages.index('light'), 'lightz')
+    if M.get('placegate', 0) and 'placeneed' not in stages and 'place' in stages:
+        stages.insert(stages.index('placemean') if 'placemean' in stages else stages.index('place'), 'placeneed')
+    return stages
 
 
 def check(folder, manifest, log=print, hdr=False):
@@ -1006,7 +1121,8 @@ def check(folder, manifest, log=print, hdr=False):
     prevzh = M.get('prevzh', 0)                            # FSR_PREVZ=4, 5: the mask's *_prevzh, *_prevzv on the kept image (FSR_CAP=prevz's prevz_prev)
     prevzh = 'h' if prevzh in (1, True) else prevzh
     place = bool(M.get('place', 0))                        # FSR_PLACE=1: pxl_place_mean and pxl_place after pxl_apply (stages placemean, place)
-    fgcap.STAGE = fgcap.stage_table(still, shadow, hold, light, lightz, pxlight, place)   # whose mask stage also reads the dilated motion vectors
+    placegate = bool(M.get('placegate', 0))                # FSR_PLACEGATE=1: pxl_place_need first (stage placeneed), the gated passes
+    fgcap.STAGE = fgcap.stage_table(still, shadow, hold, light, lightz, pxlight, place, placegate)   # whose mask stage also reads the dilated motion vectors
     shade = bool(M.get('shade', 0))                        # FSR_SHADE=1: fi_interpolate*_shade (ffx-shade.patch)
     edgefield = bool(M.get('edgefield', 0))                # FSR_EDGEFIELD=1: fi_game_motion_vector_field_edgefield (ffx-edgefield.patch)
     rec = fgcap.record(game, hdr=hdr, **record_options(M))
@@ -1017,6 +1133,11 @@ def check(folder, manifest, log=print, hdr=False):
                   'the same where the window holds no HUD and none of LPZ\'s boxes'
                   % (tuple(p['name'] for p in rec.recorded if p['label'] in ('pxl_place_mean', 'pxl_place')) + (' and pxl_apply' if pxlight else '',
                      ', '.join(p['name'] + '_hud' for p in rec.recorded if p['label'] in ('pxl_place_mean', 'pxl_place')))))
+    if placegate: log('FSR_PLACEGATE=1: stage placeneed is %s\'s bitmap, judged one way: every 16 x 16 block the PC\'s pass marks from the '
+                      'pixels the capture determines must be marked on the console (which may mark more: pixels outside the window '
+                      'mark blocks inside it); placemean compares only the blocks the captured bitmap marks (the gated pass writes no '
+                      'other); place runs pxl_place_gate on the captured bitmap (the console runs pxl_place_hud_gate)'
+                      % [p['name'] for p in rec.recorded if p['label'] == 'pxl_place_need'][0])
     if M.get('hudcoarse', 0): log('FSR_HUDCOARSE=1: stage interp is judged by %s (the kernel without hud_coarse\'s bits, which computes the same)'
                                   % [p['name'] for p in rec.recorded if p['label'] == 'fi_interpolate'][0])
     if lightz: log('FSR_LIGHTZ=1: stage lightz is the gate bits of %s in the light buffer\'s rows from %d on, stage light the rows before them'
@@ -1081,10 +1202,11 @@ def check(folder, manifest, log=print, hdr=False):
         gen.append(('the capture\'s second run of fi_interpolate reproduces the frame\'s', share >= LIMITS['rerun']))
     for what, good in gen:
         log(('   ok    ' if good else '   FAIL  ') + what); ok = ok and good
-    stages = list(M['stages'])
-    if lightz and 'lightz' not in stages and 'disocc' in stages and 'light' in stages:
-        stages.insert(stages.index('light'), 'lightz')   # its items are disocc's inputs and the light buffer, all captured
+    stages = judged_stages(M)
+    if 'lightz' in stages and 'lightz' not in M['stages']:   # its items are disocc's inputs and the light buffer, all captured
         log('FSR_LIGHTZ=1: stage lightz judged as well (a capture of disocc and light holds every item it reads and writes)')
+    if 'placeneed' in stages and 'placeneed' not in M['stages']:
+        log('FSR_PLACEGATE=1: stage placeneed judged as well (a capture of place holds every item it reads and writes)')
     for stage in stages:
         results[stage] = judge(rec, cap, stage, counters, log)
     v = flow_mode(cap, of, log)
@@ -1101,9 +1223,10 @@ class Sim(fichain.Chain):
     """fichain with what happens after a pass on the console: hooks by pass label change what it wrote, in place,
     before the next pass reads it."""
     hooks = {}
+    kernel_map = {}                                         # FSR_PLACEGATE=1: the console's kernels for fichain's
 
     def dispatch(self, kernel, groups, binds, label=None, src='', push=None):
-        super().dispatch(kernel, groups, binds, label, src, push)
+        super().dispatch(self.kernel_map.get(kernel, kernel), groups, binds, label, src, push)
         for h in self.hooks.get(label or kernel, ()): h(self)
         if self.snapshots and (label or kernel) in self.after:
             self.after[label or kernel] = {w: self.get(w) for w in self.after[label or kernel]}
@@ -1125,9 +1248,11 @@ def truncate(c, name, rng, share=0.3, channels=None):
             b[pick] -= np.uint16(1)
 
 
-def scene(W, H, RW, RH, seed=5):
+def scene(W, H, RW, RH, seed=5, still=False):
     """Two frames, the game's vectors and depth: a textured background panning, a near textured block moving the other
-    way (it uncovers background: disocclusion, inpainting) with a slit in it, a sky band of depth 0."""
+    way (it uncovers background: disocclusion, inpainting) with a slit in it, a sky band of depth 0. still (FG_PLACEGATE=1):
+    also small patches right of the block that stand still on screen at the background's depth, where pxl_place's zone and
+    depth test hold for the background beside them, so that pxl_place_need marks blocks."""
     rng = np.random.default_rng(seed)
     def tex(h, w):
         t = rng.random((h, w, 3))
@@ -1141,8 +1266,12 @@ def scene(W, H, RW, RH, seed=5):
     o0 = (W // 3, H // 3)
     obj = tex(oh, ow)
     sx, sw = ow // 2, 32                                    # a slit in the block, narrower than the motion between the two
+    ps = 20
+    pts = [(x, y) for y in range(56, H - 40, 56) for x in range(W // 2 + 40, W - 48, 56)] if still else []
+    ptex = tex(ps, ps) if still else None
     def frame(t):                                           # layers: background seen in neither frame (inpainting even
         f = bg[M - b[1] * t:M - b[1] * t + H, M - b[0] * t:M - b[0] * t + W].copy()     # where FSR_SIL accepts more)
+        for x, y in pts: f[y:y + ps, x:x + ps] = ptex
         x, y = o0[0] + m[0] * t, o0[1] + m[1] * t
         f[y:y + oh, x:x + sx] = obj[:, :sx]
         f[y:y + oh, x + sx + sw:x + ow] = obj[:, sx + sw:]
@@ -1153,6 +1282,7 @@ def scene(W, H, RW, RH, seed=5):
     inobj = (qx >= x1) & (qx < x1 + ow) & (qy >= y1) & (qy < y1 + oh) & ~((qx >= x1 + sx) & (qx < x1 + sx + sw))
     mv = np.zeros((RH, RW, 2), np.float32)
     mv[..., 0] = np.where(inobj, -m[0], -b[0]) * RW / W; mv[..., 1] = np.where(inobj, -m[1], -b[1]) * RH / H
+    for x, y in pts: mv[(qx >= x) & (qx < x + ps) & (qy >= y) & (qy < y + ps) & ~inobj] = 0
     depth = np.where(inobj, 0.03, 0.004 + 0.002 * qy / H).astype(np.float32)
     depth[qy < H * 0.12] = 0.0
     return prev, cur, mv.astype(np.float16), depth
@@ -1183,6 +1313,7 @@ FAULTS = {                                                  # name: (stage that 
     'placemean': ('placemean', 'pxl_place_mean', 'placeword'),      # FSR_PLACE=1 only: 5% of place4's texels three 16-bit steps off
     'placeflag': ('placemean', 'pxl_place_mean', 'placeflag'),      # FSR_PLACE=1 only: the flag of 3% of place16's texels flipped
     'place': ('place', 'pxl_place', 'speckle'),                     # FSR_PLACE=1 only: 3% of pxl_place's pixels three codes off
+    'placeneed': ('placeneed', 'pxl_place_need', 'needdrop'),       # FSR_PLACEGATE=1 only: 40% of the bitmap's set bits cleared
 }
 FAULT_OF = dict(ofield=('full', 'lite'), ofodd=('lite',), ofnonzero=('off',))   # the faults a mode can have (others: all)
 SHADOW_FAULTS = ('shadow', 'shadowr', 'shadowp')                       # only with FSR_SHADOW=1
@@ -1191,13 +1322,14 @@ LIGHT_FAULTS = ('light',)                                              # only wi
 LIGHTZ_FAULTS = ('lightz',)                                            # only with FSR_LIGHTZ=1
 PXLIGHT_FAULTS = ('pxlmean', 'pxl')                                    # only with FSR_PXLIGHT=1
 PLACE_FAULTS = ('placemean', 'placeflag', 'place')                     # only with FSR_PLACE=1
+PLACEGATE_FAULTS = ('placeneed',)                                      # only with FSR_PLACEGATE=1
 
 
 def chain_options(M):
     """fichain.Chain's keywords for the options a manifest names beyond simulate's own: FSR_SHADE, FSR_EDGEFIELD, FSR_SLIDE,
-    FSR_STILLFIELD, FSR_PXLIGHT, FSR_PXBAND, FSR_PXSPLIT, FSR_PLACE, FSR_LIGHTMV and FSR_PREVZ=4..6 (on a zero kept image,
+    FSR_STILLFIELD, FSR_PXLIGHT, FSR_PXBAND, FSR_PXSPLIT, FSR_PLACE, FSR_PLACEGATE, FSR_LIGHTMV and FSR_PREVZ=4..6 (on a zero kept image,
     as fgcap.record has it). No HUD layer: check runs every stage with the kernels without it."""
-    o = {k: True for k in ('shade', 'edgefield', 'slide', 'stillfield', 'pxlight', 'pxband', 'pxsplit', 'place', 'lightmv') if M.get(k, 0)}
+    o = {k: True for k in ('shade', 'edgefield', 'slide', 'stillfield', 'pxlight', 'pxband', 'pxsplit', 'place', 'lightmv', 'placegate') if M.get(k, 0)}
     if M.get('prevzh'):
         rw, rh = M['render']
         o.update(prevz=np.zeros((-(-rh // 2), -(-rw // 2), 4), np.float16), prevz_test='h' if M['prevzh'] in (1, True) else M['prevzh'])
@@ -1286,6 +1418,10 @@ def simulate(inputs, game, fault, rng, log, dm=False, of='full', sil=False, stil
                 elif how == 'placeflag':                    # place16's flag w the other way: a valid block invalid and back
                     a = c.get('place16'); b = a.view(np.uint16); p = pick(b.shape[:2], 0.03)
                     b[p, 3] = np.where((b[p, 3] & 0x7fff) == 0, 0x3c00, 0).astype(np.uint16); c._set('place16', a)
+                elif how == 'needdrop':                     # what a need pass that misses blocks would leave
+                    a = c.get('place_need'); b = np.unpackbits(a.view(np.uint8), bitorder='little')
+                    on = np.nonzero(b)[0]; b[on[rng.random(len(on)) < 0.4]] = 0
+                    c._set('place_need', np.packbits(b, bitorder='little').view('<u4'))
                 elif how == 'odd':                          # one display pixel more in x for 3% of the blocks
                     a = c.res['optical_flow'].levels[0]; a[pick(a.shape[:2], 0.03), 0] += np.int16(1)
                 elif how == 'offield':                      # entries in 3% of the optical flow field's cells: a vector of 0.01 in x
@@ -1301,6 +1437,15 @@ def simulate(inputs, game, fault, rng, log, dm=False, of='full', sil=False, stil
                 s.run(); stale = s
     c = Sim(prev, cur, mv, dp, game=g, log=lambda *a: None, dm=dm, of=of, sil=sil, still=still, shadow=shadow, hold=hold, light=light, lightz=lightz,
             **more)
+    if more.get('placegate'):
+        # FSR_PLACEGATE=1: the console runs pxl_place_mean_gate and pxl_place_gate (here without the HUD layer, as check runs
+        # them), and the blocks the gated pass leaves hold whatever lies in that memory (pxl_mean's texels of the list, or an
+        # earlier list's block light): here lights the pass could write, w 0
+        c.kernel_map = {'pxl_place_mean': 'pxl_place_mean_gate', 'pxl_place': 'pxl_place_gate'}
+        def leftover(c, r=np.random.default_rng(99)):
+            for n in ('place4', 'place16'):
+                a = r.uniform(-4.0, 1.5, c.get(n).shape).astype(np.float16); a[..., 3] = 0; c._set(n, a)
+        hooks.setdefault('pxl_place_need', []).insert(0, leftover)
     c.hooks = hooks
     return c.run()
 
@@ -1376,10 +1521,10 @@ def synthetic(c, M, folder, rec):
 
 
 def manifest(W, H, RW, RH, stages, window, game, dm=False, of='full', sil=False, still=False, shadow=False, hold=False, light=False,
-             lightz=False, pxlight=False, pxband=False, pxsplit=False, place=False):
+             lightz=False, pxlight=False, pxband=False, pxsplit=False, place=False, placegate=False):
     """A manifest as tools/fsr/sequence.py writes it for FSR_SEQ=fg (the console's image numbers aside)."""
     imgs, i = [], 0
-    for it in fgcap.plan(W, H, RW, RH, stages, window, of, still, shadow, hold, light, lightz, pxlight, place):
+    for it in fgcap.plan(W, H, RW, RH, stages, window, of, still, shadow, hold, light, lightz, pxlight, place, placegate):
         for part, x, y, w, h in it['parts']:
             i += 1
             imgs.append(dict(index=i, name=it['name'] if part == 'all' else '%s.%s' % (it['name'], part), w=w, h=h, stored_w=w, stored_h=h,
@@ -1393,7 +1538,8 @@ def manifest(W, H, RW, RH, stages, window, game, dm=False, of='full', sil=False,
                 constants={r[0]: list(r[1]) for r in rows}, **({} if of == 'full' else dict(of=of)), **(dict(sil=1) if sil else {}),
                 **(dict(still=2 if still == 2 else 1) if still else {}), **(dict(shadow=1) if shadow else {}), **(dict(hold=1) if hold else {}),
                 **(dict(light=1) if light else {}), **(dict(lightz=1) if lightz else {}), **(dict(pxlight=1) if pxlight else {}),
-                **(dict(pxband=1) if pxband else {}), **(dict(pxsplit=1) if pxsplit else {}), **(dict(place=1) if place else {}))
+                **(dict(pxband=1) if pxband else {}), **(dict(pxsplit=1) if pxsplit else {}), **(dict(place=1) if place else {}),
+                **(dict(placegate=1) if placegate else {}))
 
 
 def to10(a, rng):
@@ -1414,10 +1560,13 @@ def selftest(args, hdr=False):
     FG_LIGHTZ=1 with FSR_LIGHTZ=1's mask and interpolation (needs FG_LIGHT=1, FG_SIL=1 and FG_STILL=1), FG_PXLIGHT=1 with
     FSR_PXLIGHT=1's pxl_mean and pxl_apply (FG_PXBAND=1: FSR_PXBAND=1's, needs FG_PXLIGHT=1; FG_PXSPLIT=1: FSR_PXSPLIT=1's two
     passes, needs FG_PXBAND=1), FG_PLACE=1 with FSR_PLACE=1's pxl_place_mean and pxl_place; with FG_PXLIGHT=1 or FG_PLACE=1
-    the stage inpaint is left out (the console's capture of the output is the picture after those passes). A given fg
-    manifest decides them by its "dm", "sil", "still", "shadow", "hold", "light", "lightz", "pxlight", "pxband", "pxsplit"
-    and "place" (and runs the chain with its "shade", "edgefield", "slide", "stillfield", "lightmv" and "prevzh" too:
-    chain_options), and the capture holds its stages; the faults of stages it does not hold are left out."""
+    the stage inpaint is left out (the console's capture of the output is the picture after those passes); FG_PLACEGATE=1
+    with FSR_PLACEGATE=1's need pass and gated passes (needs FG_PLACE=1; the scene then has small patches that stand still on
+    screen, so that the need pass marks blocks). A given fg
+    manifest decides them by its "dm", "sil", "still", "shadow", "hold", "light", "lightz", "pxlight", "pxband", "pxsplit",
+    "place" and "placegate" (and runs the chain with its "shade", "edgefield", "slide", "stillfield", "lightmv" and "prevzh"
+    too: chain_options),
+    and the capture holds its stages; the faults of stages it does not hold are left out."""
     global FILTER, HDR
     FILTER = 'lavapipe'                                     # the captures here are lavapipe's (texture_filter)
     HDR = hdr
@@ -1429,7 +1578,7 @@ def selftest(args, hdr=False):
         window = (640, 400)
     else:
         W, H, RW, RH = 640, 360, 384, 216
-        prev, cur, mv, dp = scene(W, H, RW, RH)
+        prev, cur, mv, dp = scene(W, H, RW, RH, still=os.environ.get('FG_PLACEGATE', '') not in ('', '0'))
         window = (256, 160)
     if hdr:
         r10 = np.random.default_rng(7)
@@ -1468,9 +1617,11 @@ def selftest(args, hdr=False):
         pxsplit = os.environ.get('FG_PXSPLIT', '') not in ('', '0')
         assert not pxsplit or pxband, 'FG_PXSPLIT=1 needs FG_PXBAND=1'
         place = os.environ.get('FG_PLACE', '') not in ('', '0')
+        placegate = os.environ.get('FG_PLACEGATE', '') not in ('', '0')
+        assert not placegate or place, 'FG_PLACEGATE=1 needs FG_PLACE=1'
         fgcap.set_pxband(pxband)
-        stages = [st for st in fgcap.stages_of(of, shadow, hold, light, lightz, pxlight, place) if not ((pxlight or place) and st == 'inpaint')]
-        M = manifest(W, H, RW, RH, stages, window, game, dm, of, sil, still, shadow, hold, light, lightz, pxlight, pxband, pxsplit, place)
+        stages = [st for st in fgcap.stages_of(of, shadow, hold, light, lightz, pxlight, place, placegate) if not ((pxlight or place) and st == 'inpaint')]
+        M = manifest(W, H, RW, RH, stages, window, game, dm, of, sil, still, shadow, hold, light, lightz, pxlight, pxband, pxsplit, place, placegate)
         json.dump(M, open(os.path.join(out, 'manifest.json'), 'w'), indent=1)
     rec = fgcap.record({k: tuple(v) if isinstance(v, list) else v for k, v in M['game'].items()}, hdr=hdr, **record_options(M))
     more = chain_options(M)
@@ -1481,7 +1632,8 @@ def selftest(args, hdr=False):
     faults = [f for f in faults if of in FAULT_OF.get(f, (of,)) and (shadow or f not in SHADOW_FAULTS) and (hold or f not in HOLD_FAULTS)
               and (light or f not in LIGHT_FAULTS) and (lightz or f not in LIGHTZ_FAULTS)   # what this build can have
               and (M.get('pxlight') or f not in PXLIGHT_FAULTS) and (M.get('place') or f not in PLACE_FAULTS)
-              and FAULTS[f][0] in set(M['stages']) | {'flow'}]                     # and what the capture judges
+              and (M.get('placegate') or f not in PLACEGATE_FAULTS)
+              and FAULTS[f][0] in set(judged_stages(M)) | {'flow'}]                # and what the capture judges
     for fault in [None] + faults:
         t = time.time()
         c = simulate((prev, cur, mv, dp), game, fault, rng, print, dm, of, sil, still, shadow, hold, light, lightz, **more)
@@ -1501,7 +1653,7 @@ def selftest(args, hdr=False):
             print('\n'.join('    ' + l for l in lines if l.lstrip().startswith(('ok', 'FAIL', 'NOTE', '->', 'dilate', 'recon', 'gfield', 'gpyr', 'ofield', 'disocc', 'shadow', 'hold', 'lightz', 'light', 'interp', 'cpyr', 'inpaint', 'pxl', 'place', 'check-fi', 'gfield_model', 'second', 'constants', 'counters', 'flow', 'FSR_OF', 'luma pairs')) or 'compared' in l or 'determined' in l))
         if not good: bad.append(fault or 'clean')
     print('selftest%s%s%s%s%s%s%s %s' % (' (HDR)' if hdr else '', ' (FSR_DM=1)' if dm else '', ' (FSR_SIL=1)' if sil else '', ' (FSR_STILL=%d)' % int(still) if still else '', ' (FSR_SHADOW=1)' if shadow else '', ' (FSR_HOLD=1)' if hold else '', (' (FSR_LIGHT=1)' if light else '') + (' (FSR_LIGHTZ=1)' if lightz else '') + ('' if of == 'full' else ' (FSR_OF=%s)' % of)
-                                         + ''.join(' (FSR_%s=1)' % k.upper() for k in ('pxlight', 'pxband', 'pxsplit', 'place') if M.get(k)), 'ok: the clean capture passes every stage, each fault fails its stage and only that' if not bad else 'FAILED: ' + ', '.join(bad)))
+                                         + ''.join(' (FSR_%s=1)' % k.upper() for k in ('pxlight', 'pxband', 'pxsplit', 'place', 'placegate') if M.get(k)), 'ok: the clean capture passes every stage, each fault fails its stage and only that' if not bad else 'FAILED: ' + ', '.join(bad)))
     return 1 if bad else 0
 
 

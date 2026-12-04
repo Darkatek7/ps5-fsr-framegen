@@ -229,7 +229,20 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   0.55 ms a list on foot; on the console (int22mp against int21mp, run 96) the apply 0.36 -> 0.10 ms standing and 0.40 -> 0.28
   turning, the mean pass only 0.69 -> 0.64 (its reads), the capture's place stages ok; int22p, int22mp and the play build
   int22 (int20 + `FSR_PERF2=1 FSR_PERF3=1`); "Cheaper place passes (FSR_PERF3=1)"
-  in stream-measure.md. `FSR_PLACE=1` (with `FSR_SEQ=fg`, with `FSR_HUD=layer` also
+  in stream-measure.md. `FSR_PLACEGATE=1` (with `FSR_PERF3=1`; 2026-12-04, PC only, not run on the console):
+  `pxl_place_need[_hud]` (`pxl_place.comp`'s `PLACE_NEED`, after a `vg_clear` of its bitmap, which lies in F1[0]'s memory,
+  unused with `FSR_OF=lite`) runs the apply's first tests up to (6), each loosened by 1 to 4%, and marks every 16 x 16 block
+  whose block light a pixel past (6) can read; `pxl_place_mean[_hud]_gate` computes only those blocks and
+  `pxl_place[_hud]_gate` runs only in them. The picture is the same bit for bit, the block light outside them is not
+  (`check-same.py placegate` on lavapipe: placefast's fuzz and 30 lab scenes, every picture equal and every block the apply
+  reads marked; of 13 negative controls 12 caught, a missing clear at the bitmap since it only adds bits, and light4's mark
+  proven redundant). On the lab's
+  on-foot scenes 0 to 3% of the blocks are marked (estimated 0.5 to 0.6 ms a list saved), on its chases 2 to 7% and its
+  drives 16 to 64% (at 64% about int22's cost). check-fg: stage `placeneed` (one way, by the PC-only
+  `pxl_place_need_strict`, the apply's own tests as it runs them; inconclusive on foot), `placemean` only in the marked
+  blocks, `place` with the gated kernel, so the gate's console proof needs a drive. int23 (int22 + it) and int23mp
+  (`FSR_CAP=pair,placemean,place FSR_WIN=704x344 FSR_WINY=952 FSR_PROF=1`, exactly the 220 MiB) are built; "Only the blocks
+  the apply reads (FSR_PLACEGATE=1)" in stream-measure.md. `FSR_PLACE=1` (with `FSR_SEQ=fg`, with `FSR_HUD=layer` also
   `FSR_HUDPREV=1`; int19 is int18 plus it, built 2026-12-03, not run on the console): `pxl_place.comp` after `pxl_apply`.
   `pxl_place_mean` keeps the surface layer's light (a still vehicle's or character's own pixels left out) of the previous,
   current and generated frame per 4 x 4 and 16 x 16 block, in `pxl_mean`'s memory; `pxl_place` relights FSR's picture with
