@@ -247,7 +247,7 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   7.14), one capture at a turn `placeneed` ok (0 of the PC's blocks missing), `placemean` inconclusive (704 blocks, 100% by
   the rule), `place` ok; while driving it may cost from about 0.3 ms less to 0.1 ms more than int22 (16 to 64% of the
   blocks marked, not measured), so int22 stays the play build; "Only the blocks the apply reads (FSR_PLACEGATE=1)" in stream-measure.md.
-  `FSR_STILLLAND=1`, `2` or `3` (with `FSR_STILLFIELD=1`; 2026-12-04, PC only, not run on the console):
+  `FSR_STILLLAND=1`, `2` or `3` (with `FSR_STILLFIELD=1`; 2026-12-04; int24 on the console in run 97, the owner driving):
   `ffx-stillland.patch` on top of `ffx-stillfield.patch`, against the followed vehicle's plate whose lower edge a fast turn
   draws stepped, with a block of another shade below. `FSR_STILLFIELD`'s still test looks at the target texel, where in a
   turn (the vehicle sliding by about 0.1 of the road's motion) the current frame already shows road, and its colour test
@@ -266,8 +266,15 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   builds. Static cost: 64 VGPRs (48), 16 waves either way, inverse throughput +17%: estimated +0.03 to 0.09 ms standing and
   +0.05 to 0.15 turning (the field pass 0.52 / 0.76 ms in int23mp). int24 (int22 + `FSR_STILLLAND=3`) and int24m
   (`FSR_CAP=pair,gfield,interp FSR_WIN=640x256 FSR_WINY=960`, 219.8 MiB; take its capture in a turn while driving, with
-  `fsr_cap_norebuild`, and judge it with `LSFG_FSR_DIR=out/fsr-int24m`) are built; "The plate's lower edge in a turn
-  (FSR_STILLLAND)" in stream-measure.md. `FSR_PLACE=1` (with `FSR_SEQ=fg`, with `FSR_HUD=layer` also
+  `fsr_cap_norebuild`, and judge it with `LSFG_FSR_DIR=out/fsr-int24m`; not run) are built. **int24 on the console** (run
+  97, HDR, the owner driving in sun, about seven minutes, eight recordings `out/keep/rec/owner-i/`): armed at t=36, no failed
+  check, a clean close, the list 5.8 to 10.3 ms, the game 33.7 to 36.6 ms a frame. The owner's verdict: some ghosting, bars and
+  flicker left in the shadow. The main one is a light wedge cut into the lobe of the cab's shadow beside the vehicle (about
+  60% of the generated frames). It is stock FSR's blend, and int24's chain leaves about a third of what stock FSR and g1 draw
+  there. The lobe is narrower along the motion than the vector, so both samples land on sunlit road and agree, and the light
+  rule stands down. A cure in the light rule ("st6") was tried and dropped: it harms a fence at 0.88 of its period a frame on
+  foot. int24 is **v0.3.0** (the owner, 2026-12-04). "The plate's lower edge in a turn (FSR_STILLLAND)" in
+  stream-measure.md, with "On the console (run 97 ...)" and "The notch in the shadow's lobe" at its end. `FSR_PLACE=1` (with `FSR_SEQ=fg`, with `FSR_HUD=layer` also
   `FSR_HUDPREV=1`; int19 is int18 plus it, built 2026-12-03, not run on the console): `pxl_place.comp` after `pxl_apply`.
   `pxl_place_mean` keeps the surface layer's light (a still vehicle's or character's own pixels left out) of the previous,
   current and generated frame per 4 x 4 and 16 x 16 block, in `pxl_mean`'s memory; `pxl_place` relights FSR's picture with
@@ -296,7 +303,9 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   where a shadow lies at the border, by small margins; not on the console. "The band where neither frame is painted: its
   fill (FSR_NFILL)" in stream-measure.md. v0.1.0 (f1) is
   `FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy FSR_HUD=layer FSR_DM=1 FSR_BORDER=repair FSR_OF=lite`; v0.2.0 (h10) adds
-  `FSR_HUDPREV=1 FSR_HUDFALL=1 FSR_SIL=1`. Every test build ends with `listlint.py`, which rebuilds
+  `FSR_HUDPREV=1 FSR_HUDFALL=1 FSR_SIL=1`; v0.3.0 (int24) adds `FSR_STILL=1 FSR_EDGEFIELD=1 FSR_LIGHT=1 FSR_LIGHTZ=1
+  FSR_SLIDE=1 FSR_STILLFIELD=1 FSR_STILLLAND=3 FSR_WAIT=1 FSR_GATE=1 FSR_CUT=1 FSR_BARRIER=lean FSR_PXLIGHT=1 FSR_PREVZ=6
+  FSR_PXBAND=1 FSR_OVCLEAN=1 FSR_PXSPLIT=1 FSR_HUDCOARSE=1 FSR_PLACE=1 FSR_PERF2=1 FSR_PERF3=1 FSR_CAP=pair`. Every test build ends with `listlint.py`, which rebuilds
   the per-frame lists with the injector's own builder on the PC and checks packet framing, every address and every
   pass's descriptors against its kernel, and every hazard between two passes against the barriers between them
   (`--selftest`: 14 injected faults, 20 with `FSR_BARRIER=lean`). The default uses the original

@@ -6367,7 +6367,7 @@ int22 stays the play build.
 
 ## The plate's lower edge in a turn (FSR_STILLLAND)
 
-2026-12-04, PC only; not run on the console. The play build int22 still draws the lower corner of the followed pickup's
+2026-12-04; int24 on the console in run 97 with the owner driving ("On the console" at the end of this section). The play build int22 still draws the lower corner of the followed pickup's
 licence plate wrong in fast turns: in run 90's HDR captures 6 and 7 (int8m, which has `FSR_STILLFIELD`) the generated
 plate's lower edge is stepped and a block of another shade sits below it ("2. The plate's lower rim and the road under
 it" under "The licence plate").
@@ -6510,7 +6510,7 @@ image (the window's depth and vectors moved back along their vectors), since tho
   throughput is 17% higher, which as an upper bound gives +0.09 / +0.13 ms. Expected: about +0.03 to 0.09 ms standing
   and +0.05 to 0.15 ms turning or driving.
 
-### Builds (out/; not run on the console)
+### Builds
 
 int24 is int22's defines plus `FSR_STILLLAND=3`. int22's defines are int18's plus `FSR_PXSPLIT=1 FSR_HUDCOARSE=1
 FSR_PLACE=1 FSR_PERF2=1 FSR_PERF3=1 FSR_CAP=pair` (its log's first line on the console). The blob files were restored
@@ -6549,3 +6549,82 @@ To judge an int24m capture taken while driving in a turn, use `fsr_cap_norebuild
 `ps5fg-shaders` image. For `gfield`, the kernel variant line must say the console agrees with `..._land3` in at least
 90% of at least 100 determined cells. On foot, or where the vehicle does not slide, the two kernels do not differ:
 "not told apart".
+
+### On the console (run 97, int24, HDR, the owner driving in sun)
+
+2026-12-04 afternoon. int24 (sha 2438b9573eb0) was sent by hand with the game closed. The owner drove the pickup for about
+seven minutes and made eight recordings (`out/keep/rec/owner-i/i1` to `i8`; the analysis in `ana/`).
+
+- **Log.** Armed at t=36. 44 ten-second lines, no failed check, a clean close (`game closing ... generated=13695`,
+  `session ended (rc=0)`). Lists without a fresh copy came only while the console's Create menu was open (18 lines, the
+  recordings' starts and stops). The gate showed the current frame there.
+- **Cost.** The list 5.8 to 10.3 ms (means of the ten-second lines, 7.2 on average; the highest while driving). The game
+  33.7 to 36.6 ms a frame with frame generation on, 11 to 84% of its frames late.
+- **The owner's verdict.** "im Schatten sieht man noch vereinzelt ghosting/balken/flickern". The shadow as a whole stays in
+  place.
+- **The clips, frame by frame.** The main artefact is a light wedge cut into the lobe of the cab's shadow beside the
+  vehicle ("the notch"). It is in no game frame and flickers at 30 Hz: about 21 events a second, in about 60% of the
+  generated frames. Next are lane markings ghosted inside the shadow (about 3.4 a second). A copy of the rim or the
+  exhausts below the bumper is rare.
+
+### The notch in the shadow's lobe (PC, run 97)
+
+It is reproduced on run 62's SDR drives 2, 4 and 5 through int24's chain, and on the lab's tri-d01 to d03, in SDR and PQ.
+Its shape and place are those of the owner's clips (the same pickup, the cab's shadow lobe). No HDR capture covers the lobe:
+the windows of runs 75, 76 and 90 lie behind the vehicle. Scripts and tables are in `out/keep/run97/notch/`.
+
+**Which pass.** Stock FSR's game-vector blend in `fi_interpolate` writes it, and the later passes leave it. On drive-2
+(blocks lighter than both frames by more than 8 codes):
+
+| chain | light blocks > 8 | > 16 |
+|---|---|---|
+| int24, int22 | 1039 | 316 |
+| without `FSR_STILLLAND` and `FSR_STILLFIELD` | 1033 | 316 |
+| without `FSR_PLACE` | 1247 | 392 |
+| without `FSR_LIGHT` | 1804 | 753 |
+| without `FSR_LIGHT`, `FSR_PXLIGHT`, `FSR_PLACE` | 3578 | 1940 |
+| g1 | 3629 | 1964 |
+| stock FSR | 3611 | 1736 |
+
+So `FSR_STILLLAND` neither causes nor touches it, and the options added after g1 remove about two thirds of what stock FSR
+draws there. No option removes the notch itself.
+
+**The mechanism.** The lobe is a still shadow that is narrower along the motion than the vector (about 180 render pixels a
+frame there). Both game samples land on sunlit road on either side of it, and they agree with each other. The light rule
+therefore stands down: where both frames are painted with the same light (44% of the pixels there), or with a margin of
+about 0, the blend of two sunlit samples is drawn into the shadow. The earlier hypothesis is refuted: the path test does not
+fail there (its stillness is about 1), and `FSR_PLACE` plays no part.
+
+**A candidate, not taken ("st6", `FFX_FRAMEINTERPOLATION_LIGHT_STRADDLE=3`).** The light rule in `fi_interpolate` is
+extended, with no new pass and no binding. Where both samples are painted, the distance of their light from the still
+light here becomes a margin of its own. Three tests on the frames' own pixels confirm it:
+- each sample's place is still;
+- the pixel's previous place, a whole vector away, differs in light the same way;
+- the two frames' own pixels here agree better than the moved pair.
+
+Its patch is kept in `out/keep/run97/notch/work/straddle_st6.diff`.
+
+| scene | int24 → st6 |
+|---|---|
+| run 62 drive-1 to 6 (notch blocks) | 1320 → 1319, 83 → 26, 130 → 107, 126 → 73, 120 → 110, 80 → 80 |
+| tri-d01 / d02 / d03, SDR (pixels over 8 codes better / worse) | 15851 / 3, 5327 / 19, 11043 / 16 |
+| the same in PQ | 11605 / 14, 1114 / 13, 9249 / 31 |
+| tri-foot1, SDR / PQ | 1 / 54, 0 / 37 |
+| synthetic vehicles (16 of the 36 scenes) | none worse at 24 codes |
+| synthetic fence at 61 px (h61, sh61, pole61) | about 2800 to 3200 pixels worse by over 24 codes |
+| run 69's on-foot captures | up to 392 pixels changed by over 8 codes (railing-2: light slivers on the posts) |
+
+On the drives the plate, the ring, the band and the lowest third stay the same bit for bit.
+
+- **Why it was not taken.** It harms a fence that moves about 0.88 of its period a frame over a background that moves
+  otherwise. The synthetic scenes show it, and so does railing-2 on real footage. At those pixels the light looks exactly
+  like the cure's (moved difference about 0.47, stillness here about 0.07), so no further light threshold separates them
+  without losing drive-5.
+- **Repair quality and cost.** The cure is partial, and the repaired edge of the lobe is ragged. Its cost is not shown
+  either: the early exit goes, and the light here is read on 58 to 99% of the pixels in place of 14 to 26%. ACO's inverse
+  throughput is +11%, the registers and waves unchanged.
+- **What could separate the two.** The depth of the surface the current frame shows here, against the field entry's depth:
+  ln ratio 0.06 to 0.09 at the drives' cure pixels, 0.36 at h61. That needs a second gate bit from the mask pass. The
+  bound would rest on one pickup and one synthetic scene, so it is not built.
+
+**Decision (the owner, 2026-12-04).** int24 is released as v0.3.0 with the notch as a known limit.
