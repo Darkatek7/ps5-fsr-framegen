@@ -217,7 +217,7 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   25 to 38%), and by 22 / 10 / 16% in PQ versions of the same frames. The on-foot scenes are unchanged since the depth
   gate, added after the held-out foot-nf36 had got 16% worse without it, so the rule does not act on foot at all. The three
   drives show one vehicle, the same pickup. The dark copy of the bumper's lower edge stays (it is texture). The HUD kernels
-  int19 runs equal the scored ones: the lab's `bin/lab placecheck`. Cost estimated at 0.4 to 0.55 ms a list (three 4K frames read once); "The light of the place below the
+  int19 runs equal the scored ones: the lab's `bin/lab placecheck`. In HDR both kernels read LPZ's UI word 2 (`g_hdr`) and take the PQ codes as the SDR codes of the same light (841d34d, int19h): below the vehicle -32 / -16 / -33% in the PQ versions (int19: -22 / -10 / -16%), SDR bit for bit int19's. On the console (run 96, int20p, on foot) the two passes cost about 1.0 ms a list, where the rule never acts. Cost estimated at 0.4 to 0.55 ms a list (three 4K frames read once); "The light of the place below the
   vehicle (FSR_PLACE=1)" in stream-measure.md. `FSR_NFILL` (PC only so far, no `build-test.sh` define:
   `fichain.py`'s `nfill='own'|'blend'|'inpaint'` and `nramp=0|8|16`, `build.py`'s groups `filightzsnf<f>[r<r>]`,
   `fihmflightzsnf..`, `fihflightzsnf..` and `hcnf`, from `ffx-nfill.patch` and `pxl_apply.comp`'s `PXL_NFILL`; not with

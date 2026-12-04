@@ -5241,3 +5241,48 @@ int19m's captures judge FSR's stages below the vehicle, not the place passes: no
 - **HDR** is judged only on the PQ versions of SDR frames.
 - **The cost** of 0.4 to 0.55 ms adds to a list that already costs frames in turns (run 88: 35.6 ms a frame turning
   with the list on, 33.4 without).
+
+### In HDR (int19h, 841d34d)
+
+In HDR the display buffers hold PQ codes, which compress light ratios to about 0.4 of what the SDR frames' sRGB codes
+show, so int19's thresholds (ln ratios of stored codes, tuned on SDR) acted far less: below the vehicle -21.5 / -10.3 /
+-15.8% (d01 / d02 / d03 in PQ) against -21 / -21 / -32% in SDR. Both place kernels now bind LPZ's UI buffer (`mklsfg.py`'s
+-11, as `menu_glass` does) and read word 2, which `ui_build` sets from `g_hdr` (the injector's "display format 24") and
+`ui_push` writes when the lists are published. With the word set, `pxl_place_mean` decodes each pixel's luma of the
+stored codes from PQ, divides it by the SDR white of 203 cd/m2 and encodes it as sRGB (the inverse of the lab's
+`synth.to_pq`), and `pxl_place` relights the pixel channel by channel in those codes and encodes it back to PQ, with no
+clamp at the SDR white. With the word clear both kernels are int19's operation for operation: the lab's `placecheck` finds
+the output and both block images equal to int19's bit for bit on PQ frames, and the HUD pair as before.
+
+The lab's PQ versions of the drives (`bin/lab convert pq [--white W]`: the SDR frames through `synth.to_pq` with the SDR
+white at W cd/m2), int17 -> int19h, 8 x 8 low-pass error below the vehicle (full error in brackets):
+
+| scene | white 100 | white 203 | white 400 | int19 in PQ (203) | SDR (int19 = int19h) |
+|---|---|---|---|---|---|
+| tri-d01 (tuned) | -29.8% (-23.0%) | -31.8% (-24.7%) | -32.4% (-25.4%) | -21.5% | -20.8% |
+| tri-d02 (held out) | -15.8% (-11.2%) | -15.7% (-11.0%) | -15.2% (-10.8%) | -10.3% | -21.4% |
+| tri-d03 (tuned) | -33.4% (-28.2%) | -32.7% (-27.7%) | -31.9% (-27.0%) | -15.8% | -32.0% |
+
+- The SDR white of the game's own HDR grade is not known: the gain hardly depends on it between 100 and 400 cd/m2.
+- d02 held out gains half of what SDR gains; the others reach SDR's figures.
+- **On foot** (tri-foot1, h61, nf36, d43, h20, sh61, walk, pole61 in PQ; 100, 203 and 400 where made): every region within
+  0.0%, at most 1004 pixels changed (pole61).
+- **The synthetic chase and night scenes in PQ**: whole frame -0.5 to -4.1% (chase-car-140-s6 -4.1%, as -5.6% in SDR),
+  t36, tv30 and the night cars unchanged; n93 night1 / night3 (`-hdr` and PQ) unchanged (the depth gate, as in SDR).
+- Crops: `out/keep/run95/place-hdr/` (not in the repository).
+- Builds: int19h (int19 + this; sha256 1a6420edef2e, 2538 list words, listlint ok); int18 and the normal build rebuilt
+  with it unchanged (d862d6cfabc7, f5df9d5217e7).
+
+### Cost on the console (run 96, int20p, HDR, on foot, night at the deck house)
+
+int20p = int18's defines + `FSR_PXSPLIT=1 FSR_HUDCOARSE=1 FSR_PLACE=1 FSR_PROF=1` (int19's kernels, before int19h;
+ab9369719b30, 3070 list words). Armed at t=88 (the game sat at "controller disconnected" until a button was pressed), no
+failed check, every list in play with a fresh copy. `FSR_PROF=1`, about 220 lists a profile:
+
+| | list (mean / max) | `pxl_place_mean_hud` | `pxl_place_hud` | `fi_interpolate_*_hc` |
+|---|---|---|---|---|
+| standing | 7.10 / 7.48 ms | 0.62 ms (max 1.01) | 0.40 ms (max 0.79) | 1.64 ms |
+| turning (`right_x=1`) | 8.28 / 9.11 ms | 0.61 ms | 0.39 ms | 1.90 ms |
+
+So the two passes cost about 1.0 ms a list, twice the estimate, on foot, where the depth gate keeps the rule from acting.
+The game ran 33.4 to 36.9 ms a frame there (23 to 85% late); run 95's perf1p at the same place by day: 6.35 / 7.20 ms.
