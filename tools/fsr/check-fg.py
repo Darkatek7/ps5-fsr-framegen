@@ -855,6 +855,7 @@ def check(folder, manifest, log=print, hdr=False):
     pxband = bool(M.get('pxband', 0))                      # FSR_PXBAND=1: pxl_mean_rgb and pxl_apply_band
     fgcap.set_pxband(pxband)
     pxsplit = bool(M.get('pxsplit', 0))                    # FSR_PXSPLIT=1: pxl_apply_rgb and pxl_band in pxl_apply_band's place
+    lightmv = bool(M.get('lightmv', 0))                    # FSR_LIGHTMV=1: fi_interpolate*_lightz_slide_mv and pxl_apply*_mv (ffx-lightmv.patch, PXL_MV)
     # FSR_HUDCOARSE=1 (M['hudcoarse']): fi_interpolate_*_hc behind hud_coarse's bits computes what the kernel without them
     # computes (tools/fsr/check-same.py hudcoarse), and its bits are not in the captured light rows: the stage interp is
     # judged by the kernel without them, recorded as before
@@ -863,7 +864,7 @@ def check(folder, manifest, log=print, hdr=False):
     fgcap.STAGE = fgcap.stage_table(still, shadow, hold, light, lightz, pxlight)   # whose mask stage also reads the dilated motion vectors
     shade = bool(M.get('shade', 0))                        # FSR_SHADE=1: fi_interpolate*_shade (ffx-shade.patch)
     edgefield = bool(M.get('edgefield', 0))                # FSR_EDGEFIELD=1: fi_game_motion_vector_field_edgefield (ffx-edgefield.patch)
-    rec = fgcap.record(game, hdr=hdr, dm=dm, of=of, sil=sil, still=still, shadow=shadow, hold=hold, shade=shade, edgefield=edgefield, light=light, lightz=lightz, slide=slide, stillfield=stillfield, pxlight=pxlight, **({'prevzh': prevzh} if prevzh else {}), **({'pxband': True} if pxband else {}), **({'pxsplit': True} if pxsplit else {}))
+    rec = fgcap.record(game, hdr=hdr, dm=dm, of=of, sil=sil, still=still, shadow=shadow, hold=hold, shade=shade, edgefield=edgefield, light=light, lightz=lightz, slide=slide, stillfield=stillfield, pxlight=pxlight, **({'prevzh': prevzh} if prevzh else {}), **({'lightmv': True} if lightmv else {}), **({'pxband': True} if pxband else {}), **({'pxsplit': True} if pxsplit else {}))
     if pxlight: log('FSR_PXLIGHT=1: stage pxlmean is pxl_mean on the frames\' window, stage pxl is %s run again in the capture on the second run of fi_interpolate\'s picture'
                     % ' and '.join(p['name'] for p in rec.recorded if p['label'] in ('pxl_apply', 'pxl_band')))
     if M.get('place', 0): log('FSR_PLACE=1: pxl_place_mean and pxl_place run after every stage here; no stage holds what they write')

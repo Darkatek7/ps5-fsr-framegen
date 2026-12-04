@@ -87,6 +87,11 @@
 #                 (tools/fsr/ffx-slide.patch): the light rule's stillness also matches the current frame's light moved by
 #                 5 display pixels along either axis, so a vehicle's shadow that slides a little on screen with it still
 #                 counts as still (stream-measure.md, "A slide of the still light"). Nothing else changes.
+#                 FSR_LIGHTMV=1 (with FSR_SLIDE=1) runs fi_interpolate as fi_interpolate_atlas_hudfall_lightz_slide_mv[_hc]
+#                 (tools/fsr/ffx-lightmv.patch) and, with FSR_PXLIGHT=1, pxl_apply* as pxl_apply*_mv (pxl_apply.comp's
+#                 PXL_MV): the slide and pxl_apply's step rule ramp in with the pixel's own motion (none below 16 display
+#                 pixels of the whole vector, full from 32), so the followed vehicle's own content, its licence plate, is no
+#                 longer taken for still light (stream-measure.md, "The licence plate"). Nothing else changes.
 #                 FSR_STILLFIELD=1 (with FSR_EDGEFIELD=1) runs fi_game_motion_vector_field as
 #                 fi_game_motion_vector_field_edgefield_stillfield (tools/fsr/ffx-stillfield.patch): a primary entry is not
 #                 written where the current frame shows a thing standing still on screen and not clearly farther, when
@@ -250,6 +255,9 @@ PXSPLIT = os.environ.get('FSR_PXSPLIT', '') not in ('', '0')  # FSR_PXSPLIT=1: p
 assert os.environ.get('FSR_PXSPLIT', '') in ('', '0', '1'), 'FSR_PXSPLIT: 1, 0 or nothing'
 assert not PXSPLIT or PXBAND, 'FSR_PXSPLIT=1 needs FSR_PXBAND=1 (it splits pxl_apply_band)'
 HUDCOARSE = os.environ.get('FSR_HUDCOARSE', '') not in ('', '0')  # FSR_HUDCOARSE=1: fi_interpolate's HUD tests behind hud_coarse.comp's bits
+LIGHTMV = os.environ.get('FSR_LIGHTMV', '') not in ('', '0')  # FSR_LIGHTMV=1: the slide and pxl_apply's step rule ramped in with the motion
+assert os.environ.get('FSR_LIGHTMV', '') in ('', '0', '1'), 'FSR_LIGHTMV: 1, 0 or nothing'
+assert not LIGHTMV or SLIDE, 'FSR_LIGHTMV=1 needs FSR_SLIDE=1 (its kernel is built on fi_interpolate_atlas_hudfall_lightz_slide)'
 assert os.environ.get('FSR_HUDCOARSE', '') in ('', '0', '1'), 'FSR_HUDCOARSE: 1, 0 or nothing'
 assert os.environ.get('FSR_PXLIGHT', '') in ('', '0', '1'), 'FSR_PXLIGHT: 1, 0 or nothing'
 assert not PXLIGHT or SEQ == 'fg', 'FSR_PXLIGHT=1 needs FSR_SEQ=fg'
@@ -645,7 +653,7 @@ else:
                            **({'slide': True} if SLIDE else {}), **({'stillfield': True} if STILLFIELD else {}), **({'pxlight': True} if PXLIGHT else {}),
                            **({'prevzh': PREVZH} if PREVZH else {}), **({'pxband': True} if PXBAND else {}), **({'pxsplit': True} if PXSPLIT else {}),
                            **({'hudcoarse': True} if HUDCOARSE else {}), **({'ovclean': True} if OVCLEAN else {}),
-                           **({'place': True} if PLACE else {}))
+                           **({'place': True} if PLACE else {}), **({'lightmv': True} if LIGHTMV else {}))
         # constants: cbOF per level and cbOF_SPD (the optical flow above reads slots 0..7), cbFI, the two
         # cbInpaintingPyramid, the counters. Every block packed by fichain; with fichain's defaults its cbOF are this
         # file's CB_OF, which the console has run.
@@ -978,6 +986,7 @@ else:
                 if PXBAND: f.write('/* FSR_PXBAND=1: and its band rule where one sample lies off screen (pxl_apply.comp, PXL_BAND) */\n#define FSR_SEQ_PXBAND 1\n')
                 if PXSPLIT: f.write('/* FSR_PXSPLIT=1: pxl_apply_band as two passes, the step rule and the band rule (pxl_apply.comp, PXL_BAND_ONLY) */\n#define FSR_SEQ_PXSPLIT 1\n')
                 if HUDCOARSE: f.write('/* FSR_HUDCOARSE=1: fi_interpolate\'s HUD tests behind hud_coarse.comp\'s bits (ffx-hudcoarse.patch) */\n#define FSR_SEQ_HUDCOARSE 1\n')
+                if LIGHTMV: f.write('/* FSR_LIGHTMV=1: the slide and pxl_apply\'s step rule ramped in with the pixel\'s own motion (ffx-lightmv.patch, PXL_MV) */\n#define FSR_SEQ_LIGHTMV 1\n')
                 if EDGEFIELD: f.write('/* FSR_EDGEFIELD=1: the game vector field continued past the edge the picture leaves through (ffx-edgefield.patch) */\n#define FSR_SEQ_EDGEFIELD 1\n')
                 if EDGE: f.write('/* FSR_EDGE=1: fi_interpolate leaves the frames\' outermost %d rows and columns out */\n#define FSR_SEQ_EDGE %d\n' % (2, 2))
                 if BORDER: f.write('/* FSR_BORDER=repair: the game frames\' outermost 2 rows and columns replaced by the third */\n#define FSR_SEQ_BORDER 1\n')
@@ -1286,6 +1295,7 @@ else:
         if PXSPLIT: INFO['pxsplit'] = 1                  # FSR_PXSPLIT: pxl_apply_rgb and pxl_band in its place (absent without it)
         if PLACE: INFO['place'] = 1                      # FSR_PLACE: pxl_place_mean and pxl_place after pxl_apply (absent without it)
         if HUDCOARSE: INFO['hudcoarse'] = 1              # FSR_HUDCOARSE: hud_coarse and fi_interpolate_atlas_hudfall_lightz_slide_hc (absent without it)
+        if LIGHTMV: INFO['lightmv'] = 1                  # FSR_LIGHTMV: fi_interpolate_atlas_hudfall_lightz_slide_mv[_hc] and pxl_apply*_mv (absent without it)
         if SLIDE: INFO['slide'] = 1                      # FSR_SLIDE: fi_interpolate_atlas_hudfall_lightz_slide (absent without it)
         if PREVZH: INFO['prevzh'] = PREVZH               # FSR_PREVZ=4, 5: fi_disocclusion_mask_atlas_dm_sil_still_lightz_prevzh, _prevzv on the kept image (absent without it)
         if EDGEFIELD: INFO['edgefield'] = 1              # FSR_EDGEFIELD: fi_game_motion_vector_field_edgefield (absent without it)
