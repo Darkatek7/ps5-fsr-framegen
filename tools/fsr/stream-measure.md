@@ -5576,3 +5576,200 @@ a clean close (the launcher killed first, 90 s, only RemoteEye left).
   scenes differ: not resolved). The list 0.47 to 0.53 ms cheaper in all. One capture at a fast turn, `check-fg.py
   --hdr`: `placemean` ok (place4 96.0% equal, 99.97% by the rule; place16 97.0% / 100%), `place` ok (636054 pixels,
   99.9992% equal, all within one code; the rule changed 258 of them on the console and the same 258 on the PC).
+
+## Cheaper place passes (FSR_PERF3=1)
+
+Run 96's profile (int20p, HDR, on foot at night) puts `pxl_place_mean_hud` at 0.62 ms a list (1.01 at most) and
+`pxl_place_hud` at 0.39 to 0.40: about 1.0 ms where the rule never acts, because on foot its depth test (6) keeps it off.
+The estimate had been 0.4 to 0.55 for both.
+
+`FSR_PERF3=1` (with `FSR_PLACE=1`) runs both passes as their `*_fast` kernels (`pxl_place.comp`'s `PLACE_FAST`:
+`pxl_place_mean[_hud]_fast`, `pxl_place[_hud]_fast`). Every value they write is the old kernels', bit for bit, as with
+`FSR_PERF2`.
+
+- It swaps kernels only (`sequence.py`'s `own_pass`, in the capture section too). The passes, bindings, push constants
+  and barriers are the same, so a list has the same words (int22p 3070, as int20p).
+- `fichain.py` stays with the old kernels, so `check-fg.py` judges a capture of these builds with them.
+- Not in any earlier build. Without it every build is byte for byte what it was: int20 rebuilt gives 865ada9655dc, the
+  normal build f5df9d5217e7.
+- Not run on the console.
+
+### What was slow
+
+Read from RADV's listings (`out/fsr/*.txt`).
+
+**`pxl_place_mean[_hud]`** runs one group of 256 threads per 16 x 16 block.
+
+- Each thread fetches its three frames, waits, and writes their lumas to LDS behind the HDR branch. Only then does it
+  fetch its vector and the kept coverage: two memory round trips in a row.
+- Then 16 threads each walk their 4 x 4 block's 16 pixels one by one. ACO keeps that loop as 16 steps, each a
+  `ds_read_b32` of the pixel's vector length, a branch on it, and three more `ds_read_b32`. That is 32 dependent LDS
+  round trips in one wave, while the group's other seven waves wait at the barrier.
+- Then thread 0 alone adds 16 vec4.
+- At 64 VGPRs a CU holds four such groups. 4K has 32400 groups, so on 36 CUs each group slot runs about 225 of them,
+  a few microseconds each and nearly all of it latency. That makes about 0.6 ms, which is what the profile shows. The
+  arithmetic itself is small.
+
+**`pxl_place[_hud]`**: every pixel with a field entry walks (1)'s four places one by one.
+
+- Each step loads a descriptor, fetches the dilated vector at the place and waits, before the pixel knows whether any
+  place holds.
+- Where the vector is short no place holds (|dq| < 0.15 |v| fails at v = 0). The pixel still walks all four places:
+  5 round trips (the field and four vectors) for nothing.
+- Where (1) holds, as beside the standing character on foot, (2) to (5)'s light reads come in two to four dependent
+  batches before (6), and (6)'s depths come last. (6) then returns only after up to 12 round trips.
+
+### What changed
+
+**`pxl_place_mean[_hud]_fast`:**
+
+- All five fetches are issued before the first wait: one round trip.
+- The pixels lie in LDS block by block (k = 16 b + j), so a thread reads its block's 16 values with four
+  `ds_read_b128`.
+- The largest vector of each 4 x 4 block is still computed by 16 threads, as before.
+- The sums then run in 128 threads at once, one per (4 x 4 block, channel, 4 x 4 or 16 x 16 mean). The channels are
+  the three lights and the count. Each thread adds its block's 16 values in the old order j = 0..15, under the old test.
+- The 16 x 16 block's largest vector is the max of the 16 block maxima; a max is the same in any order.
+- The 16 x 16 sum adds the 16 blocks' partial sums in the order b = 0..15, as old thread 0 did. Here thread 32 does
+  it, in the second wave.
+
+Why this is exact:
+
+- A float sum's rounding depends only on its terms and their order.
+- A pixel left out adds nothing in both kernels: the terms are non-negative, so a sum is never -0.
+- The per-pixel arithmetic (luma, the HDR code) is the old text.
+
+**`pxl_place[_hud]_fast`:**
+
+- **Early return.** (1) cannot hold at any place when |v| max(rs) (1 + STILL) <= APART, because
+  |(v - dq) rs| <= max(rs) (|v| + |dq|) and |dq| < STILL |v|. The kernel returns when |v| max(rs) 1.25 <= 8.
+  - The margin is 1.25 against 1.15, about 8%.
+  - The roundings in the lengths, the products and the difference are a few float steps, under 1e-6 relative.
+  - ACO computes the product as (|v| 1.25) max(rs). That reassociation moves the bound by one step at most.
+  - A NaN or an infinity fails the comparison (`v_cmpx_nge`), so such a vector takes the full test.
+- **The zone.** The four places' vectors are fetched together and the test is evaluated at each. The still texel is
+  the first place where the test holds, provided no earlier place lies off screen
+  (`!o1 && (s1 || !o2 && (s2 || ...))`). That is what the old loop finds, from the same expressions.
+- **(6) first.** The HUD texel and both depths are fetched together after the zone. The kernel returns where (6)'s
+  factor 1 - ramp(dz) is 0.
+  - The factor is still multiplied into w where (6) stood, so w is the same product in the same order.
+  - In the old kernel w (in [0, 1] for finite block light) times 0 returned too. The block light `pxl_place_mean`
+    writes is finite, at most about 5.3 in HDR.
+  - With finite block light and finite depth no NaN arrives here (the depth goes through `max(z, 1e-9)` before its
+    log). The kernels still agree where one would.
+    - The early test is written `== 0` (`v_cmpx_neq`), so a NaN factor goes on.
+    - The old kernel compiled its w tests after (5) and (6) as `0 < w5` (a NaN returns) and `!(0 >= w6)` (a NaN goes
+      on).
+    - The new kernel fuses the two into `0 < min(w5, w6)`. `v_min_f32` returns the other operand when one is NaN, so
+      a NaN factor alone goes on and a NaN w5 returns, as before.
+- **(2) to (5).** Their five 16 x 16 light reads go out in one batch with the mask, with no branch around them.
+
+lavapipe runs the SPIR-V and cannot show how RADV fuses or reorders, so the float operations of the old and the new
+listing were compared as well:
+
+- **The zone's places:** x + f is an add, x + 2f is exact, x + 3f and x + 4f are fmas, as the old `fma(f, k, x)` made
+  them.
+- **The lengths:** the same `sqrt(fma(a, a, b * b))` form.
+- **(6):** the same `fmaak` / `fma` / `mul` / `sub` sequence.
+- **The mean:** the per-pixel HDR code, the lumas and `block_light` are the same. The sums are the same ordered adds
+  per channel: old a branch and an add, new a select and an add, with the first term a select of 0 in both.
+
+### The proof (`tools/fsr/check-same.py placefast`, lavapipe)
+
+- **Fuzz:** 18 cases for each kernel pair.
+  - Sizes: 12 at 1920 x 1080 and 1000 x 604, 6 at 3840 x 2160.
+  - Kinds in turn: the field's motion up to 8, 60, 250 and 700 px with still patches; the whole vector at the early
+    return's bound with still texels anti-parallel; a followed vehicle with its depth on both sides of (6)'s bounds.
+  - SDR and HDR in turn (LPZ's UI word 2); the HUD layer and the kept coverage with texels on both sides of their
+    thresholds.
+  - The place images are filled with a pattern first, so a texel left unwritten shows.
+  - Result: both passes of both pairs, 72 comparisons, every texel equal.
+  - The old pass relit 4556948 pixels. 69788 of them have |v| max(rs) in (8 / 1.15, 8], where a bound of 1 would have
+    returned too early. 22224998 pixels with a field entry return at the bound.
+- **Lab scenes:** int18's chain with `FSR_PLACE=1` (its synthetic HUD, kept coverage and LPZ's box) ran on 28 scenes.
+  The inputs it gave `pxl_place_mean_hud` and `pxl_place_hud` then went through both kernel pairs; the pair without
+  the HUD took the same inputs.
+  - Run one 4K scene per process: each takes about 0.86 GB, and one process over twelve grew past a 3 GB container
+    limit.
+  - Run 62's six drives, and the three tri drives in SDR and in their PQ versions in HDR: 73094 to 1324060 pixels
+    relit a scene.
+  - Five synthetic chases: car, truck, bike, boat, and the car in a turn. 0 to 24551 relit.
+  - Nights in SDR and HDR (run 93's, the synthetic car): 0 relit.
+  - On foot (h61, nf36, walk, tri-foot1, run 69's sky-r2 and railing-1, run 52's strafe): 0 to 426 relit.
+  - Every texel equal.
+- **Negative controls:** seven, each caught:
+  - the block sums in the order j = 15..0 (only the rounding changes);
+  - the 16 x 16 sum over the blocks in the order 15..0 (only the rounding changes);
+  - the 16 x 16 maximum without the last block;
+  - the early return with a bound of 1;
+  - the second place's still texel taken before the first's;
+  - (6)'s return below 0.5;
+  - the zone's walk continued past an off-screen second place.
+- **The tools after it:**
+  - `check-fg.py --selftest` (the synthetic scene) passes plain, and with `FG_DM=1 FG_PXLIGHT=1 FG_PXBAND=1
+    FG_PXSPLIT=1 FG_PLACE=1` in SDR and with `--hdr`.
+  - Run 62's drive-4 through int22mp's manifest, in SDR and with `--hdr`, as for int20m:
+    - `place4` / `place16` 100% by the rule (40608 / 2244 texels);
+    - `placeout` 100% equal (575642 / 574499 pixels);
+    - the `placemean`, `placeflag` and `place` faults each fail their own stage;
+    - `ofodd` fails no stage with this capture plan (no `flow` stage), the same as with int20m.
+  - `check-prof.py` labels passes by the manifest's kernels, so the `_fast` ones get rows of their own.
+
+### What it should save (estimates from the kernels, not measured)
+
+`kstats.py` gives ACO's figures, with every block counted once:
+
+| kernel | VGPRs (before scheduling) | waves a SIMD | code bytes | instructions | VALU | ACO latency |
+|---|---|---|---|---|---|---|
+| `pxl_place_mean_hud` | 64 (21) | 16 | 5192 | 926 | 598 | 2273 |
+| `pxl_place_mean_hud_fast` | 64 (17) | 16 | 2852 | 501 | 330 | 1319 |
+| `pxl_place_hud` | 48 (38) | 16 | 3516 | 644 | 457 | 3297 |
+| `pxl_place_hud_fast` | 64 (40) | 16 | 3964 | 734 | 550 | 1192 |
+
+The apply kernel goes from 48 to 64 VGPRs, but both stay at 16 waves a SIMD.
+
+What decides the cost is the chains of waits. Memory round trips per pixel, read from the listings:
+
+| path | `pxl_place_hud` | `pxl_place_hud_fast` |
+|---|---|---|
+| no field entry | 1 | 1 |
+| short vector (standing) | 5 (the field, then four places in a row) | 1 |
+| (1) holds nowhere (turning, most pixels) | 2 to 5 | 2 |
+| (1) holds and (6) returns (beside the character on foot) | 7 to 12 | 3 |
+| relit | 8 to 13 (at least one of (3)'s light batches) | 6 |
+
+| | `pxl_place_mean_hud` | `pxl_place_mean_hud_fast` |
+|---|---|---|
+| memory round trips a pixel | 2 | 1 |
+| LDS after the fetches | 2 barriers; 1 + 32 dependent rounds in one wave; then 16 `ds_read_b128` in thread 0 | 3 barriers; 1 + about 3 rounds in 4 waves; then 16 `ds_read_b128` in thread 32 |
+
+The mean pass reads three 4K frames, the vectors and the kept coverage: about 112 MB a list, or about 0.25 to 0.3 ms at
+the memory's rate. That is its floor.
+
+| pass | now | expected |
+|---|---|---|
+| `pxl_place_mean_hud` | 0.62 ms | 0.3 to 0.4 ms |
+| `pxl_place_hud` (the field, the vectors and the depth read about once) | 0.39 ms | 0.15 to 0.25 ms |
+
+Together that saves perhaps 0.35 to 0.55 ms a list on foot. When driving, where the rule acts, a relit pixel takes 6
+round trips in place of 8 to 13.
+
+### Builds (out/ of the worktree, not run on the console)
+
+int22 is int18 + `FSR_PXSPLIT=1 FSR_HUDCOARSE=1 FSR_PLACE=1 FSR_PERF2=1 FSR_PERF3=1`. Each build passed listlint and
+its selftest (20 faults caught).
+
+| build | defines | sha256 | list words | sequence |
+|---|---|---|---|---|
+| int22p | int22 + `FSR_CAP=pair FSR_PROF=1` | 879a93bad2db | 3070 | 208 MiB |
+| int22mp | int22 + `FSR_CAP=pair,placemean,place FSR_WIN=704x344 FSR_WINY=952 FSR_PROF=1` | 333a592e7e6d | 4030 | 222 MiB |
+
+Reading int22p's profile on the console:
+
+- int22p differs from int20p (run 96) by `FSR_PERF2=1` too, so its list total measures the two options together.
+- With `FSR_BARRIER=lean` the profile's clocks of one barrier group overlap. The two place passes can still be compared
+  with int20p's pass by pass: the barrier plan is int20's, with a lean barrier after each of them in every history
+  variant.
+
+int22mp's stages `placemean` and `place` show whether the console's `_fast` kernels equal the PC's old ones
+(`check-fg.py`, as for int20m).
