@@ -92,6 +92,76 @@ layout(std430, binding = 7) readonly buffer UI { uint w[]; } ui;   // LPZ's UI w
 layout(std430, binding = 6) readonly buffer UI { uint w[]; } ui;
 #endif
 const float STILL = 0.15, FLOOR = 8.0;
+#ifdef PLACE_FAST
+// FSR_PERF3=1 (pxl_place_mean_fast, pxl_place_mean_hud_fast): every texel the kernel below writes, bit for bit, for less
+// time. Below, the five fetches of a pixel wait in two rounds (the colours, then the vector and the coverage behind the HDR
+// branch), and sixteen threads of one wave walk their 4 x 4 blocks pixel by pixel, a dependent LDS read and a branch at
+// each, while the group's seven other waves wait at the barrier. Here the five fetches go out together, the pixels lie in
+// LDS block by block (k = 16 b + j: 4 x 4 block b = 4 (y >> 2) + (x >> 2), pixel j = 4 (y & 3) + (x & 3) in it, the
+// order of the loops below), and the sums run in 128 threads at once, one a (4 x 4 block b, channel c, 4 x 4 or 16 x 16
+// mean h). A float sum's rounding depends only on its terms and their order: each thread adds its block's pixels in the
+// order j = 0..15 and leaves out the same pixels as the loop below, the 16 x 16 sum adds the sixteen blocks' partial sums
+// in the order b = 0..15 as thread 0 below does, and a max is the same in any order. The per-pixel arithmetic is the text
+// below. tools/fsr/check-same.py placefast.
+shared float sMk[256], sL[3][256], sMx4[16], sSum[2][16][4];
+vec4 block_light(vec4 s) { return s.w > 0.0 ? vec4(log(s.xyz / s.w + EPS), 0.0) : vec4(0.0, 0.0, 0.0, 1.0); }
+void main() {
+	const ivec2 l = ivec2(gl_LocalInvocationID.xy), g = ivec2(gl_WorkGroupID.xy);
+	const ivec2 p = min(g * 16 + l, ivec2(pc.dw - 1, pc.dh - 1));
+	const int i = l.y * 16 + l.x;
+	const int k = ((l.y >> 2) * 4 + (l.x >> 2)) * 16 + (l.y & 3) * 4 + (l.x & 3);
+	const ivec2 t = clamp(ivec2(floor((vec2(p) + 0.5) * vec2(pc.rw, pc.rh) / vec2(pc.dw, pc.dh))), ivec2(0), ivec2(pc.rw - 1, pc.rh - 1));
+	const vec3 cp = texelFetch(prev_color, p, 0).rgb, cc = texelFetch(cur_color, p, 0).rgb, co = texelFetch(r_output, p, 0).rgb;
+	const vec2 dv = texelFetch(dilated_motion_vectors, t, 0).xy;
+#ifdef PLACE_HUD
+	const float hp = texelFetch(hud_prev, p >> 1, 0).r;
+#endif
+	if (ui.w[2] != 0u) {                                // HDR: the luma's code the same light would have in SDR
+		const vec3 l = sdr_code(vec3(luma(cp), luma(cc), luma(co)));
+		sL[0][k] = l.x; sL[1][k] = l.y; sL[2][k] = l.z;
+	} else {
+		sL[0][k] = luma(cp);
+		sL[1][k] = luma(cc);
+		sL[2][k] = luma(co);
+	}
+	float m = length(dv * vec2(pc.rw, pc.rh));                                                     // render px
+#ifdef PLACE_HUD
+	if (hp > 0.5) m = -1.0;                                                                        // left out
+#endif
+	sMk[k] = m;
+	barrier();
+	if (i < 16) {                                       // block i: its largest vector
+		float mx = -1.0;
+		for (int j = 0; j < 16; j++) mx = max(mx, sMk[i * 16 + j]);
+		sMx4[i] = mx;
+	}
+	barrier();
+	if (i < 128) {                                      // block b's sum of channel c (3: the count) for the 4 x 4 (h 0) or 16 x 16 mean
+		const int b = i & 15, c = (i >> 4) & 3, h = i >> 6;
+		float m16 = -1.0;
+		for (int j = 0; j < 16; j++) m16 = max(m16, sMx4[j]);
+		const float m4 = sMx4[b], mr = h == 0 ? m4 : m16;
+		const int cl = min(c, 2);                       // the count thread reads a luma it does not use: no branch around the reads
+		float s = 0.0;
+		for (int j = 0; j < 16; j++) {
+			const float mm = sMk[b * 16 + j], lv = sL[cl][b * 16 + j];
+			const float v = c < 3 ? lv : 1.0;
+			if (mm < 0.0) continue;
+			if (mm >= STILL * mr || mr < FLOOR) s += v;
+		}
+		sSum[h][b][c] = s;
+	}
+	barrier();
+	if (i < 16) {
+		const ivec2 q = g * 4 + ivec2(i & 3, i >> 2);
+		if (q.x < pc.mw && q.y < pc.mh) imageStore(rw_place4, q, block_light(vec4(sSum[0][i][0], sSum[0][i][1], sSum[0][i][2], sSum[0][i][3])));
+	} else if (i == 32) {                               // in the second wave, beside the first one's stores
+		vec4 s = vec4(0.0);
+		for (int j = 0; j < 16; j++) s += vec4(sSum[1][j][0], sSum[1][j][1], sSum[1][j][2], sSum[1][j][3]);
+		imageStore(rw_place16, g, block_light(s));
+	}
+}
+#else
 shared float sP[256], sC[256], sO[256], sM[256], sM4[16];
 shared vec4 sS16[16];
 vec4 block_light(vec4 s) { return s.w > 0.0 ? vec4(log(s.xyz / s.w + EPS), 0.0) : vec4(0.0, 0.0, 0.0, 1.0); }
@@ -146,6 +216,7 @@ void main() {
 		imageStore(rw_place16, g, block_light(s));
 	}
 }
+#endif
 
 #else
 layout(local_size_x = 8, local_size_y = 8) in;
@@ -185,6 +256,101 @@ bool off(vec2 y) { return any(lessThan(y, vec2(0.0))) || any(greaterThan(y, vec2
 	return r; }
 LIGHT(light4, place4, 4, pc.mw, pc.mh)
 LIGHT(light16, place16, 16, (pc.dw + 15) / 16, (pc.dh + 15) / 16)
+#ifdef PLACE_FAST
+// FSR_PERF3=1 (pxl_place_fast, pxl_place_hud_fast): every pixel the kernel below writes, the same bits, for less time.
+// Below, every pixel with a field entry walks (1)'s four places one by one, a fetch and its wait at each (on foot, where
+// (1) never holds, all four), and a pixel in the zone waits for about eight fetches in a row before (6), the test that
+// keeps the rule off on foot, can return. Here:
+// - (1) cannot hold where |v| max(rs) (1 + STILL) <= APART: |(v - dq) rs| <= max(rs) (|v| + |dq|) and |dq| < STILL |v|.
+//   The return below asks for |v| max(rs) ZONE_BOUND <= APART with ZONE_BOUND 1.25 against 1 + STILL = 1.15: the
+//   roundings of the lengths, products and differences (a few float steps, under 1e-6 relative) are far inside that
+//   margin, and a NaN or an infinity fails the comparison, so such a vector takes the test as below.
+// - The four places' vectors are fetched together and the test is evaluated at each; the zone and the still texel are the
+//   first place where it holds, as long as no earlier place lies off screen: what the loop below finds, from the same
+//   expressions (x + float(k) f with k 1..4).
+// - The HUD layer and both depths of (6) are fetched together, and (6) returns first where its factor 1 - ramp(dz) is 0.
+//   Below, w (the product of (3) to (5), in [0, 1] for finite block light) times 0 is 0 and returns too; a factor above 0
+//   (or a NaN) goes on, and is still multiplied into w where (6) stands below, so w is the same product in the same order
+//   and meets the same test. The block light pxl_place_mean writes is finite (logs of means of luma codes, 0.02 added, at
+//   most about 5.3 in HDR), so this holds for every input that pass can give.
+// - (2) to (5)'s five 16 x 16 reads are fetched together; LIGHT clamps to the grid, so a read whose test does not use it
+//   is harmless, and each is used under the condition it is read under below.
+// tools/fsr/check-same.py placefast.
+const float ZONE_BOUND = 1.25;
+ivec2 render_texel(vec2 q, vec2 rs) { return clamp(ivec2(floor(q * rs)), ivec2(0), ivec2(pc.rw - 1, pc.rh - 1)); }
+void main() {
+	const ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+	if (p.x >= pc.dw || p.y >= pc.dh) return;
+	const vec2 dims = vec2(pc.dw, pc.dh), x = vec2(p) + 0.5, rs = vec2(pc.rw, pc.rh) / dims;
+	const ivec2 t = clamp(ivec2(floor(x * rs)), ivec2(0), ivec2(pc.rw - 1, pc.rh - 1));
+	const uint fx = texelFetch(game_motion_vector_field_x, t, 0).r, fy = texelFetch(game_motion_vector_field_y, t, 0).r;
+	if (((fx >> 21) & 1023u) == 0u) return;
+	const vec2 f = vec2(unpackHalf2x16(fx & 0xffffu).x, unpackHalf2x16(fy & 0xffffu).x) * dims;   // half vector, display px
+	const vec2 v = 2.0 * f;
+	if (length(v) * max(rs.x, rs.y) * ZONE_BOUND <= APART) return;   // (1) holds at no place
+	// (1) the zone
+	const vec2 q1 = x + float(1) * f, q2 = x + float(2) * f, q3 = x + float(3) * f, q4 = x + float(4) * f;
+	const ivec2 t1 = render_texel(q1, rs), t2 = render_texel(q2, rs), t3 = render_texel(q3, rs), t4 = render_texel(q4, rs);
+	const vec2 d1 = texelFetch(dilated_motion_vectors, t1, 0).xy * dims, d2 = texelFetch(dilated_motion_vectors, t2, 0).xy * dims;
+	const vec2 d3 = texelFetch(dilated_motion_vectors, t3, 0).xy * dims, d4 = texelFetch(dilated_motion_vectors, t4, 0).xy * dims;
+	const bool s1 = length(d1) < STILL * length(v) && length((v - d1) * rs) > APART;
+	const bool s2 = length(d2) < STILL * length(v) && length((v - d2) * rs) > APART;
+	const bool s3 = length(d3) < STILL * length(v) && length((v - d3) * rs) > APART;
+	const bool s4 = length(d4) < STILL * length(v) && length((v - d4) * rs) > APART;
+	const bool o1 = off(q1), o2 = off(q2), o3 = off(q3), o4 = off(q4);
+	if (!(!o1 && (s1 || !o2 && (s2 || !o3 && (s3 || !o4 && s4))))) return;
+	const ivec2 ts = !o1 && s1 ? t1 : !o2 && s2 ? t2 : !o3 && s3 ? t3 : t4;   // the still content's render texel
+#ifdef PLACE_HUD
+	const vec4 h = texelFetch(hud_layer, p, 0);
+#endif
+	const float zs = texelFetch(dilated_depth, ts, 0).r, zt = texelFetch(dilated_depth, t, 0).r;
+#ifdef PLACE_HUD
+	if (max(max(h.a, h.r), max(h.g, h.b)) > 0.02) return;
+#endif
+	// (6) the still content's depth against x's: its factor
+	const float dz = log(max(zs, 1e-9)) - log(max(zt, 1e-9));
+	const float wz = 1.0 - ramp(dz, Z0, Z1);
+	if (wz == 0.0) return;                              // (a NaN goes on, as w * NaN does below)
+	// (2) FSR's branch
+	const vec2 m = texelFetch(disocclusion_mask, t, 0).xy;
+	const bool offP = off(x + f), offC = off(x - f);
+	const vec4 a0 = light16(x);                                   // (previous, current, generated) here
+	const vec4 ap = light16(x + f), ac = light16(x - f), b1 = light16(x + v), b2 = light16(x - v);
+	float bad = a0.w, rf = 9.0;
+	if (!offP && !offC) {
+		rf = abs(ap.x - ac.y); bad = max(bad, max(ap.w, ac.w));
+	}
+	if (!offP && !offC && m.x > 0.0 && m.y > 0.0 && rf <= RB) return;
+	// (3) the road's motion and the light
+	float er = rf;
+	if (!off(x + v)) { er = min(er, abs(a0.y - b1.x)); bad = max(bad, b1.w); }
+	if (!off(x - v)) { er = min(er, abs(a0.x - b2.y)); bad = max(bad, b2.w); }
+	if (er >= 9.0 || bad > 0.0) return;
+	// (4) the light here
+	const float s0 = abs(a0.x - a0.y);
+	const float outside = max(min(a0.x, a0.y) - a0.z, a0.z - max(a0.x, a0.y));
+	float w = ramp(er, R0, R1) * max(1.0 - ramp(s0, K0 * er, K1 * er), ramp(outside, I0, I1));
+	if (w <= 0.0) return;
+	// (5) FSR's light against the place's, and the relight
+	const vec4 b = light4(x);
+	if (b.w > 0.0) return;
+	const float lpl = 0.5 * (b.x + b.y);
+	w *= ramp(abs(lpl - b.z), G0, G1);
+	if (w <= 0.0) return;
+	// (6)'s factor where it stands below
+	w *= wz;
+	if (w <= 0.0) return;
+	const vec4 o = imageLoad(rw_output, p);
+	if (ui.w[2] != 0u) {                                // HDR: relit in the SDR codes of the same light, no clamp at the SDR white
+		const vec3 os = sdr_code(o.rgb);
+		const vec3 r = max((os + EPS) * exp(clamp(lpl - b.z, -3.0, 3.0)) - EPS, 0.0);
+		imageStore(rw_output, p, vec4(pq_code(mix(os, r, w)), o.a));
+		return;
+	}
+	const vec3 r = clamp((o.rgb + EPS) * exp(clamp(lpl - b.z, -3.0, 3.0)) - EPS, 0.0, 1.0);
+	imageStore(rw_output, p, vec4(mix(o.rgb, r, w), o.a));
+}
+#else
 void main() {
 	const ivec2 p = ivec2(gl_GlobalInvocationID.xy);
 	if (p.x >= pc.dw || p.y >= pc.dh) return;
@@ -249,4 +415,5 @@ void main() {
 	const vec3 r = clamp((o.rgb + EPS) * exp(clamp(lpl - b.z, -3.0, 3.0)) - EPS, 0.0, 1.0);
 	imageStore(rw_output, p, vec4(mix(o.rgb, r, w), o.a));
 }
+#endif
 #endif

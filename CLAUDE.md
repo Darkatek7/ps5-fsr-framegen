@@ -214,7 +214,17 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   issued in batches (`hud_coarse_batch`). `check-same.py msad|nodist|hcbatch` on lavapipe with negative controls (the
   search through test kernels that reduce in LDS); the correction runs on the hardware only where a frame has a zero
   luma byte, which `check-of.py` counts in a capture. Estimated 0.4 to 0.7 ms a list; perf2, perf2p and the capture
-  siblings perf2m and of2; "Another cheaper list" in stream-measure.md. `FSR_PLACE=1` (with `FSR_SEQ=fg`, with `FSR_HUD=layer` also
+  siblings perf2m and of2; "Another cheaper list" in stream-measure.md. `FSR_PERF3=1` (with `FSR_PLACE=1`; 2026-12-04,
+  not run on the console): `pxl_place_mean[_hud]` and `pxl_place[_hud]` on their `*_fast` kernels (`pxl_place.comp`'s
+  `PLACE_FAST`), every value they write the same, the passes, bindings and barriers as they were (run 96 measured the
+  two at about 1.0 ms a list on foot, where the rule never acts). The block light's sums run in 128 threads at once, each
+  in the old order (they ran in 16 threads, two dependent LDS reads a pixel, while seven waves waited), with the five
+  fetches before the first wait. The apply returns where (1) cannot hold at any place (|v| max(rs) 1.25 <= 8; the bound
+  is 1.15), fetches the four places together and tests (6) before the light reads. `check-same.py placefast` on lavapipe:
+  fuzz in SDR and HDR with and without the HUD, at the bound, a followed vehicle, and int18's chain on lab drives,
+  chases and on foot, every texel equal, seven negative controls caught; int20 rebuilt byte for byte. Estimated 0.35 to
+  0.55 ms a list on foot; int22p and int22mp (int20 + `FSR_PERF2=1 FSR_PERF3=1`); "Cheaper place passes (FSR_PERF3=1)"
+  in stream-measure.md. `FSR_PLACE=1` (with `FSR_SEQ=fg`, with `FSR_HUD=layer` also
   `FSR_HUDPREV=1`; int19 is int18 plus it, built 2026-12-03, not run on the console): `pxl_place.comp` after `pxl_apply`.
   `pxl_place_mean` keeps the surface layer's light (a still vehicle's or character's own pixels left out) of the previous,
   current and generated frame per 4 x 4 and 16 x 16 block, in `pxl_mean`'s memory; `pxl_place` relights FSR's picture with
