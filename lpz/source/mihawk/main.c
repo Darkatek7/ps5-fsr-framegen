@@ -942,6 +942,9 @@ int main(void) {
 #ifdef FSR_SEQ_HUDCOARSE                               /* named only when set, as FSR_INSET */
           ", FSR_HUDCOARSE=1"
 #endif
+#ifdef FSR_SEQ_PERF2                                   /* named only when set, as FSR_INSET */
+          ", FSR_PERF2=1"
+#endif
 #ifdef FSR_SEQ_PLACE                                   /* named only when set, as FSR_INSET */
           ", FSR_PLACE=1"
 #endif

@@ -1,0 +1,35 @@
+Changes to AMD FidelityFX SDK v2.4.0's FSR shader sources (MIT, see the SDK's docs/license.md), on top of
+ffx-glslang.patch and any of the other patches (its hunk touches only SampleDistortionField). tools/fsr/build.py applies
+it for the groups "find" (fi_reconstruct_previous_depth_nd) and "fiasilstilllzpzknd" / "fisilstilllzpzknd" (the mask of
+int18, *_atlas_dm_sil_still_lightz_prevzk_nd on the console, *_dm_sil_still_lightz_prevzk_nd on the PC).
+
+FSR_PERF2: the distortion field read as the constant it is. FSR samples r_input_distortion_field (a lens-distortion
+offset in UV) before it loads depth or vectors in fi_reconstruct_previous_depth (once a texel), fi_disocclusion_mask
+(LoadEstimatedDepth: once for each of the eight depth taps of ComputeDepthClip, each tap's load waiting for its sample)
+and fi_game_motion_vector_field. LPZ binds its black image there (tools/fsr/sequence.py, distortion_field=NULL; only
+ever read: as this texture and as the scene change result, which the search and scale passes only load), so every
+sample is 0 and FfxInt32x2(0 * RenderSize()) is (0, 0): the loads read the same texels with or without it, and the
+passes store the same values, bit for bit (tools/fsr/check-same.py nodist on lavapipe). The texture stays declared, so
+the kernels' bindings and the console's descriptor tables are those of the passes they replace.
+fi_game_motion_vector_field keeps its sample: its output depends on the order in which its atomics land (a texel's
+secondary loop stops at the fourth primary entry an atomic returns to it), so no comparison could tell a change of the
+kernel from a change of that order.
+
+diff --git a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h
+--- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h
++++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h
+@@ -527,7 +527,14 @@
+     Texture2D<FfxFloat32x2> r_input_distortion_field FFX_DECLARE_SRV(FFX_FRAMEINTERPOLATION_BIND_SRV_DISTORTION_FIELD);
+     FfxFloat32x2 SampleDistortionField(FFX_PARAMETER_IN FfxFloat32x2 fUv)
+     {
++#if defined(FFX_FRAMEINTERPOLATION_NO_DISTORTION_FIELD)
++        // FSR_PERF2=1 (tools/fsr/ffx-nodist.patch): LPZ binds its black image here, which nothing writes, so the sample is
++        // 0 and the callers' pixel offset FfxInt32x2(0 * RenderSize()) is 0. The texture stays declared (the binding and
++        // the pass's table are unchanged); the callers' loads no longer wait for a sample.
++        return FfxFloat32x2(0.0f, 0.0f);
++#else
+         return r_input_distortion_field.SampleLevel(s_LinearClamp, fUv, 0);
++#endif
+     }
+ #endif
+ 

@@ -253,6 +253,18 @@ assert os.environ.get('FSR_PXSPLIT', '') in ('', '0', '1'), 'FSR_PXSPLIT: 1, 0 o
 assert not PXSPLIT or PXBAND, 'FSR_PXSPLIT=1 needs FSR_PXBAND=1 (it splits pxl_apply_band)'
 HUDCOARSE = os.environ.get('FSR_HUDCOARSE', '') not in ('', '0')  # FSR_HUDCOARSE=1: fi_interpolate's HUD tests behind hud_coarse.comp's bits
 assert os.environ.get('FSR_HUDCOARSE', '') in ('', '0', '1'), 'FSR_HUDCOARSE: 1, 0 or nothing'
+# FSR_PERF2=1: the same bits for less work: the optical flow's search on the masked SAD instruction (*_msad,
+# ffx-msad.patch), fi_reconstruct_previous_depth and the mask without their samples of the distortion field LPZ binds as
+# its black image (*_nd, ffx-nodist.patch; build.py builds the mask's only for int18's), hud_coarse with its fetches
+# batched (hud_coarse_batch); tools/fsr/check-same.py msad, nodist, hcbatch
+PERF2 = os.environ.get('FSR_PERF2', '') not in ('', '0')
+assert os.environ.get('FSR_PERF2', '') in ('', '0', '1'), 'FSR_PERF2: 1, 0 or nothing'
+OF_SEARCH = 'of_compute_optical_flow_advanced_v5' + ('_msad' if PERF2 else '')
+def perf2_kernel(kern):
+    """FSR_PERF2=1: the console's kernel for fichain's pass, its *_nd variant for the two passes that sample the distortion field"""
+    if not PERF2 or not kern.startswith(('fi_reconstruct_previous_depth', 'fi_disocclusion_mask')): return kern
+    assert os.path.exists(os.path.join(FSR_DIR, kern + '_nd.json')), 'FSR_PERF2=1: no %s_nd (tools/fsr/build.py builds the mask\'s for int18\'s only)' % kern
+    return kern + '_nd'
 assert os.environ.get('FSR_PXLIGHT', '') in ('', '0', '1'), 'FSR_PXLIGHT: 1, 0 or nothing'
 assert not PXLIGHT or SEQ == 'fg', 'FSR_PXLIGHT=1 needs FSR_SEQ=fg'
 GATE = os.environ.get('FSR_GATE', '') not in ('', '0')    # FSR_GATE=1: no fresh copy, the current frame (gate_copy.comp)
@@ -502,7 +514,7 @@ else:
         FP('of_compute_luminance_pyramid', SPD_X, SPD_Y, [S(x) for x in cur] + [U(0), U(7)], m)
         for l in range(LEVELS - 1, {'full': -1, 'lite': 0, 'lite2': 1}[OF], -1):
             lw, lh = LS[l]; fw, fh = FS[l]
-            FP('of_compute_optical_flow_advanced_v5', cd(cd(lw, 4) * 16, 64), cd(lh, 16),
+            FP(OF_SEARCH, cd(cd(lw, 4) * 16, 64), cd(lh, 16),
                [T(cur[l]), T(prv[l]), S(A(l)[l]), S(SCD), U(l)], m)
             FP('of_filter_optical_flow_v5', cd(fw, 16), cd(fh, 4), [T(A(l)[l]), S(B(l)[l] if l else OUT), U(l)], m)
             if l:
@@ -533,6 +545,7 @@ else:
         CAP = [PREV_LUMA]
         CAPW, CAPH = W, 2176
         if OF != 'full': INFO['of'] = OF                  # FSR_OF=lite: check-of.py judges scaled_0 as the flow
+        if PERF2: INFO['perf2'] = 1                      # FSR_PERF2: the search as of_compute_optical_flow_advanced_v5_msad
     elif SEQ in ('fi', 'raw'):
         # FI. FSR 3's frame interpolation is built on the game's motion vectors and depth; the optical flow only corrects
         # it. This sequence runs the three of its passes that need nothing from the game, as ffxFrameInterpolationDispatch
@@ -813,7 +826,7 @@ else:
         def console(e, cap=0):
             """fichain's dispatch e as a pass of the console: the kernel (its *_atlas variant where the pyramid is bound)
             with the bindings in the order of its json, each the console's image of fichain's resource."""
-            kern = fgcap.console_kernel(e['name'])
+            kern = perf2_kernel(fgcap.console_kernel(e['name']))
             j = json.load(open(os.path.join(FSR_DIR, kern + '.json')))
             assert j['bindings'][[b['kind'] for b in j['bindings']].index('uniform')]['bytes'] == 192 and \
                 um(kern)['members'] == um('fi_interpolate')['members'], kern     # cbFI as fichain packs it
@@ -901,9 +914,10 @@ else:
             """FSR_HUDCOARSE=1: hud_coarse.comp, in every list (mode 2), after ov_mark marked the kept coverage and before the
             mask writes the gate's bits into the same buffer: the game's HUD layer and the kept coverage as fi_interpolate
             reads them, its bits into the light buffer behind the gate's rows."""
-            j = json.load(open(os.path.join(FSR_DIR, 'hud_coarse.json')))
+            hc = 'hud_coarse_batch' if PERF2 else 'hud_coarse'                               # FSR_PERF2=1: its fetches batched
+            j = json.load(open(os.path.join(FSR_DIR, hc + '.json')))
             assert not j['rejected'] and j['push_bytes'] == 24, (j['rejected'], j['push_bytes'])   # six push dwords, as hud_window
-            EXTRA['fsr_hud_coarse'] = (6, [b['vk'] for b in j['bindings']])
+            EXTRA['fsr_' + hc] = (6, [b['vk'] for b in j['bindings']])
             assert e['push'] == [W, H, fichain.hud_coarse_base(W, H, RW, RH), cd(cd(W, 8), 16), cd(W, 8), cd(H, 8)], e['push']
             b_ = []
             for b in j['bindings']:
@@ -911,7 +925,7 @@ else:
                 if b['kind'] == 'texture': assert r in ('hud_layer', 'hud_prev'); b_.append(T(RES[r]))
                 else: assert b['kind'] == 'buffer' and r == 'light'; b_.append(('B', LIGHT_BUF))
             assert len(b_) == len(e['binds'])
-            passes.append(dict(k=K('fsr_hud_coarse'), gx=e['groups'][0], gy=e['groups'][1], binds=b_, mode=2, push=list(e['push'])))
+            passes.append(dict(k=K('fsr_' + hc), gx=e['groups'][0], gy=e['groups'][1], binds=b_, mode=2, push=list(e['push'])))
             return passes[-1]
         def own_pass(e):
             """A kernel of this directory with six push dwords (FSR_PXLIGHT=1's pxl_mean, pxl_apply), in every list (mode 2):
@@ -984,6 +998,7 @@ else:
                 if PXBAND: f.write('/* FSR_PXBAND=1: and its band rule where one sample lies off screen (pxl_apply.comp, PXL_BAND) */\n#define FSR_SEQ_PXBAND 1\n')
                 if PXSPLIT: f.write('/* FSR_PXSPLIT=1: pxl_apply_band as two passes, the step rule and the band rule (pxl_apply.comp, PXL_BAND_ONLY) */\n#define FSR_SEQ_PXSPLIT 1\n')
                 if HUDCOARSE: f.write('/* FSR_HUDCOARSE=1: fi_interpolate\'s HUD tests behind hud_coarse.comp\'s bits (ffx-hudcoarse.patch) */\n#define FSR_SEQ_HUDCOARSE 1\n')
+                if PERF2: f.write('/* FSR_PERF2=1: the same bits for less work (ffx-msad.patch, ffx-nodist.patch, hud_coarse_batch) */\n#define FSR_SEQ_PERF2 1\n')
                 if EDGEFIELD: f.write('/* FSR_EDGEFIELD=1: the game vector field continued past the edge the picture leaves through (ffx-edgefield.patch) */\n#define FSR_SEQ_EDGEFIELD 1\n')
                 if EDGE: f.write('/* FSR_EDGE=1: fi_interpolate leaves the frames\' outermost %d rows and columns out */\n#define FSR_SEQ_EDGE %d\n' % (2, 2))
                 if BORDER: f.write('/* FSR_BORDER=repair: the game frames\' outermost 2 rows and columns replaced by the third */\n#define FSR_SEQ_BORDER 1\n')
@@ -1308,6 +1323,7 @@ else:
         if PXSPLIT: INFO['pxsplit'] = 1                  # FSR_PXSPLIT: pxl_apply_rgb and pxl_band in its place (absent without it)
         if PLACE: INFO['place'] = 1                      # FSR_PLACE: pxl_place_mean and pxl_place after pxl_apply (absent without it)
         if HUDCOARSE: INFO['hudcoarse'] = 1              # FSR_HUDCOARSE: hud_coarse and fi_interpolate_atlas_hudfall_lightz_slide_hc (absent without it)
+        if PERF2: INFO['perf2'] = 1                      # FSR_PERF2: the *_msad search, the *_nd passes, hud_coarse_batch (absent without it)
         if SLIDE: INFO['slide'] = 1                      # FSR_SLIDE: fi_interpolate_atlas_hudfall_lightz_slide (absent without it)
         if PREVZH: INFO['prevzh'] = PREVZH               # FSR_PREVZ=4, 5: fi_disocclusion_mask_atlas_dm_sil_still_lightz_prevzh, _prevzv on the kept image (absent without it)
         if EDGEFIELD: INFO['edgefield'] = 1              # FSR_EDGEFIELD: fi_game_motion_vector_field_edgefield (absent without it)
