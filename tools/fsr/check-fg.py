@@ -1195,9 +1195,9 @@ PLACE_FAULTS = ('placemean', 'placeflag', 'place')                     # only wi
 
 def chain_options(M):
     """fichain.Chain's keywords for the options a manifest names beyond simulate's own: FSR_SHADE, FSR_EDGEFIELD, FSR_SLIDE,
-    FSR_STILLFIELD, FSR_PXLIGHT, FSR_PXBAND, FSR_PXSPLIT, FSR_PLACE and FSR_PREVZ=4..6 (on a zero kept image, as fgcap.record
-    has it). No HUD layer: check runs every stage with the kernels without it."""
-    o = {k: True for k in ('shade', 'edgefield', 'slide', 'stillfield', 'pxlight', 'pxband', 'pxsplit', 'place') if M.get(k, 0)}
+    FSR_STILLFIELD, FSR_PXLIGHT, FSR_PXBAND, FSR_PXSPLIT, FSR_PLACE, FSR_LIGHTMV and FSR_PREVZ=4..6 (on a zero kept image,
+    as fgcap.record has it). No HUD layer: check runs every stage with the kernels without it."""
+    o = {k: True for k in ('shade', 'edgefield', 'slide', 'stillfield', 'pxlight', 'pxband', 'pxsplit', 'place', 'lightmv') if M.get(k, 0)}
     if M.get('prevzh'):
         rw, rh = M['render']
         o.update(prevz=np.zeros((-(-rh // 2), -(-rw // 2), 4), np.float16), prevz_test='h' if M['prevzh'] in (1, True) else M['prevzh'])
@@ -1416,8 +1416,8 @@ def selftest(args, hdr=False):
     passes, needs FG_PXBAND=1), FG_PLACE=1 with FSR_PLACE=1's pxl_place_mean and pxl_place; with FG_PXLIGHT=1 or FG_PLACE=1
     the stage inpaint is left out (the console's capture of the output is the picture after those passes). A given fg
     manifest decides them by its "dm", "sil", "still", "shadow", "hold", "light", "lightz", "pxlight", "pxband", "pxsplit"
-    and "place" (and runs the chain with its "shade", "edgefield", "slide", "stillfield" and "prevzh" too: chain_options),
-    and the capture holds its stages; the faults of stages it does not hold are left out."""
+    and "place" (and runs the chain with its "shade", "edgefield", "slide", "stillfield", "lightmv" and "prevzh" too:
+    chain_options), and the capture holds its stages; the faults of stages it does not hold are left out."""
     global FILTER, HDR
     FILTER = 'lavapipe'                                     # the captures here are lavapipe's (texture_filter)
     HDR = hdr
