@@ -294,9 +294,12 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   copy never arms); implies `FSR_DEPTH=hook` (at 50% FSR reads the depth the game hands its upscaler, the scan's other
   candidate there; at 60% only said; still read at the flip). Host tests `tools/fsr/test-res.c`, `listlint.py --res`. On
   the console (run 100, HDR, the owner driving): int26r50 and int27 at 50% armed at t=36, the list 5.7 to 7.3 ms; without
-  PS Patch System's unlock int27 at 50% held 33.3 to 33.7 ms a game frame where int26 at 60% took 33.4 to 37.5; int27's 60%
-  half and a switch in the menu not run, the 50% depth at the flip not captured. The console went down at int27's first
-  game start (below, "The console went down"). "The notch, integrated", "Invalid game vectors" and "The render resolution"
+  PS Patch System's unlock int27 at 50% held 33.3 to 33.7 ms a game frame where int26 at 60% took 33.4 to 37.5; the menu's
+  switch 50 -> 60 ran (boot3 60%, the 2304x1296 sequence, armed; a close at t=26 right after the switch left
+  `fsr_copy_em_teste`, so the next start held frame generation off until `fsr_copy_auto`); the 50% depth at the flip not
+  captured. The console went down twice with int27 loaded, both times while the owner streamed the picture to Moonlight
+  (ProsperoSunshine on the console): at the game's logo on its first start and right after a close; the starts and
+  closes without a stream ran (below, "The console went down"). "The notch, integrated", "Invalid game vectors" and "The render resolution"
   at stream-measure.md's end. `FSR_PLACE=1` (with `FSR_SEQ=fg`, with `FSR_HUD=layer` also
   `FSR_HUDPREV=1`; int19 is int18 plus it, built 2026-12-03, not run on the console): `pxl_place.comp` after `pxl_apply`.
   `pxl_place_mean` keeps the surface layer's light (a still vehicle's or character's own pixels left out) of the previous,
@@ -350,8 +353,9 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   generation on: left the game's own frames held twice, right every frame; it finds which frames are the game's from
   the HUD, frame by frame, and leaves a recording's repeated frames out. Tried on a synthetic clip and on one clip
   of the console's recorder. `--webp` writes the animated WebP the README shows (`assets/comparison.webp`: the owner's
-  recording `i4` of v0.3.0 (int24, run 97) while driving, in HDR from second 2, `--start 2 --dur 3 --white 70 --slow 4
-  --hud 40,890,285,155`; 3.6 MiB; until v0.3.0 it was `a1` of v0.2.0 from second 3, 3.0 MiB).
+  recording `p1` of v0.4.0 (int27 at 50%, run 100) while driving, in HDR from second 12, `--start 12 --dur 3 --white 70
+  --slow 4 --hud 40,890,285,155`; 3.5 MiB; for v0.3.0 it was `i4` (int24, run 97) from second 2, before that `a1` of
+  v0.2.0).
   Recordings are game footage: under `out/` only.
 - Tests are the host programs `tools/fsr/test-*.c` (the hook routines, with a PM4 interpreter),
   `tools/fsr/check-same.py` (a cheaper kernel against the one it replaces on lavapipe, byte for byte),
@@ -1268,8 +1272,10 @@ Still open before anything useful runs:
     int17g with its launcher killed first and sent int18 by hand about 90 s after the close: no fall. **A fall of
     another kind** (run 100, 2026-12-05, int27): sent to a freshly restarted console with no game closed before, it went
     down at the game's logo on the first start, after boot3 had finished and the injector had been spawned; nothing of
-    the injector reached the disk (`out/keep/run100/crash-int27/README.txt`). Cause not known; the owner suspects
-    Moonlight streaming (ProsperoSunshine on the console) running at the time, not shown. The second start ran.
+    the injector reached the disk (`out/keep/run100/crash-int27/README.txt`). Cause not known; the owner's picture was being
+    streamed to Moonlight (ProsperoSunshine on the console) at the time. The second start ran. Later that day the console
+    went down again right after a game close, with the stream running again; the starts and closes without a stream ran,
+    and the owner puts both falls down to the stream (a correlation; no log survived either).
 - **GPU time in heavier scenes.** In the marker run's scene (night, a house with a deck, cutscene cameras) the
   game no longer held 33.3 ms with the `fg` list's 7 ms: 34 to 37 ms on average and 43 to 90% of its frames late,
   from before the first marker was armed. The c4 run at the same house by day: 33.3 ms and 0 to 3% late before

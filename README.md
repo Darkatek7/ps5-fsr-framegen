@@ -17,7 +17,7 @@
 
 <p align="center"><img src="assets/comparison.webp" width="900" alt="Side by side, slowed down four times: on the left only the game's own frames, on the right every frame with the generated ones in between."></p>
 
-<p align="center"><sub>One recording of the console's output with v0.3.0 while driving (HDR, tone-mapped here), slowed down four times.<br>
+<p align="center"><sub>One recording of the console's output with v0.4.0 at 1080p while driving (HDR, tone-mapped here), slowed down four times.<br>
 Left: only the game's own frames, as it shows them at 30 a second. Right: every frame, the generated ones in between.</sub></p>
 
 <p align="center"><img src="assets/pipeline.svg" width="900" alt="The game's frames, motion vectors, depth and HUD layer go through FSR 3's optical flow and frame interpolation on the PS5's GPU; the display gets a generated frame between every two game frames."></p>
@@ -78,8 +78,8 @@ To remove it: take the payload out of the autoload list and delete `/data/lpz/`.
 This build runs FSR 3 and nothing else: LPZ's own interpolators, presets and sharpness are not in its menu.
 *Advanced settings* have the *Render resolution*: **50%** (1920x1080, as the release's config sets it) or **60%**
 (2304x1296). 50% gives the game more time per frame; 60% is sharper. A change is saved at once and applies at the next
-game start; the menu shows "(next start)" until then. Close the game once frame generation is on (see the guard files
-below) and wait about 20 seconds before starting it again: the payload's launcher sets the resolution only after the
+game start; the menu shows "(next start)" until then. Keep playing until frame generation has been on for about half a
+minute (see the guard files below), then close the game and wait about 20 seconds before starting it again: the payload's launcher sets the resolution only after the
 old game is gone, and a game started earlier runs without frame generation. They also keep
 LPZ's *Graphics* (*Performance*: lighter shadows and volumetrics; *Native*: as the game ships them), the latency
 setting and the shortcuts. The FPS counter is off in the release's config and can be turned on in the menu. The rest
@@ -103,7 +103,8 @@ Two guard files keep a crash from repeating:
   drive tried.
 - **Driving in sun.** The vehicle's shadow stays in place, but where a part of it is narrower along the road than
   the road moves in one frame (the lobe of a pickup's cab, its side mirror's shadow), a light wedge can still be cut
-  into it in some generated frames: both of FSR's samples land on sunlit road on either side. This release fills part
+  into it in some generated frames: both of FSR's samples land on sunlit road on either side. In bright sun a shadow's
+  edge beside the vehicle can tear in single generated frames. This release fills part
   of it (on the PC about half of a side mirror's shadow loop). Lane markings that pass under the shadow sometimes show
   a faint ghost there.
 - **Floating markers.** Icons the game draws over places in the world move only at 30 frames a second in the
@@ -114,8 +115,9 @@ Two guard files keep a crash from repeating:
   frame (it moves at 30 frames a second there); gaps between two HUD elements have nothing to interpolate from.
 - **Not there:** scene change detection, per-frame camera constants, FSR's HDR colour settings, the FSR upscaler.
 - **One console.** Everything here was measured on a single PS5 Slim, and the driving fixes on one vehicle. During
-  testing the console went down once at the game's logo, right after the payload was sent to a freshly restarted
-  console (possibly with game streaming running at the time; not shown); the next start ran.
+  testing the console went down twice while its picture was being streamed to Moonlight (ProsperoSunshine on the
+  console): once at the game's logo, once right after the game was closed. No log survived, so the cause is not
+  proven; without streaming every start and close ran. Do not stream while the payload runs.
 - FSR 4 is not possible this way: it ships only as signed Windows binaries.
 
 ## How it works
