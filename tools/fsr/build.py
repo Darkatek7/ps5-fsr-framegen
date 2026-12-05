@@ -4,7 +4,7 @@
 them LPZ's sequence builder would accept.
 
   tools/fsr/docker-build.sh            every pass
-  tools/fsr/docker-build.sh fi of      only these groups (fi, of, up; fia, fih, fihm, fie, fiae, fihme, fihe, fidm, fiadm, fisil, fiasil, fistill, fiastill, fisilstill, fiasilstill, fihp, fihmp, fihf, fihmf, fis, fihfs, fihmfs, fisilstillh, fiasilstillh, fiho, fihmfh, fihfh, fisilstill2, fiasilstill2, fisilstill2h, fiasilstill2h, fisilpz, fisilpza, fisilpzb, fisilstillpz, fisilstillpza, fisilstillpzb, fiasilpz, fiasilstillpz, fishade, fihfshade, fief, filight, fihflight, fisilstilllz, fiasilstilllz, filightz, fihflightz, filightzs, fihflightzs, fihflightzsc, fihmflightzsc, filightzsnf.., fihmflightzsnf.., fihflightzsnf.., hcnf, filightzsmv, fihmflightzsmv, fihflightzsmv, fihflightzsmvc, fihmflightzsmvc, hcmv, hc only when named)
+  tools/fsr/docker-build.sh fi of      only these groups (fi, of, up; fia, fih, fihm, fie, fiae, fihme, fihe, fidm, fiadm, fisil, fiasil, fistill, fiastill, fisilstill, fiasilstill, fihp, fihmp, fihf, fihmf, fis, fihfs, fihmfs, fisilstillh, fiasilstillh, fiho, fihmfh, fihfh, fisilstill2, fiasilstill2, fisilstill2h, fiasilstill2h, fisilpz, fisilpza, fisilpzb, fisilstillpz, fisilstillpza, fisilstillpzb, fiasilpz, fiasilstillpz, fishade, fihfshade, fief, filight, fihflight, fisilstilllz, fiasilstilllz, filightz, fihflightz, filightzs, fihflightzs, fihflightzsc, fihmflightzsc, filightzsnf.., fihmflightzsnf.., fihflightzsnf.., hcnf, filightzsmv, fihmflightzsmv, fihflightzsmv, fihflightzsmvc, fihmflightzsmvc, hcmv, fihflightzscst, fihmflightzscst, filightzsst, fiasilstilllzpzkndst, fisilstilllzpzkst, fisilstilllzst, fihflightzscst2, fihmflightzscst2, filightzsst2, hc only when named)
   FSR_SDK_DIR, FSR_OUT_DIR    other directories than out/ffx-sdk, out/fsr (relative: to the repo); docker-build.sh
                               does not pass them on, so give them to its docker run with -e
 
@@ -51,7 +51,11 @@ the output, with its push constants, and the kernels of HC_VARIANTS: one of thos
 "fihflightzsnf<f>[r<r>]" and "hcnf" are FSR_NFILL's fills where neither frame is painted at a screen edge (ffx-nfill.patch, pxl_apply.comp's
 PXL_NFILL; NFILL_VARIANTS below), PC only so far. "filightzsmv", "fihmflightzsmv", "fihflightzsmv", "fihflightzsmvc",
 "fihmflightzsmvc" and "hcmv" are FSR_LIGHTMV's: FSR_SLIDE's slide and pxl_apply's step rule ramped in with the pixel's own
-motion (ffx-lightmv.patch, pxl_apply.comp's PXL_MV; LIGHTMV_RAMP below).
+motion (ffx-lightmv.patch, pxl_apply.comp's PXL_MV; LIGHTMV_RAMP below). "fihflightzscst", "fihmflightzscst", "filightzsst",
+"fiasilstilllzpzkndst", "fisilstilllzpzkst" and "fisilstilllzst" are FSR_STRADDLE's (ffx-straddle.patch on top of the whole
+union, STRADDLE_PATCH below): int24's fi_interpolate and mask with the straddle term and its depth gate, <pass>..._straddle.
+"fihflightzscst2", "fihmflightzscst2" and "filightzsst2" are FSR_STRADDLE=2's fi_interpolate, <pass>..._straddle2: the
+moved test on the larger side (FFX_FRAMEINTERPOLATION_STRADDLE_MOVED 3); its mask is FSR_STRADDLE=1's.
 
 Output: out/fsr/<pass>.{spv,json,txt,bin,cache} and a table. The exit status is 0 only if every pass is accepted.
 Nothing here runs on the console and nothing under lpz/ is written."""
@@ -312,6 +316,44 @@ for _k in (1, 2, 3):
                                    patch=GROUPS['fiefs']['patch'] + ('ffx-stillland.patch',), defs=GROUPS['fiefs']['defs'] + _land)
     GROUPS['fiefsl%dov' % _k] = dict(GROUPS['fiefsov'], suffix='_edgefield_stillfield_land%d_ov' % _k,
                                      patch=GROUPS['fiefsov']['patch'] + ('ffx-stillland.patch',), defs=GROUPS['fiefsov']['defs'] + _land)
+# FSR_STRADDLE=1 (with FSR_LIGHTZ=1 FSR_SLIDE=1): FSR_LIGHT's rule also where both samples are painted and of the same light
+# but straddle a still shadow narrower than the vector (the notch in a cab shadow's lobe), gated by a second bit plane the
+# mask writes behind hud_coarse's words in the light buffer (ffx-straddle.patch). The patch sits on build-test.sh's whole
+# union (a hunk in ffx-slide.patch's context; it does not apply on the mask's own chain), so every group carries that union in
+# its order, and build-test.sh lists them last: fihflightzscst <pass>_atlas_hudfall_lightz_slide_hc_straddle (console),
+# fihmflightzscst <pass>_hudfall_lightz_slide_hc_straddle and filightzsst <pass>_lightz_slide_straddle (PC); the mask
+# fiasilstilllzpzkndst <pass>_atlas_dm_sil_still_lightz_prevzk_nd_straddle (console, int24's mask), fisilstilllzpzkst
+# <pass>_dm_sil_still_lightz_prevzk_straddle (PC, as tools/fsr/fichain.py runs int24's) and fisilstilllzst
+# <pass>_dm_sil_still_lightz_straddle (PC, check-fg.py's synthetic self-test, which has no kept image)
+STRADDLE_UNION = ('ffx-atlas.patch', 'ffx-hud.patch', 'ffx-hudprev.patch', 'ffx-edge.patch', 'ffx-dm.patch', 'ffx-sil.patch',
+                  'ffx-still.patch', 'ffx-hudfall.patch', 'ffx-shadow.patch', 'ffx-hold.patch', 'ffx-still2.patch', 'ffx-shade.patch',
+                  'ffx-edgefield.patch', 'ffx-light.patch', 'ffx-lightz.patch', 'ffx-slide.patch', 'ffx-hudcoarse.patch',
+                  'ffx-lightmv.patch', 'ffx-stillfield.patch', 'ffx-prevz.patch', 'ffx-ovclean.patch', 'ffx-msad.patch',
+                  'ffx-nodist.patch', 'ffx-stillland.patch')
+STRADDLE_PATCH = STRADDLE_UNION + ('ffx-straddle.patch',)
+STRADDLE_FI = ['-DFFX_FRAMEINTERPOLATION_LIGHT_STRADDLE=3', '-DFFX_FRAMEINTERPOLATION_STRADDLE_GATE=1']   # K = 4, bound 0.01: the patch's defaults
+STRADDLE_DM = ['-DFFX_FRAMEINTERPOLATION_STRADDLE_GATE=1']
+GROUPS['fihflightzscst'] = dict(GROUPS['fihflightzsc'], suffix='_atlas_hudfall_lightz_slide_hc_straddle', patch=STRADDLE_PATCH,
+                                defs=GROUPS['fihflightzsc']['defs'] + STRADDLE_FI)
+GROUPS['fihmflightzscst'] = dict(GROUPS['fihmflightzsc'], suffix='_hudfall_lightz_slide_hc_straddle', patch=STRADDLE_PATCH,
+                                 defs=GROUPS['fihmflightzsc']['defs'] + STRADDLE_FI)
+GROUPS['filightzsst'] = dict(GROUPS['filightzs'], suffix='_lightz_slide_straddle', patch=STRADDLE_PATCH, defs=GROUPS['filightzs']['defs'] + STRADDLE_FI)
+GROUPS['fiasilstilllzpzkndst'] = dict(GROUPS['fiasilstilllzpzknd'], suffix='_atlas_dm_sil_still_lightz_prevzk_nd_straddle', patch=STRADDLE_PATCH,
+                                      defs=GROUPS['fiasilstilllzpzknd']['defs'] + STRADDLE_DM)
+GROUPS['fisilstilllzpzkst'] = dict(GROUPS['fisilstilllzpzk'], suffix='_dm_sil_still_lightz_prevzk_straddle', patch=STRADDLE_PATCH,
+                                   defs=GROUPS['fisilstilllzpzk']['defs'] + STRADDLE_DM)
+GROUPS['fisilstilllzst'] = dict(GROUPS['fisilstilllz'], suffix='_dm_sil_still_lightz_straddle', patch=STRADDLE_PATCH,
+                                defs=GROUPS['fisilstilllz']['defs'] + STRADDLE_DM)
+# FSR_STRADDLE=2: fi_interpolate's moved test on the larger side, unless the other side changed the opposite way (notch3's mxa,
+# FFX_FRAMEINTERPOLATION_STRADDLE_MOVED 3), against the side mirror's loop beside the cab's shadow; only fi_interpolate changes
+# (the mask is fiasilstilllzpzkndst's / fisilstilllzpzkst's): fihflightzscst2 <pass>_atlas_hudfall_lightz_slide_hc_straddle2
+# (console), fihmflightzscst2 <pass>_hudfall_lightz_slide_hc_straddle2 and filightzsst2 <pass>_lightz_slide_straddle2 (PC)
+STRADDLE_FI2 = STRADDLE_FI + ['-DFFX_FRAMEINTERPOLATION_STRADDLE_MOVED=3']
+GROUPS['fihflightzscst2'] = dict(GROUPS['fihflightzscst'], suffix='_atlas_hudfall_lightz_slide_hc_straddle2',
+                                 defs=GROUPS['fihflightzsc']['defs'] + STRADDLE_FI2)
+GROUPS['fihmflightzscst2'] = dict(GROUPS['fihmflightzscst'], suffix='_hudfall_lightz_slide_hc_straddle2',
+                                  defs=GROUPS['fihmflightzsc']['defs'] + STRADDLE_FI2)
+GROUPS['filightzsst2'] = dict(GROUPS['filightzsst'], suffix='_lightz_slide_straddle2', defs=GROUPS['filightzs']['defs'] + STRADDLE_FI2)
 # FSR_PERF2=1: the optical flow's search with its sums of absolute differences on the masked SAD instruction and an exact
 # correction where a pixel byte is 0 (ffx-msad.patch): ofm, of_compute_optical_flow_advanced_v5_msad (the console). For
 # tools/fsr/check-same.py msad on lavapipe, the stock search and that one with their reductions through LDS (any wave size):

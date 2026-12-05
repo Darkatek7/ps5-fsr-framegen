@@ -103,6 +103,18 @@
 #                 out from behind it by a relative colour test (2), so the followed vehicle's licence plate keeps its lower
 #                 edge in a turn (stream-measure.md, "The plate's lower edge in a turn (FSR_STILLLAND)"). Same bindings;
 #                 nothing else changes.
+#                 FSR_STRADDLE=1 (with int24's FSR_LIGHTZ=1 FSR_SLIDE=1 FSR_HUDCOARSE=1 FSR_PREVZ=6 FSR_PERF2=1) runs the mask as
+#                 fi_disocclusion_mask_atlas_dm_sil_still_lightz_prevzk_nd_straddle and fi_interpolate as
+#                 fi_interpolate_atlas_hudfall_lightz_slide_hc_straddle (tools/fsr/ffx-straddle.patch): the light rule also
+#                 where both samples are painted and of the same light but lie beyond a still shadow narrower than the
+#                 vector (the notch in a cab shadow's lobe), where a second bit plane the mask writes allows it (the depth
+#                 here on one plane along the entry's vector). The plane lies behind hud_coarse's words in the light buffer
+#                 (fichain.straddle_base to straddle_end, at 4K words 136256 to 182912 of F2[0]'s 196608); the capture's
+#                 entry of that buffer then holds 715 rows. Same bindings, no clear (stream-measure.md, "The notch in the
+#                 shadow's lobe").
+#                 FSR_STRADDLE=2 runs fi_interpolate as fi_interpolate_atlas_hudfall_lightz_slide_hc_straddle2, the term's
+#                 moved test on the larger side (out/keep/run99/notch3/REPORT.md, mxa: the side mirror's loop beside the cab's
+#                 shadow); the mask, the plane and everything else as FSR_STRADDLE=1.
 #                 FSR_PXLIGHT=1 (with FSR_SEQ=fg) runs tools/fsr/pxl_mean.comp (both frames' local light, one RG16F texel a
 #                 4 x 4 display block, 2 MiB) and tools/fsr/pxl_apply.comp (pxl_apply_hud with FSR_HUD=layer) after
 #                 fi_inpainting, before the gate: where FSR's two samples lie on either side of a light edge (a shadow that
@@ -166,7 +178,8 @@
 #                 trigger files only, as c5 (no fsr_copy_tick).
 #                 FSR_CAP names the stages a capture holds (tools/fsr/fgcap.py's STAGES, or "all"), FSR_WIN the window
 #                 of the large images ("640x400", centred in the render size, or "full"), FSR_WINY the render row of its
-#                 top edge instead of centred (still centred across), FSR_GAME (JSON) values of
+#                 top edge instead of centred (still centred across), FSR_WINX the render column of its left edge
+#                 instead of centred, FSR_GAME (JSON) values of
 #                 tools/fsr/fichain.py's GAME other than its defaults.
 #
 # "of" and "luma" leave the picture alone: the third display buffer gets a copy of the current frame, as in LPZ's
@@ -284,10 +297,25 @@ PERF2 = os.environ.get('FSR_PERF2', '') not in ('', '0')
 assert os.environ.get('FSR_PERF2', '') in ('', '0', '1'), 'FSR_PERF2: 1, 0 or nothing'
 OF_SEARCH = 'of_compute_optical_flow_advanced_v5' + ('_msad' if PERF2 else '')
 def perf2_kernel(kern):
-    """FSR_PERF2=1: the console's kernel for fichain's pass, its *_nd variant for the two passes that sample the distortion field"""
+    """FSR_PERF2=1: the console's kernel for fichain's pass, its *_nd variant for the two passes that sample the distortion field
+    (FSR_STRADDLE=1's mask: *_nd_straddle)"""
+    if kern.endswith('_straddle'): return perf2_kernel(kern[:-len('_straddle')]) + '_straddle'
     if not PERF2 or not kern.startswith(('fi_reconstruct_previous_depth', 'fi_disocclusion_mask')): return kern
     assert os.path.exists(os.path.join(FSR_DIR, kern + '_nd.json')), 'FSR_PERF2=1: no %s_nd (tools/fsr/build.py builds the mask\'s for int18\'s only)' % kern
     return kern + '_nd'
+# FSR_STRADDLE=1 (with FSR_LIGHTZ=1 FSR_SLIDE=1): FSR_LIGHT's rule also where both samples are painted and of the same light but
+# straddle a still shadow narrower than the vector (the notch in a cab shadow's lobe), gated by a second bit plane the mask
+# writes behind hud_coarse's words in the light buffer (tools/fsr/ffx-straddle.patch). Its kernels are built for int24's chain
+# only (build.py's fihflightzscst and fiasilstilllzpzkndst): with FSR_HUD=layer FSR_HUDCOARSE=1 FSR_PREVZ=6 FSR_PERF2=1, not
+# FSR_LIGHTMV=1. The light buffer lies in F2[0] (no FSR_OF=off), which nothing else may use (not FSR_SHADOW=1, FSR_HOLD=1).
+# FSR_STRADDLE=2: fi_interpolate's moved test on the larger side (*_straddle2; notch3's mxa), the mask FSR_STRADDLE=1's
+assert os.environ.get('FSR_STRADDLE', '') in ('', '0', '1', '2'), 'FSR_STRADDLE: 1, 2, 0 or nothing'
+STRADDLE = int(os.environ.get('FSR_STRADDLE') or 0)
+assert not STRADDLE or (LIGHTZ and SLIDE and OF != 'off' and not SHADOW and not HOLD), \
+    'FSR_STRADDLE needs FSR_LIGHTZ=1, FSR_SLIDE=1 and the optical flow (its plane lies in F2[0]), not FSR_SHADOW=1 or FSR_HOLD=1'
+assert not STRADDLE or (HUDCOARSE and PREVZH == 'k' and PERF2 and not LIGHTMV), \
+    'FSR_STRADDLE: its console kernels are built on int24\'s (fi_interpolate_atlas_hudfall_lightz_slide_hc, ' \
+    'fi_disocclusion_mask_atlas_dm_sil_still_lightz_prevzk_nd): FSR_HUDCOARSE=1 FSR_PREVZ=6 FSR_PERF2=1, not FSR_LIGHTMV=1'
 assert os.environ.get('FSR_PXLIGHT', '') in ('', '0', '1'), 'FSR_PXLIGHT: 1, 0 or nothing'
 assert not PXLIGHT or SEQ == 'fg', 'FSR_PXLIGHT=1 needs FSR_SEQ=fg'
 GATE = os.environ.get('FSR_GATE', '') not in ('', '0')    # FSR_GATE=1: no fresh copy, the current frame (gate_copy.comp)
@@ -697,7 +725,7 @@ else:
                            **({'prevzh': PREVZH} if PREVZH else {}), **({'pxband': True} if PXBAND else {}), **({'pxsplit': True} if PXSPLIT else {}),
                            **({'hudcoarse': True} if HUDCOARSE else {}), **({'ovclean': True} if OVCLEAN else {}),
                            **({'place': True} if PLACE else {}), **({'lightmv': True} if LIGHTMV else {}), **({'placegate': True} if PLACEGATE else {}),
-                           **({'stillland': STILLLAND} if STILLLAND else {}))
+                           **({'stillland': STILLLAND} if STILLLAND else {}), **({'straddle': STRADDLE} if STRADDLE else {}))
         # constants: cbOF per level and cbOF_SPD (the optical flow above reads slots 0..7), cbFI, the two
         # cbInpaintingPyramid, the counters. Every block packed by fichain; with fichain's defaults its cbOF are this
         # file's CB_OF, which the console has run.
@@ -816,13 +844,17 @@ else:
             # flow above): the kernels bind F2[0]'s entry raw, and a linear R32UI entry of the grid's rows over the same
             # memory, no size of its own, is what a capture copies. Without the flow an image of its own, 138 KiB. FSR_LIGHTZ=1:
             # fi_disocclusion_mask writes the depth gate's bits behind light.comp's words, in further rows (500 KiB at 4K).
-            (LPW, LPH), LGW = fgcap.light_grid(W, H, (RW, RH) if LIGHTZ else None)
             # FSR_HUDCOARSE=1: hud_coarse.comp's bits behind the gate's rows (fichain.hud_coarse_base), not in the entry a
             # capture copies; the buffer the kernels bind is F2[0]'s whole memory
-            LBW = fichain.hud_coarse_end(W, H, RW, RH) if HUDCOARSE else LPW * LPH
+            # FSR_STRADDLE=1: the mask's second bit plane behind hud_coarse's words (fichain.straddle_base to straddle_end), and
+            # the entry a capture copies holds the rows through it (fgcap.light_grid): 715 rows at 4K, 715 KiB of F2[0]'s 768
+            (LPW, LPH), LGW = fgcap.light_grid(W, H, (RW, RH) if LIGHTZ else None, STRADDLE)
+            LBW = LPW * LPH if STRADDLE else fichain.hud_coarse_end(W, H, RW, RH) if HUDCOARSE else LPW * LPH
             assert len(rec.res['light'].data) == 4 * LBW and LBW >= LPW * LPH
+            assert not STRADDLE or LBW >= max(fichain.straddle_end(W, H, RW, RH), fichain.hud_coarse_end(W, H, RW, RH))
             if OF != 'off':
                 assert images[F2[0]]['size'] >= 4 * LBW and images[F2[0]]['sw']
+                assert not STRADDLE or images[F2[0]]['size'] >= 4 * fichain.straddle_end(W, H, RW, RH), 'FSR_STRADDLE=1: its plane does not fit into F2[0]'
                 images.append(dict(images[F2[0]], w=LPW, h=LPH, fmt=FMT_R32UI, size=0, sw=0))
                 RES['light'], LIGHT_BUF = len(images) - 1, F2[0]
             else:
@@ -1059,6 +1091,8 @@ else:
                 if SLIDE: f.write('/* FSR_SLIDE=1: FSR_LIGHT\'s stillness with a small slide of the still light (ffx-slide.patch) */\n#define FSR_SEQ_SLIDE 1\n')
                 if STILLFIELD: f.write('/* FSR_STILLFIELD=1: a thing standing still on screen kept in the game vector field (ffx-stillfield.patch) */\n#define FSR_SEQ_STILLFIELD 1\n')
                 if STILLLAND: f.write('/* FSR_STILLLAND=%d: and where its own half vector lands, a relative colour test (ffx-stillland.patch) */\n#define FSR_SEQ_STILLLAND %d\n' % (STILLLAND, STILLLAND))
+                if STRADDLE == 1: f.write('/* FSR_STRADDLE=1: the light rule\'s straddle term, gated by the mask\'s second bit plane (ffx-straddle.patch) */\n#define FSR_SEQ_STRADDLE 1\n')
+                if STRADDLE == 2: f.write('/* FSR_STRADDLE=2: and its moved test on the larger side (ffx-straddle.patch, notch3\'s mxa) */\n#define FSR_SEQ_STRADDLE 2\n')
                 if PXLIGHT: f.write('/* FSR_PXLIGHT=1: the light of the place per pixel after fi_inpainting (pxl_mean.comp, pxl_apply.comp) */\n#define FSR_SEQ_PXLIGHT 1\n')
                 if PXBAND: f.write('/* FSR_PXBAND=1: and its band rule where one sample lies off screen (pxl_apply.comp, PXL_BAND) */\n#define FSR_SEQ_PXBAND 1\n')
                 if PXSPLIT: f.write('/* FSR_PXSPLIT=1: pxl_apply_band as two passes, the step rule and the band rule (pxl_apply.comp, PXL_BAND_ONLY) */\n#define FSR_SEQ_PXSPLIT 1\n')
@@ -1163,17 +1197,20 @@ else:
         SCREENCAP = stages == 'screen'                    # the whole screen at every second pixel (check-screen.py)
         assert not HUDCAP or HUD, 'FSR_CAP=hud needs FSR_HUD=layer'
         assert not SCREENCAP or HUD, 'FSR_CAP=screen needs FSR_HUD=layer'
-        stages = [] if HUDCAP or SCREENCAP else fgcap.stages_of(OF, SHADOW, HOLD, LIGHT, LIGHTZ, PXLIGHT, PLACE, PLACEGATE) if stages == 'all' else stages.split(',')
+        stages = [] if HUDCAP or SCREENCAP else fgcap.stages_of(OF, SHADOW, HOLD, LIGHT, LIGHTZ, PXLIGHT, PLACE, PLACEGATE, STRADDLE) if stages == 'all' else stages.split(',')
         stages = [s for s in stages if s not in ('pair', 'prevz')]   # FSR_CAP=pair, prevz: this file's own, not fgcap's
-        STG = fgcap.stage_table(STILL, SHADOW, HOLD, LIGHT, LIGHTZ, PXLIGHT, PLACE, PLACEGATE)
+        STG = fgcap.stage_table(STILL, SHADOW, HOLD, LIGHT, LIGHTZ, PXLIGHT, PLACE, PLACEGATE, STRADDLE)
         assert set(stages) <= set(STG), 'FSR_CAP: unknown stage %s' % ', '.join(set(stages) - set(STG))
-        assert set(stages) <= set(fgcap.stages_of(OF, SHADOW, HOLD, LIGHT, LIGHTZ, PXLIGHT, PLACE, PLACEGATE)), 'FSR_CAP: FSR_OF=%s runs no fi_optical_flow_vector_field (stage ofield)' % OF
+        assert set(stages) <= set(fgcap.stages_of(OF, SHADOW, HOLD, LIGHT, LIGHTZ, PXLIGHT, PLACE, PLACEGATE, STRADDLE)), 'FSR_CAP: FSR_OF=%s runs no fi_optical_flow_vector_field (stage ofield)' % OF
         win = os.environ.get('FSR_WIN') or '640x400'
         window = None if win == 'full' else tuple(int(x) for x in win.split('x'))
         if os.environ.get('FSR_WINY'):                    # the window's top at this render row (default: centred)
             assert window is not None, 'FSR_WINY needs a window (FSR_WIN not full)'
             window = window + (int(os.environ['FSR_WINY']),)
-        items = fgcap.plan(W, H, RW, RH, stages, window, OF, STILLARG, SHADOW, HOLD, LIGHT, LIGHTZ, PXLIGHT, PLACE, PLACEGATE)
+        if os.environ.get('FSR_WINX'):                    # the window's left at this render column (default: centred)
+            assert window is not None, 'FSR_WINX needs a window (FSR_WIN not full)'
+            window = window + ((None,) if len(window) == 2 else ()) + (int(os.environ['FSR_WINX']),)
+        items = fgcap.plan(W, H, RW, RH, stages, window, OF, STILLARG, SHADOW, HOLD, LIGHT, LIGHTZ, PXLIGHT, PLACE, PLACEGATE, STRADDLE)
         before = sum(im['size'] for im in images)
         CAP, CAPS = [], {}
         for it in items:
@@ -1387,6 +1424,7 @@ else:
         if LIGHTZ: INFO['lightz'] = 1                    # FSR_LIGHTZ: fi_disocclusion_mask_atlas_dm_sil_still_lightz and fi_interpolate_atlas_hudfall_lightz (absent without it)
         if STILLFIELD: INFO['stillfield'] = 1            # FSR_STILLFIELD: fi_game_motion_vector_field_edgefield_stillfield
         if STILLLAND: INFO['stillland'] = STILLLAND      # FSR_STILLLAND: fi_game_motion_vector_field_edgefield_stillfield_land<k>[_ov] (absent without it)
+        if STRADDLE: INFO['straddle'] = STRADDLE         # FSR_STRADDLE: the mask's and fi_interpolate's *_straddle (2: fi_interpolate's *_straddle2), the plane in the light buffer (absent without it)
         if PXLIGHT: INFO['pxlight'] = 1                  # FSR_PXLIGHT: pxl_mean and pxl_apply after fi_inpainting
         if PXBAND: INFO['pxband'] = 1                    # FSR_PXBAND: pxl_mean_rgb and pxl_apply_band (absent without it)
         if PXSPLIT: INFO['pxsplit'] = 1                  # FSR_PXSPLIT: pxl_apply_rgb and pxl_band in its place (absent without it)

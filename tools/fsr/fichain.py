@@ -89,6 +89,15 @@ hudcoarse=True (with slide=True, hud_fall=True; FSR_HUDCOARSE=1): before the mas
 'hud_coarse') writes two bits a cell of 8 x 8 display pixels behind the gate's bits in 'light' (hud_coarse_base), where
 the HUD tests can be true, and fi_interpolate runs as *_lightz_slide_hc (ffx-hudcoarse.patch, groups fihmflightzsc and
 fihflightzsc), which makes them only there: the same picture with fewer fetches (tools/fsr/check-same.py hudcoarse).
+straddle=True (with lightz=True, slide=True; FSR_STRADDLE=1): fi_disocclusion_mask runs as its *_straddle variant and also writes
+a second bit plane into 'light' (straddle_base to straddle_end: one word per 8 x 8 render texels, a bit per cell of 1 x 2
+texels, set where the depth gate's bit is and the dilated depth lies on one plane along the entry's vector), and
+fi_interpolate as *_lightz_slide[_hc]_straddle, which adds a straddle term to the light rule there: both samples painted and
+of the same light, but beyond a still shadow narrower than the vector (the notch in a cab shadow's lobe). The buffer then
+holds whole rows of light.comp's pitch through straddle_end (straddle_words) (ffx-straddle.patch, groups fisilstilllzpzkst,
+fisilstilllzst, filightzsst and fihmflightzscst; on the console fiasilstilllzpzkndst and fihflightzscst). straddle=2
+(FSR_STRADDLE=2): fi_interpolate as *_lightz_slide[_hc]_straddle2, the term's moved test on the larger side (notch3's mxa;
+filightzsst2, fihmflightzscst2, on the console fihflightzscst2); the mask and the plane as with straddle=True.
 lightmv=True (with slide=True; FSR_LIGHTMV=1): FSR_SLIDE's slide and, with pxlight=True, pxl_apply's step rule ramped in
 with the pixel's own motion (build.py's LIGHTMV_RAMP): fi_interpolate as *_lightz_slide_mv (ffx-lightmv.patch, groups
 filightzsmv, fihmflightzsmv, fihflightzsmv; with hudcoarse=True *_lightz_slide_mv_hc) and pxl_apply* as pxl_apply*_mv
@@ -309,7 +318,7 @@ class Chain:
                  border=False, of='full', hud_prev=None, sil=False, hud_fall=False, still=False, shadow=False, hold=False, prevz=None,
                  prevz_test='', shade=False, edgefield=False, light=False, lightz=False, slide=False, stillfield=False,
                  pxlight=False, pxband=False, ovclean=False, ov_saves=None, pxsplit=False, hudcoarse=False, nfill='own', nramp=0,
-                 place=False, lightmv=False, placegate=False, stillland=0):
+                 place=False, lightmv=False, placegate=False, stillland=0, straddle=False):
         self.g = dict(GAME, **(game or {}))
         self.given, self.log, self.snapshots, self.search = dict(given or {}), log, snapshots, search
         for k, v in self.given.items():
@@ -360,6 +369,9 @@ class Chain:
         assert not stillfield or edgefield, 'the FSR_STILLFIELD kernel is built on FSR_EDGEFIELD'
         self.stillland = int(stillland)                                  # and where its own half vector lands, a relative colour test (ffx-stillland.patch)
         assert self.stillland in (0, 1, 2, 3) and (not self.stillland or stillfield), 'the FSR_STILLLAND kernels (1, 2, 3) are built on FSR_STILLFIELD'
+        self.straddle = straddle                                         # the light rule's straddle term, gated by a second bit plane (ffx-straddle.patch)
+        assert straddle in (False, True, 0, 1, 2), 'straddle: False, True (1) or 2'
+        assert not straddle or (lightz and slide and not lightmv), 'the FSR_STRADDLE kernels are built on FSR_LIGHTZ and FSR_SLIDE (not FSR_LIGHTMV)'
         self.place = place                                               # the light of the place below a still vehicle (pxl_place)
         assert not place or (hud is None or hud_prev is not None), 'FSR_PLACE with the HUD layer needs the kept HUD coverage (FSR_HUDPREV)'
         self.placegate = placegate                                       # pxl_place_need first: the blocks the apply can read
@@ -367,8 +379,8 @@ class Chain:
         # FSR_NFILL (ffx-nfill.patch, pxl_apply.comp's PXL_NFILL): the fill where neither frame is painted at a screen edge
         assert nfill in NFILL and nramp in (0, 8, 16), (nfill, nramp)
         self.nfill = nfill_suffix(nfill, nramp)
-        assert not self.nfill or (slide and not hudcoarse and not pxsplit and not lightmv), \
-            'the FSR_NFILL kernels are built on FSR_SLIDE, not with FSR_HUDCOARSE, FSR_PXSPLIT or FSR_LIGHTMV'
+        assert not self.nfill or (slide and not hudcoarse and not pxsplit and not lightmv and not straddle), \
+            'the FSR_NFILL kernels are built on FSR_SLIDE, not with FSR_HUDCOARSE, FSR_PXSPLIT, FSR_LIGHTMV or FSR_STRADDLE'
         assert not lightz or (light and dm and sil and still and (prevz is None or prevz_test in ('b', 'h', 'v', 'j', 'k'))), \
             'the FSR_LIGHTZ kernels are built on FSR_LIGHT, FSR_DM, FSR_SIL and FSR_STILL, with FSR_PREVZ only as its velocity test (b, h, v)'
         assert not shade or not (hold or shadow or edge), 'the FSR_SHADE kernels are not built with the hold, the shadow or the edge (PC: fi_interpolate_shade, no HUD)'
@@ -638,7 +650,9 @@ class Chain:
             self.res['hold_gate'] = ref.Buf(bytes(4 * hold_gate_words(rw, rh)))
         if self.lightz:
             # FSR_LIGHTZ=1: the mask writes the gate's bits behind light.comp's words, into the buffer fi_interpolate reads
-            self.res['light'] = ref.Buf(bytes(4 * (hud_coarse_end(dw, dh, rw, rh) if self.hudcoarse else light_words(dw, dh, rw, rh, True))))
+            # FSR_STRADDLE=1: and the second bit plane behind hud_coarse's words (whole rows through straddle_end)
+            self.res['light'] = ref.Buf(bytes(4 * (straddle_words(dw, dh, rw, rh) if self.straddle else
+                                                   hud_coarse_end(dw, dh, rw, rh) if self.hudcoarse else light_words(dw, dh, rw, rh, True))))
         if self.hudcoarse:
             # FSR_HUDCOARSE=1: two bits a cell of 8 x 8 display pixels where fi_interpolate's HUD tests can be true, behind
             # the gate's bits in the same buffer (tools/fsr/hud_coarse.comp; ffx-hudcoarse.patch reads them)
@@ -647,7 +661,7 @@ class Chain:
                           'hud_coarse', 'tools/fsr/hud_coarse.comp (FSR_HUDCOARSE=1)',
                           push=[dw, dh, hud_coarse_base(dw, dh, rw, rh), cd(cw, 16), cw, ch])
         self.dispatch('fi_disocclusion_mask' + ('_dm' if self.dm else '') + ('_sil' if self.sil else '') + ('_still' + ('2' if self.still == 2 else '') if self.still else '') + ('_hold' if self.hold else '') + ('_lightz' if self.lightz else '')
-                      + ('_prevz' + self.prevz_test if self.prevz else ''), (rgx, rgy),
+                      + ('_prevz' + self.prevz_test if self.prevz else '') + ('_straddle' if self.straddle else ''), (rgx, rgy),
                       {'r_game_motion_vector_field_x': 'game_motion_vector_field_x', 'r_game_motion_vector_field_y': 'game_motion_vector_field_y',
                        'r_reconstructed_depth_previous_frame': 'reconstructed_depth_previous_frame', 'r_dilated_depth': 'dilated_depth',
                        'r_reconstructed_depth_interpolated_frame': 'reconstructed_depth_interpolated_frame',
@@ -659,7 +673,8 @@ class Chain:
                        **({'r_prevz_kept': 'prevz_kept'} if self.prevz else {})},
                       'fi_disocclusion_mask', src=FI_CPP + ':1257' + (' (half-vector variant)' if self.dm else '') + (' (silhouette variant)' if self.sil else '')
                       + (' (still-occluder variant%s)' % (' 2' if self.still == 2 else '') if self.still else '') + (' (hold gate)' if self.hold else '') + (' (light gate)' if self.lightz else '')
-                      + (' (previous frame kept%s)' % (', test ' + self.prevz_test if self.prevz_test else '') if self.prevz else ''))
+                      + (' (previous frame kept%s)' % (', test ' + self.prevz_test if self.prevz_test else '') if self.prevz else '')
+                      + (' (straddle gate)' if self.straddle else ''))
         hud, hb = ('_hud', {'r_hud_layer': 'hud_layer'}) if self.hud else ('', {})
         hp, hpb = ('fall' if self.hud_fall else 'prev', {'r_hud_previous': 'hud_prev'}) if self.hud_prev else ('', {})
         sb = {}
@@ -691,7 +706,7 @@ class Chain:
                           dict({'prev_color': 'prev_color', 'cur_color': 'cur_color', 'rw_light': 'light'}, **self.ov_binds()),
                           'light', 'tools/fsr/light.comp (FSR_LIGHT=1)', push=[dw, dh, lgw, lgh, (lgw + 63) & ~63, 2])
             sb = {'r_light': 'light'}
-        self.dispatch('fi_interpolate' + hud + hp + ('_edge' if self.edge else '') + ('_shadow' if self.shadow else '') + ('_hold' if self.hold else '') + ('_shade' if self.shade else '') + ('_lightz' + ('_slide' + ('_mv' if self.lightmv else '') if self.slide else '') if self.lightz else '_light' if self.light else '') + ('_hc' if self.hudcoarse else '') + self.nfill, (dgx, dgy),
+        self.dispatch('fi_interpolate' + hud + hp + ('_edge' if self.edge else '') + ('_shadow' if self.shadow else '') + ('_hold' if self.hold else '') + ('_shade' if self.shade else '') + ('_lightz' + ('_slide' + ('_mv' if self.lightmv else '') if self.slide else '') if self.lightz else '_light' if self.light else '') + ('_hc' if self.hudcoarse else '') + (('_straddle2' if self.straddle == 2 else '_straddle') if self.straddle else '') + self.nfill, (dgx, dgy),
                       dict({'r_game_motion_vector_field_x': 'game_motion_vector_field_x', 'r_game_motion_vector_field_y': 'game_motion_vector_field_y',
                             'r_optical_flow_motion_vector_field_x': 'optical_flow_motion_vector_field_x',
                             'r_optical_flow_motion_vector_field_y': 'optical_flow_motion_vector_field_y',
@@ -863,6 +878,36 @@ def hud_coarse_end(dw, dh, rw, rh):
     base = hud_coarse_base(dw, dh, rw, rh)
     assert base >= light_words(dw, dh, rw, rh, True)
     return base + cd(cd(dw, 8), 16) * cd(dh, 8)
+
+
+def straddle_base(dw, dh, rw, rh):
+    """FSR_STRADDLE=1: the first word of the mask's second bit plane in the light buffer (ffx-straddle.patch's
+    StraddleGateBase): the first multiple of 64 words behind hud_coarse.comp's bits (hud_coarse_end), whether that pass runs
+    or not. At 3840 x 2160 / 2304 x 1296: 136256."""
+    return (hud_coarse_end(dw, dh, rw, rh) + 63) & ~63
+
+
+def straddle_end(dw, dh, rw, rh):
+    """FSR_STRADDLE=1: the word behind the second bit plane: one word per 8 x 8 render texels (rows of ceil(rw / 8) words,
+    the mask's LightGateRowWords). At 3840 x 2160 / 2304 x 1296: 182912."""
+    return straddle_base(dw, dh, rw, rh) + cd(rw, 8) * cd(rh, 8)
+
+
+def straddle_words(dw, dh, rw, rh):
+    """FSR_STRADDLE=1: the light buffer's size in words, whole rows of light.comp's pitch through straddle_end (the console's
+    capture copies it as an image of those rows; tools/fsr/fgcap.py's light_grid). At 4K: 715 rows of 256, 183040 words."""
+    pitch = (cd(dw, 16) + 63) & ~63
+    return cd(straddle_end(dw, dh, rw, rh), pitch) * pitch
+
+
+def unpack_straddle(words, dw, dh, rw, rh):
+    """FSR_STRADDLE=1: the second bit plane as a (rh, rw) bool image, each cell's bit on both of its texels (word: 8 x 8
+    render texels, bit 8 * (row >> 1) + column)"""
+    gw, gh, b0 = cd(rw, 8), cd(rh, 8), straddle_base(dw, dh, rw, rh)
+    w = np.asarray(words, '<u4').reshape(-1)[b0:b0 + gw * gh].reshape(gh, gw)
+    bits = (w[:, :, None] >> np.arange(32, dtype=np.uint32)) & 1             # (gh, gw, 32): bit 8 * pair + column
+    img = np.repeat(bits.reshape(gh, gw, 4, 8).transpose(0, 2, 1, 3), 2, axis=1).reshape(gh * 8, gw * 8)
+    return img[:rh, :rw].astype(bool)
 
 
 def unpack_light_gate(words, dw, dh, rw, rh):

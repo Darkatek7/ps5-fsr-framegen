@@ -937,6 +937,11 @@ int main(void) {
 #elif defined(FSR_SEQ_STILLLAND)
           ", FSR_STILLLAND=1"
 #endif
+#if defined(FSR_SEQ_STRADDLE) && FSR_SEQ_STRADDLE == 2  /* named only when set, as FSR_INSET */
+          ", FSR_STRADDLE=2"
+#elif defined(FSR_SEQ_STRADDLE)
+          ", FSR_STRADDLE=1"
+#endif
 #ifdef FSR_SEQ_PXLIGHT                                 /* named only when set, as FSR_INSET */
           ", FSR_PXLIGHT=1"
 #endif

@@ -99,6 +99,18 @@ any console run of it): fi_disocclusion_mask's *_lightz variant writes FSR_HOLD'
 buffer's rows behind light.comp's (tools/fsr/ffx-lightz.patch); the stage 'lightz' judges those rows by rule "gate", the
 stage 'light' the rows before them, and the interp stage reads both (fi_interpolate*_lightz). A capture of 'disocc' and
 'light' holds every item 'lightz' reads and writes, so 'lightz' is judged then even when FSR_CAP does not name it.
+FSR_STRADDLE=1 (the manifest's "straddle", 2026-12-04, before any console run of it): fi_disocclusion_mask's *_straddle
+variant also writes a second bit plane into the light buffer, behind hud_coarse's words (fichain.straddle_base to
+straddle_end, one word per 8 x 8 render texels; tools/fsr/ffx-straddle.patch), and the item 'light' then holds the buffer's
+rows through it (fgcap.light_grid: 715 at 4K). The stage 'straddle' judges those words by rule "gate", only words whose
+every bit the capture determines (straddle_determined: the field entry and dilated depth at each texel, and the segment
+from t - h to t + h the test reads, inside the captured window); 'lightz' then judges only the gate's own rows (not
+hud_coarse's words or the plane). The plane does not read FSR_PREVZ's kept image, so without FSR_CAP=prevz the stage runs on a
+zero one. A capture of 'disocc' and 'light' holds every item 'straddle' reads and writes, so it is judged then too. The
+interp stage is judged with fi_interpolate*_straddle, and where it and the kernel without the option differ by more than one
+code (straddle_variant) the console must be within one code of the first. FSR_STRADDLE=2 (the manifest's "straddle": 2,
+2026-12-05, before any console run of it): the same mask and plane, fi_interpolate*_straddle2 (the term's moved test on the
+larger side, notch3's mxa); straddle_variant then tells it from FSR_STRADDLE=1's fi_interpolate*_straddle.
 FSR_PXLIGHT=1 (the manifest's "pxlight"): the stage 'pxlmean' is pxl_mean (rule f16), the stage 'pxl' pxl_apply (and
 FSR_PXSPLIT's pxl_band) run again in the capture on the picture of its second run of fi_interpolate (rule unorm).
 FSR_PLACE=1 (the manifest's "place", 2026-12-04, written before any console run of it): the stage 'placemean' is
@@ -392,7 +404,10 @@ def run_stage(rec, stage, cap, counters, fill, kernel=None):
     if stage == 'placeneed':                              # FSR_PLACEGATE=1: the list clears the bitmap before the pass
         rec.res['place_need'] = ref.Buf(bytes(len(rec.res['place_need'].data)))
     if 'prevz_kept' in bound:                             # FSR_PREVZ=4: the kept image the capture list read
-        rec.res['prevz_kept'].levels[0][...] = KEPT_PREV[0].reshape(rec.res['prevz_kept'].levels[0].shape)
+        if KEPT_PREV[0] is None:                          # FSR_STRADDLE=1's plane (and FSR_LIGHTZ's bits) do not read it
+            assert stage == 'straddle', 'stage %s reads the kept previous frame: capture it with FSR_CAP=prevz' % stage
+            rec.res['prevz_kept'].levels[0][...] = 0
+        else: rec.res['prevz_kept'].levels[0][...] = KEPT_PREV[0].reshape(rec.res['prevz_kept'].levels[0].shape)
     for i, n in enumerate(d['inputs']):
         it = cap.items[n]
         pyr = n.startswith('pyramid_')
@@ -429,7 +444,7 @@ def judge(rec, cap, stage, counters, log):
                                        ', %d times (unknown inputs 0, noise, the nearest known texel)' % FILLS if needs_fill else ''))
     verdict, notes, masks = 'ok', [], {}
     for n in d['outputs']:
-        rule = 'gate' if stage == 'lightz' else RULES[n]   # FSR_LIGHTZ's bits: in the light buffer, judged as FSR_HOLD's
+        rule = 'gate' if stage in ('lightz', 'straddle') else RULES[n]   # FSR_LIGHTZ's and FSR_STRADDLE's bits: in the light buffer, judged as FSR_HOLD's
         if n.startswith('pyramid_'):
             cl, kl = cap.levels(n)
             con, pc, per = [], [], []
@@ -454,7 +469,15 @@ def judge(rec, cap, stage, counters, log):
             if rule == 'gate' and len(runs) > 1: m = it.known & same   # words of 8 x 4 texels, not a picture: no margin
             if n == 'light' and 'lightz' in fgcap.STAGE:   # FSR_LIGHTZ=1: light.comp's rows, then the gate's
                 lr = fgcap.cd(cap.M['height'], 16)
-                if stage == 'lightz': m[:lr] = False
+                if stage == 'lightz':
+                    m[:lr] = False
+                    if 'straddle' in fgcap.STAGE:          # FSR_STRADDLE=1: the item holds hud_coarse's words and the plane too
+                        m[fgcap.light_grid(cap.M['width'], cap.M['height'], cap.M['render'])[0][1]:] = False
+                elif stage == 'straddle':                  # FSR_STRADDLE=1: the plane's words that the capture determines
+                    det = straddle_determined(cap).reshape(m.shape)
+                    log('   %-40s %d of the plane\'s %d words determined: the field entry and dilated depth at each texel of the word '
+                        'and the segment its test reads are in the capture' % ('', det.sum(), straddle_words_total(cap)))
+                    m &= det
                 else: m[lr:] = False
             if rule == 'shadow':                           # only blocks whose every vector tap the capture has (see shadow_determined)
                 det = shadow_determined(cap)
@@ -538,6 +561,8 @@ def judge(rec, cap, stage, counters, log):
         verdict = mask_variant(rec, cap, counters, masks['disocclusion_mask'], r0['disocclusion_mask'], log, verdict)
     if stage == 'interp' and os.environ.get('FSR_VARIANT_DIR'):
         verdict = interp_variant(rec, cap, counters, masks['interpolated'], r0['interpolated'], log, verdict)
+    if stage == 'interp' and [p for p in rec.recorded if p['label'] == d['label']][0]['name'].endswith(('_straddle', '_straddle2')):
+        verdict = straddle_variant(rec, cap, counters, masks['interpolated'], r0['interpolated'], log, verdict)
     if stage == 'ofield':                                  # either its rule against lavapipe or check-fi.py's test
         verdict = ofield_bounds(cap, log, verdict, notes)
     if stage == 'gfield':                                  # either its rule against lavapipe or the model with the console's filter
@@ -582,6 +607,43 @@ def flow_mode(cap, of, log):
     v = 'FAIL' if odd.any() else 'ok' if moving.sum() >= LIMITS['min_moving'] else 'inconclusive'
     log('   -> %s%s' % (v, '' if v != 'inconclusive' else ' (too few moving blocks to tell a lite flow from a full one)'))
     return v
+
+
+def straddle_words_total(cap):
+    RW, RH = cap.M['render']
+    return fgcap.cd(RW, 8) * fgcap.cd(RH, 8)
+
+
+def straddle_determined(cap):
+    """FSR_STRADDLE=1: the light item's words (as a flat bool array of its rows) that are words of the plane whose every bit
+    the capture determines. A cell's bit is set from the field entry at its two texels (FSR_LIGHTZ's bit and the entry's
+    vector h, in render texels) and from the dilated depth at t and on the segment from t - h to t + h (rounded, its end
+    points on screen): determined where the entry is known and either holds no entry (both words 0: no bit) or the box of
+    that segment, a texel wider, lies inside the captured rectangle of the field and the dilated depth. The fills of the
+    unknown texels may agree on a bit by chance (a constant depth is a plane), so their agreement alone proves nothing."""
+    W, H = cap.M['width'], cap.M['height']
+    RW, RH = cap.M['render']
+    fx, fy, dd = (cap.items[n] for n in ('game_motion_vector_field_x', 'game_motion_vector_field_y', 'dilated_depth'))
+    known = fx.known & fy.known & dd.known
+    out = np.zeros(cap.items['light'].known.size, bool)
+    if not known.any(): return out
+    ys, xs = np.nonzero(known)
+    x0, x1, y0, y1 = xs.min(), xs.max(), ys.min(), ys.max()
+    rect = np.zeros_like(known); rect[y0:y1 + 1, x0:x1 + 1] = True
+    if (rect != known).any(): return out                 # not one rectangle: nothing claimed
+    x, y = fx.a[..., 0].astype(np.uint32), fy.a[..., 0].astype(np.uint32)
+    hx = np.abs((x & 0xffff).astype(np.uint16).view(np.float16).astype(np.float64)) * RW
+    hy = np.abs((y & 0xffff).astype(np.uint16).view(np.float16).astype(np.float64)) * RH
+    qy, qx = np.mgrid[0:RH, 0:RW]
+    with np.errstate(invalid='ignore'):
+        inside = (qx - hx - 1 >= x0) & (qx + hx + 1 <= x1) & (qy - hy - 1 >= y0) & (qy + hy + 1 <= y1)   # NaN: not inside
+    det = known & (((x == 0) & (y == 0)) | inside)
+    gw, gh = fgcap.cd(RW, 8), fgcap.cd(RH, 8)
+    pad = np.zeros((gh * 8, gw * 8), bool); pad[:RH, :RW] = det
+    words = pad.reshape(gh, 8, gw, 8).all((1, 3)).reshape(-1)
+    b0 = fichain.straddle_base(W, H, RW, RH)
+    out[b0:b0 + gw * gh] = words
+    return out
 
 
 def shadow_determined(cap):
@@ -817,6 +879,7 @@ def mask_variant(rec, cap, counters, m, mine, log, verdict):
     (said, not a failure: a capture without fast motion cannot tell). Without the other kernel in the build: skipped."""
     e = [p for p in rec.recorded if p['label'] == fgcap.STAGE['disocc']['label']][0]
     name = e['name'][:-len('_hold')] if e['name'].endswith('_hold') else e['name']   # FSR_HOLD=1: its mask is the kernel's without it
+    if name.endswith('_straddle'): name = name[:-len('_straddle')]       # FSR_STRADDLE=1: its mask is the kernel's without it (only the plane differs)
     prevz = re.search(r'_prevz[abhvjk]$', name)
     if prevz:                                                               # FSR_PREVZ: against the kernel without the velocity test
         other = name[:prevz.start()]
@@ -855,6 +918,41 @@ def mask_variant(rec, cap, counters, m, mine, log, verdict):
     log('   kernel variant: where %s and %s differ (%d determined texels) the console equals %s in %.2f%%, %s in %.2f%% (limit %.0f%%)%s'
         % (e['name'], other, n, e['name'], 100 * sa, other, 100 * sb, 100 * LIMITS['dm_kernel'], '' if ok else ': the console ran the other one'))
     return verdict if ok else 'FAIL'
+
+
+def straddle_variant(rec, cap, counters, m, mine, log, verdict):
+    """FSR_STRADDLE=1: which fi_interpolate the console ran, the recorded *_straddle one or the kernel without it (int24's,
+    in the same folder), on the same inputs. Where the two pictures differ by more than one code (determined pixels) the
+    console must be within one code of the recorded kernel in dm_kernel of them. Fewer than dm_min such pixels: not told
+    apart (said, not a failure: the term acts only where both samples straddle a still shadow and the plane's bit is set).
+    FSR_STRADDLE=2: the recorded *_straddle2 against FSR_STRADDLE=1's *_straddle (they differ only where the term's moved test
+    decides: fewer pixels still)."""
+    e = [p for p in rec.recorded if p['label'] == fgcap.STAGE['interp']['label']][0]
+    other = straddle_other(e['name'])
+    if not os.path.exists(os.path.join(ref.FSR_DIR, other + '.json')):
+        log('   kernel variant: %s is not in %s, not compared' % (other, ref.FSR_DIR)); return verdict
+    theirs = run_stage(rec, 'interp', cap, counters, 0, other)[0]['interpolated']
+    flat = lambda x: rgb(x.reshape(x.shape[:2] + (-1,)))[0].astype(np.int64)    # colour codes (8-bit, or 10-bit words)
+    con, a, b = flat(cap.items['interpolated'].a), flat(mine), flat(theirs)
+    diff = m & (np.abs(a - b) > 1).any(-1)
+    n = int(diff.sum())
+    if n < LIMITS['dm_min']:
+        log('   kernel variant: %s and %s differ by more than one code in %d determined pixels: not told apart by this capture'
+            % (e['name'], other, n))
+        return verdict
+    sa = (np.abs(con[diff] - a[diff]) <= 1).all(-1).mean()
+    sb = (np.abs(con[diff] - b[diff]) <= 1).all(-1).mean()
+    ok = sa >= LIMITS['dm_kernel']
+    log('   kernel variant: where %s and %s differ by more than one code (%d determined pixels) the console is within one code '
+        'of the first in %.2f%%, of the second in %.2f%% (limit %.0f%%)%s'
+        % (e['name'], other, n, 100 * sa, 100 * sb, 100 * LIMITS['dm_kernel'], '' if ok else ': the console ran the other one'))
+    return verdict if ok else 'FAIL'
+
+
+def straddle_other(name):
+    """The fi_interpolate straddle_variant tells the recorded one from: FSR_STRADDLE=2's *_straddle2 from FSR_STRADDLE=1's
+    *_straddle, that one from the kernel without the option"""
+    return name[:-len('_straddle2')] + '_straddle' if name.endswith('_straddle2') else name[:-len('_straddle')]
 
 
 def interp_variant(rec, cap, counters, m, mine, log, verdict):
@@ -1093,15 +1191,18 @@ def record_options(M):
     for k in ('pxband', 'pxsplit', 'place', 'lightmv', 'placegate'):          # lightmv: FSR_LIGHTMV=1, fi_interpolate*_lightz_slide_mv and pxl_apply*_mv
         if M.get(k, 0): o[k] = True
     if M.get('stillland', 0): o['stillland'] = int(M['stillland'])         # FSR_STILLLAND: the field's *_edgefield_stillfield_land<k>
+    if M.get('straddle', 0): o['straddle'] = int(M['straddle'])            # FSR_STRADDLE: the mask's and fi_interpolate's *_straddle (2: *_straddle2)
     return o
 
 
 def judged_stages(M):
     """The stages check judges on a capture of manifest M: its own, and those whose every item another stage's capture
-    holds: lightz (FSR_LIGHTZ=1) with disocc and light, placeneed (FSR_PLACEGATE=1) with place."""
+    holds: lightz (FSR_LIGHTZ=1) and straddle (FSR_STRADDLE=1) with disocc and light, placeneed (FSR_PLACEGATE=1) with place."""
     stages = list(M['stages'])
     if M.get('lightz', 0) and 'lightz' not in stages and 'disocc' in stages and 'light' in stages:
         stages.insert(stages.index('light'), 'lightz')
+    if M.get('straddle', 0) and 'straddle' not in stages and 'disocc' in stages and 'light' in stages:
+        stages.insert(stages.index('light'), 'straddle')
     if M.get('placegate', 0) and 'placeneed' not in stages and 'place' in stages:
         stages.insert(stages.index('placemean') if 'placemean' in stages else stages.index('place'), 'placeneed')
     return stages
@@ -1135,7 +1236,8 @@ def check(folder, manifest, log=print, hdr=False):
     prevzh = 'h' if prevzh in (1, True) else prevzh
     place = bool(M.get('place', 0))                        # FSR_PLACE=1: pxl_place_mean and pxl_place after pxl_apply (stages placemean, place)
     placegate = bool(M.get('placegate', 0))                # FSR_PLACEGATE=1: pxl_place_need first (stage placeneed), the gated passes
-    fgcap.STAGE = fgcap.stage_table(still, shadow, hold, light, lightz, pxlight, place, placegate)   # whose mask stage also reads the dilated motion vectors
+    straddle = int(M.get('straddle', 0))                   # FSR_STRADDLE=1: the mask's and fi_interpolate's *_straddle, the plane (stage straddle); 2: *_straddle2
+    fgcap.STAGE = fgcap.stage_table(still, shadow, hold, light, lightz, pxlight, place, placegate, straddle)   # whose mask stage also reads the dilated motion vectors
     shade = bool(M.get('shade', 0))                        # FSR_SHADE=1: fi_interpolate*_shade (ffx-shade.patch)
     edgefield = bool(M.get('edgefield', 0))                # FSR_EDGEFIELD=1: fi_game_motion_vector_field_edgefield (ffx-edgefield.patch)
     rec = fgcap.record(game, hdr=hdr, **record_options(M))
@@ -1155,6 +1257,12 @@ def check(folder, manifest, log=print, hdr=False):
                                   % [p['name'] for p in rec.recorded if p['label'] == 'fi_interpolate'][0])
     if lightz: log('FSR_LIGHTZ=1: stage lightz is the gate bits of %s in the light buffer\'s rows from %d on, stage light the rows before them'
                    % ([p['name'] for p in rec.recorded if p['label'] == 'fi_disocclusion_mask'][0], fgcap.cd(M['height'], 16)))
+    if straddle: log('FSR_STRADDLE=%d: stage straddle is the second bit plane of %s in the light buffer\'s words %d to %d (only those the '
+                     'capture determines), stage lightz the gate\'s rows alone; fi_interpolate is judged as %s and told from %s'
+                     % (int(straddle), [p['name'] for p in rec.recorded if p['label'] == 'fi_disocclusion_mask'][0],
+                        fichain.straddle_base(M['width'], M['height'], *M['render']), fichain.straddle_end(M['width'], M['height'], *M['render']),
+                        [p['name'] for p in rec.recorded if p['label'] == 'fi_interpolate'][0],
+                        straddle_other([p['name'] for p in rec.recorded if p['label'] == 'fi_interpolate'][0])))
     if light: log('FSR_LIGHT=1: stage light is light.comp\'s buffer, and fi_interpolate is judged as %s'
                   % [p['name'] for p in rec.recorded if p['label'] == 'fi_interpolate'][0])
     stillland = int(M.get('stillland', 0))                 # FSR_STILLLAND=1..3: the field's *_edgefield_stillfield_land<k> (ffx-stillland.patch)
@@ -1184,6 +1292,7 @@ def check(folder, manifest, log=print, hdr=False):
     elif hdr: log('NOTE  HDR without FSR_MV=copy: FSR\'s passes read the game\'s vectors at the flip, which hold no vector field in HDR')
     if hdr: log('HDR: the frames, the interpolated picture and the output are 10-bit words; unorm compares 10-bit codes')
     cap = Capture(folder, M, rec)
+    KEPT_PREV[0] = None
     if prevzh and {'disocc', 'lightz', 'hold'} & set(M['stages']):   # FSR_PREVZ=4: the kept image the mask read (FSR_CAP=prevz)
         if not M.get('prevz', {}).get('capture'): raise SystemExit('FSR_PREVZ=4 or 5: the mask reads the kept previous frame; capture it with FSR_CAP=prevz')
         e = [x for x in M['images'] if x['name'] == 'prevz_prev'][0]          # as check-prevz.py's load
@@ -1220,6 +1329,10 @@ def check(folder, manifest, log=print, hdr=False):
     stages = judged_stages(M)
     if 'lightz' in stages and 'lightz' not in M['stages']:   # its items are disocc's inputs and the light buffer, all captured
         log('FSR_LIGHTZ=1: stage lightz judged as well (a capture of disocc and light holds every item it reads and writes)')
+    if 'straddle' in stages and 'straddle' not in M['stages']:
+        log('FSR_STRADDLE=1: stage straddle judged as well (a capture of disocc and light holds every item it reads and writes)')
+    if prevzh and 'straddle' in stages and KEPT_PREV[0] is None:
+        log('FSR_STRADDLE=1: no kept image captured (FSR_CAP=prevz): stage straddle runs the mask on a zero one, which its plane does not read')
     if 'placeneed' in stages and 'placeneed' not in M['stages']:
         log('FSR_PLACEGATE=1: stage placeneed judged as well (a capture of place holds every item it reads and writes)')
     for stage in stages:
@@ -1320,6 +1433,7 @@ FAULTS = {                                                  # name: (stage that 
     'hold': ('hold', 'fi_disocclusion_mask', 'gatebit'),            # FSR_HOLD=1 only: one bit flipped in 3% of the gate's words
     'light': ('light', 'light', 'lightword'),                       # FSR_LIGHT=1 only: 5% of the light words three 16-bit steps off
     'lightz': ('lightz', 'fi_disocclusion_mask', 'lightbit'),       # FSR_LIGHTZ=1 only: one bit flipped in 3% of the gate's words
+    'straddle': ('straddle', 'fi_disocclusion_mask', 'straddlebit'),  # FSR_STRADDLE=1 only: one bit flipped in 3% of the plane's words
     'interp': ('interp', 'fi_interpolate', 'codes'),
     'cpyr': ('cpyr', 'fi_compute_inpainting_pyramid', 'level1'),
     'inpaint': ('inpaint', 'fi_inpainting', 'skip'),
@@ -1335,6 +1449,8 @@ SHADOW_FAULTS = ('shadow', 'shadowr', 'shadowp')                       # only wi
 HOLD_FAULTS = ('hold',)                                                # only with FSR_HOLD=1
 LIGHT_FAULTS = ('light',)                                              # only with FSR_LIGHT=1
 LIGHTZ_FAULTS = ('lightz',)                                            # only with FSR_LIGHTZ=1
+STRADDLE_FAULTS = ('straddle',)                                        # only with FSR_STRADDLE=1
+FAULT_WINDOW = [None]                                                  # the capture's windows (manifest 'window'), for 'codes'
 PXLIGHT_FAULTS = ('pxlmean', 'pxl')                                    # only with FSR_PXLIGHT=1
 PLACE_FAULTS = ('placemean', 'placeflag', 'place')                     # only with FSR_PLACE=1
 PLACEGATE_FAULTS = ('placeneed',)                                      # only with FSR_PLACEGATE=1
@@ -1342,10 +1458,12 @@ PLACEGATE_FAULTS = ('placeneed',)                                      # only wi
 
 def chain_options(M):
     """fichain.Chain's keywords for the options a manifest names beyond simulate's own: FSR_SHADE, FSR_EDGEFIELD, FSR_SLIDE,
-    FSR_STILLFIELD, FSR_STILLLAND, FSR_PXLIGHT, FSR_PXBAND, FSR_PXSPLIT, FSR_PLACE, FSR_PLACEGATE, FSR_LIGHTMV and FSR_PREVZ=4..6 (on a zero kept image,
+    FSR_STILLFIELD, FSR_STILLLAND, FSR_PXLIGHT, FSR_PXBAND, FSR_PXSPLIT, FSR_PLACE, FSR_PLACEGATE, FSR_LIGHTMV, FSR_STRADDLE and FSR_PREVZ=4..6 (on a zero kept image,
     as fgcap.record has it). No HUD layer: check runs every stage with the kernels without it."""
-    o = {k: True for k in ('shade', 'edgefield', 'slide', 'stillfield', 'pxlight', 'pxband', 'pxsplit', 'place', 'lightmv', 'placegate') if M.get(k, 0)}
+    o = {k: True for k in ('shade', 'edgefield', 'slide', 'stillfield', 'pxlight', 'pxband', 'pxsplit', 'place', 'lightmv', 'placegate', 'straddle')
+         if M.get(k, 0)}
     if M.get('stillland', 0): o['stillland'] = int(M['stillland'])
+    if M.get('straddle', 0): o['straddle'] = int(M['straddle'])           # FSR_STRADDLE=2: fi_interpolate*_straddle2
     if M.get('prevzh'):
         rw, rh = M['render']
         o.update(prevz=np.zeros((-(-rh // 2), -(-rw // 2), 4), np.float16), prevz_test='h' if M['prevzh'] in (1, True) else M['prevzh'])
@@ -1392,7 +1510,12 @@ def simulate(inputs, game, fault, rng, log, dm=False, of='full', sil=False, stil
                 elif how == 'codes':
                     n = 'disocclusion_mask' if label == 'fi_disocclusion_mask' else 'output'
                     a = c.res[n].levels[0]; h, w = a.shape[:2]
-                    p = np.zeros((h, w), bool); p[h // 3:h // 3 + h // 8, w // 3:w // 3 + w // 8] = True
+                    y0, x0, hh, ww = h // 3, w // 3, h // 8, w // 8
+                    win = FAULT_WINDOW[0] and FAULT_WINDOW[0]['render' if n == 'disocclusion_mask' else 'display']
+                    if win and not (x0 < win[0] + win[2] and win[0] < x0 + ww and y0 < win[1] + win[3] and win[1] < y0 + hh):
+                        # a capture window that misses the picture's third (a low one, FSR_WINY): the same patch in the window's
+                        x0, y0, ww, hh = win[0] + win[2] // 3, win[1] + win[3] // 3, max(1, win[2] // 8), max(1, win[3] // 8)
+                    p = np.zeros((h, w), bool); p[y0:y0 + hh, x0:x0 + ww] = True
                     if a.dtype == np.uint32:                # HDR words: three codes more in each channel
                         ch = np.clip(rgb(a[p])[0] + 3, 0, 1023).astype(np.uint32)
                         a[p, 0] = (a[p, 0] & np.uint32(3 << 30)) | ch[:, 0] | (ch[:, 1] << 10) | (ch[:, 2] << 20)
@@ -1407,15 +1530,17 @@ def simulate(inputs, game, fault, rng, log, dm=False, of='full', sil=False, stil
                 elif how == 'gatebit':                      # what a bit's other outcome in 3% of the words would be
                     a = c.get('hold_gate'); p = pick(a.shape, 0.03)
                     a[p] ^= np.uint32(1) << rng.integers(0, 32, int(p.sum())).astype(np.uint32); c._set('hold_gate', a)
-                elif how in ('lightword', 'lightbit'):     # FSR_LIGHT's words before the gate's, FSR_LIGHTZ's bits behind them
-                    (dw, dh), (rw, rh) = c.g['display'], c.g['render']
+                elif how in ('lightword', 'lightbit', 'straddlebit'):   # FSR_LIGHT's words before the gate's, FSR_LIGHTZ's bits behind
+                    (dw, dh), (rw, rh) = c.g['display'], c.g['render']     # them, FSR_STRADDLE's plane behind hud_coarse's words
                     n = fichain.light_words(dw, dh, rw, rh, False)
                     a = c.get('light').reshape(-1).copy()
                     if how == 'lightword':
                         p = np.zeros(len(a), bool); p[:n] = pick(n, 0.05)
                         a[p] = (a[p] & ~np.uint32(0xffff)) | (((a[p] & 0xffff) + 3) & 0x7fff)
                     else:
-                        p = np.zeros(len(a), bool); p[n:] = pick(len(a) - n, 0.03)
+                        lo, hi = (n, fichain.light_words(dw, dh, rw, rh, True)) if how == 'lightbit' else \
+                            (fichain.straddle_base(dw, dh, rw, rh), fichain.straddle_end(dw, dh, rw, rh))
+                        p = np.zeros(len(a), bool); p[lo:hi] = pick(hi - lo, 0.03)
                         a[p] ^= np.uint32(1) << rng.integers(0, 32, int(p.sum())).astype(np.uint32)
                     c._set('light', a)
                 elif how == 'skip':
@@ -1537,10 +1662,10 @@ def synthetic(c, M, folder, rec):
 
 
 def manifest(W, H, RW, RH, stages, window, game, dm=False, of='full', sil=False, still=False, shadow=False, hold=False, light=False,
-             lightz=False, pxlight=False, pxband=False, pxsplit=False, place=False, placegate=False):
+             lightz=False, pxlight=False, pxband=False, pxsplit=False, place=False, placegate=False, slide=False, straddle=False):
     """A manifest as tools/fsr/sequence.py writes it for FSR_SEQ=fg (the console's image numbers aside)."""
     imgs, i = [], 0
-    for it in fgcap.plan(W, H, RW, RH, stages, window, of, still, shadow, hold, light, lightz, pxlight, place, placegate):
+    for it in fgcap.plan(W, H, RW, RH, stages, window, of, still, shadow, hold, light, lightz, pxlight, place, placegate, straddle):
         for part, x, y, w, h in it['parts']:
             i += 1
             imgs.append(dict(index=i, name=it['name'] if part == 'all' else '%s.%s' % (it['name'], part), w=w, h=h, stored_w=w, stored_h=h,
@@ -1555,7 +1680,7 @@ def manifest(W, H, RW, RH, stages, window, game, dm=False, of='full', sil=False,
                 **(dict(still=2 if still == 2 else 1) if still else {}), **(dict(shadow=1) if shadow else {}), **(dict(hold=1) if hold else {}),
                 **(dict(light=1) if light else {}), **(dict(lightz=1) if lightz else {}), **(dict(pxlight=1) if pxlight else {}),
                 **(dict(pxband=1) if pxband else {}), **(dict(pxsplit=1) if pxsplit else {}), **(dict(place=1) if place else {}),
-                **(dict(placegate=1) if placegate else {}))
+                **(dict(placegate=1) if placegate else {}), **(dict(slide=1) if slide else {}), **(dict(straddle=int(straddle)) if straddle else {}))
 
 
 def to10(a, rng):
@@ -1578,7 +1703,9 @@ def selftest(args, hdr=False):
     passes, needs FG_PXBAND=1), FG_PLACE=1 with FSR_PLACE=1's pxl_place_mean and pxl_place; with FG_PXLIGHT=1 or FG_PLACE=1
     the stage inpaint is left out (the console's capture of the output is the picture after those passes); FG_PLACEGATE=1
     with FSR_PLACEGATE=1's need pass and gated passes (needs FG_PLACE=1; the scene then has small patches that stand still on
-    screen, so that the need pass marks blocks). A given fg
+    screen, so that the need pass marks blocks); FG_SLIDE=1 with FSR_SLIDE=1's interpolation (needs FG_LIGHTZ=1), FG_STRADDLE=1
+    with FSR_STRADDLE=1's mask and interpolation and the stage straddle (needs FG_SLIDE=1; FG_STRADDLE=2: FSR_STRADDLE=2's
+    interpolation). A given fg
     manifest decides them by its "dm", "sil", "still", "shadow", "hold", "light", "lightz", "pxlight", "pxband", "pxsplit",
     "place" and "placegate" (and runs the chain with its "shade", "edgefield", "slide", "stillfield", "stillland", "lightmv"
     and "prevzh" too: chain_options),
@@ -1608,7 +1735,7 @@ def selftest(args, hdr=False):
         dm = bool(M.get('dm', 0)); of = M.get('of', 'full'); sil = bool(M.get('sil', 0)); still = M.get('still', 0)
         still = 2 if still == 2 else bool(still)
         shadow = bool(M.get('shadow', 0)); hold = bool(M.get('hold', 0))
-        light = bool(M.get('light', 0)); lightz = bool(M.get('lightz', 0))
+        light = bool(M.get('light', 0)); lightz = bool(M.get('lightz', 0)); straddle = int(M.get('straddle', 0))
         fgcap.set_pxband(bool(M.get('pxband', 0)))
     else:
         dm = os.environ.get('FG_DM', '') not in ('', '0')
@@ -1635,18 +1762,26 @@ def selftest(args, hdr=False):
         place = os.environ.get('FG_PLACE', '') not in ('', '0')
         placegate = os.environ.get('FG_PLACEGATE', '') not in ('', '0')
         assert not placegate or place, 'FG_PLACEGATE=1 needs FG_PLACE=1'
+        slide = os.environ.get('FG_SLIDE', '') not in ('', '0')
+        assert not slide or lightz, 'FG_SLIDE=1 needs FG_LIGHTZ=1'
+        assert os.environ.get('FG_STRADDLE', '') in ('', '0', '1', '2'), 'FG_STRADDLE: 1, 2, 0 or nothing'
+        straddle = int(os.environ.get('FG_STRADDLE') or 0)
+        assert not straddle or slide, 'FG_STRADDLE needs FG_SLIDE=1'
         fgcap.set_pxband(pxband)
-        stages = [st for st in fgcap.stages_of(of, shadow, hold, light, lightz, pxlight, place, placegate) if not ((pxlight or place) and st == 'inpaint')]
-        M = manifest(W, H, RW, RH, stages, window, game, dm, of, sil, still, shadow, hold, light, lightz, pxlight, pxband, pxsplit, place, placegate)
+        stages = [st for st in fgcap.stages_of(of, shadow, hold, light, lightz, pxlight, place, placegate, straddle) if not ((pxlight or place) and st == 'inpaint')]
+        M = manifest(W, H, RW, RH, stages, window, game, dm, of, sil, still, shadow, hold, light, lightz, pxlight, pxband, pxsplit, place, placegate,
+                     slide, straddle)
         json.dump(M, open(os.path.join(out, 'manifest.json'), 'w'), indent=1)
     rec = fgcap.record({k: tuple(v) if isinstance(v, list) else v for k, v in M['game'].items()}, hdr=hdr, **record_options(M))
     more = chain_options(M)
+    FAULT_WINDOW[0] = M.get('window')
     rng = np.random.default_rng(11)
     bad = []
     faults = os.environ.get('FG_FAULTS')
     faults = list(FAULTS) if faults is None else [] if faults == 'none' else faults.split(',')
     faults = [f for f in faults if of in FAULT_OF.get(f, (of,)) and (shadow or f not in SHADOW_FAULTS) and (hold or f not in HOLD_FAULTS)
               and (light or f not in LIGHT_FAULTS) and (lightz or f not in LIGHTZ_FAULTS)   # what this build can have
+              and (straddle or f not in STRADDLE_FAULTS)
               and (M.get('pxlight') or f not in PXLIGHT_FAULTS) and (M.get('place') or f not in PLACE_FAULTS)
               and (M.get('placegate') or f not in PLACEGATE_FAULTS)
               and FAULTS[f][0] in set(judged_stages(M)) | {'flow'}]                # and what the capture judges
@@ -1666,10 +1801,10 @@ def selftest(args, hdr=False):
                                                                         ','.join(others) or '-', time.time() - t,
                                                                         '' if good else '  see ' + os.path.join(out, 'check-%s.txt' % (fault or 'clean'))))
         if fault is None:
-            print('\n'.join('    ' + l for l in lines if l.lstrip().startswith(('ok', 'FAIL', 'NOTE', '->', 'dilate', 'recon', 'gfield', 'gpyr', 'ofield', 'disocc', 'shadow', 'hold', 'lightz', 'light', 'interp', 'cpyr', 'inpaint', 'pxl', 'place', 'check-fi', 'gfield_model', 'second', 'constants', 'counters', 'flow', 'FSR_OF', 'luma pairs')) or 'compared' in l or 'determined' in l))
+            print('\n'.join('    ' + l for l in lines if l.lstrip().startswith(('ok', 'FAIL', 'NOTE', '->', 'dilate', 'recon', 'gfield', 'gpyr', 'ofield', 'disocc', 'shadow', 'hold', 'lightz', 'straddle', 'light', 'interp', 'cpyr', 'inpaint', 'pxl', 'place', 'check-fi', 'gfield_model', 'second', 'constants', 'counters', 'flow', 'FSR_OF', 'luma pairs')) or 'compared' in l or 'determined' in l))
         if not good: bad.append(fault or 'clean')
     print('selftest%s%s%s%s%s%s%s %s' % (' (HDR)' if hdr else '', ' (FSR_DM=1)' if dm else '', ' (FSR_SIL=1)' if sil else '', ' (FSR_STILL=%d)' % int(still) if still else '', ' (FSR_SHADOW=1)' if shadow else '', ' (FSR_HOLD=1)' if hold else '', (' (FSR_LIGHT=1)' if light else '') + (' (FSR_LIGHTZ=1)' if lightz else '') + ('' if of == 'full' else ' (FSR_OF=%s)' % of)
-                                         + ''.join(' (FSR_%s=1)' % k.upper() for k in ('pxlight', 'pxband', 'pxsplit', 'place', 'placegate') if M.get(k)), 'ok: the clean capture passes every stage, each fault fails its stage and only that' if not bad else 'FAILED: ' + ', '.join(bad)))
+                                         + ''.join(' (FSR_%s=%d)' % (k.upper(), int(M[k])) for k in ('slide', 'straddle', 'pxlight', 'pxband', 'pxsplit', 'place', 'placegate') if M.get(k)), 'ok: the clean capture passes every stage, each fault fails its stage and only that' if not bad else 'FAILED: ' + ', '.join(bad)))
     return 1 if bad else 0
 
 

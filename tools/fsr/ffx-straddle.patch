@@ -1,0 +1,358 @@
+Changes to AMD FidelityFX SDK v2.4.0's FSR shader sources (MIT, see the SDK's docs/license.md), on top of every other
+patch of tools/fsr/build.py's union for tools/fsr/build-test.sh, in its order (ffx-glslang, atlas, hud, hudprev, edge, dm,
+sil, still, hudfall, shadow, hold, still2, shade, edgefield, light, lightz, slide, hudcoarse, lightmv, stillfield, prevz,
+ovclean, msad, nodist, stillland), last of all. tools/fsr/build.py applies this to the SDK only for the groups "fihflightzscst",
+"fihmflightzscst", "filightzsst", "fiasilstilllzpzkndst", "fisilstilllzpzkst" and "fisilstilllzst" (FSR_STRADDLE=1) and
+"fihflightzscst2", "fihmflightzscst2" and "filightzsst2" (FSR_STRADDLE=2), which carry that whole chain: a hunk sits in
+ffx-slide.patch's context, so it does not apply on the mask's own shorter chain.
+
+The notch in a still shadow's lobe (FSR_STRADDLE=1). Where a shadow that stands still on screen is narrower along the
+motion than the vector (the lobe of a pickup cab's shadow beside the vehicle), both of fi_interpolate's samples land
+beyond it, on the sunlit road on either side; they agree with each other, FSR_LIGHT's rule stands down (both painted, the
+same light) and the blend paints a light wedge into the shadow. FFX_FRAMEINTERPOLATION_LIGHT_STRADDLE (3: signed) adds a
+straddle term to the rule's contrast where both samples are painted: how far the nearer sample lies from the light here,
+as far as that light stands still here, weighted down where a sample's own place moves (the path's points beside it) and
+where the pixel's own light moved with the content (the frames' pixels a whole vector apart).
+FFX_FRAMEINTERPOLATION_STRADDLE_GATE gates that term by depth: fi_disocclusion_mask writes a second bit plane behind
+FSR_HUDCOARSE's words in the light buffer (fichain.straddle_base: one word per 8 x 8 render texels, a bit per cell of 1 x 2
+texels; at 3840 x 2160 / 2304 x 1296 words 136256 to 182912), set where FSR_LIGHTZ's bit is and the dilated depth lies on
+the chord from t - h to t + h at 2 K - 1 inner points (K = 4) within 0.01 of the depth here, so a fence or a railing that
+moves most of its period a frame over a background keeps the term out; fi_interpolate reads that bit at the pixel. No
+binding more, no clear (every word written every list). Where the bit is clear the picture is the one without the option, bit for bit.
+Measured on the PC only: stream-measure.md, "The notch in the shadow's lobe". Everything is behind the two defines (the interpolation:
+FFX_FRAMEINTERPOLATION_LIGHT_STRADDLE=3 FFX_FRAMEINTERPOLATION_STRADDLE_GATE=1; the mask: FFX_FRAMEINTERPOLATION_STRADDLE_GATE=1);
+without them the shader preprocesses to the same text.
+
+The side mirror's loop (FSR_STRADDLE=2, 2026-12-05; out/keep/run99/notch3/REPORT.md). The term's third part, the pixels'
+moved test, takes the smaller of its two sides (FFX_FRAMEINTERPOLATION_STRADDLE_MOVED 1, the default: FSR_STRADDLE=1,
+the same SPIR-V as before this mode existed). At a shadow with parts a whole vector apart (the mirror's loop beside the cab's
+shadow) one side lands in shadow at both ends, reads about 0 and zeroes the term. FFX_FRAMEINTERPOLATION_STRADDLE_MOVED 3
+(notch3's mxa; FSR_STRADDLE=2 builds fi_interpolate with it, the mask stays FSR_STRADDLE=1's) takes the larger side, unless
+the other side changed the opposite way beyond FFX_FRAMEINTERPOLATION_STRADDLE_MOVED_CONTRA (FSR_LIGHT's margin, 0.1);
+2 (notch3's mx) the larger side alone, built by no group. Measured on the PC only.
+
+diff --git a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h
+index c065d05..4728462 100644
+--- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h
++++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h
+@@ -298,15 +298,69 @@ void computeInterpolatedColor(FfxUInt32x2 iPxPos, out FfxFloat32x3 fInterpolated
+             const FfxBoolean bNeither = !bPrevUsed && !bCurrUsed && (gameMv.bPosOutside || gameMv.bNegOutside);
+             const FfxFloat32 fLogPrev = LightLog(SampleLight(fUvInScreenSpace + gameMv.fMotionVector * fUvLetterBoxScale).x);
+             const FfxFloat32 fLogCurr = LightLog(SampleLight(fUvInScreenSpace - gameMv.fMotionVector * fUvLetterBoxScale).y);
++#if defined(FFX_FRAMEINTERPOLATION_LIGHT_STRADDLE) && !(defined(FFX_FRAMEINTERPOLATION_LIGHT_SLIDE) && defined(FFX_FRAMEINTERPOLATION_LIGHT_GATE))
++#error FSR_STRADDLE (ffx-straddle.patch) is built on FSR_SLIDE and FSR_LIGHTZ
++#endif
++#if defined(FFX_FRAMEINTERPOLATION_LIGHT_STRADDLE)
++#ifndef FFX_FRAMEINTERPOLATION_LIGHT_STRADDLE_REL
++#define FFX_FRAMEINTERPOLATION_LIGHT_STRADDLE_REL 0.35f  // FSR_SLIDE's FFX_FRAMEINTERPOLATION_LIGHT_STILL_REL
++#endif
++// the pixels' moved test (below): 1 the smaller side (FSR_STRADDLE=1), 2 the larger (notch3's mx), 3 the larger unless the
++// other side changed the opposite way (notch3's mxa, FSR_STRADDLE=2)
++#ifndef FFX_FRAMEINTERPOLATION_STRADDLE_MOVED
++#define FFX_FRAMEINTERPOLATION_STRADDLE_MOVED 1
++#endif
++#if FFX_FRAMEINTERPOLATION_STRADDLE_MOVED < 1 || FFX_FRAMEINTERPOLATION_STRADDLE_MOVED > 3
++#error FFX_FRAMEINTERPOLATION_STRADDLE_MOVED: 1, 2 or 3
++#endif
++#ifndef FFX_FRAMEINTERPOLATION_STRADDLE_MOVED_CONTRA
++#define FFX_FRAMEINTERPOLATION_STRADDLE_MOVED_CONTRA FFX_FRAMEINTERPOLATION_LIGHT_MARGIN_NONE   // 3: the other side's opposite change that decides
++#endif
++#if defined(FFX_FRAMEINTERPOLATION_STRADDLE_GATE)
++            // FSR_STRADDLE's depth gate (the mask pass's second bit plane): the straddle term only where the current frame
++            // shows here the plane the field entry lies on. Elsewhere the rule is FSR_LIGHTZ's, early exit included.
++            const FfxBoolean bStraddleGate = bPrevUsed && bCurrUsed && LoadStraddleGate(FfxInt32x2(fUvInUpscalerOutputSpace * FfxFloat32x2(RenderSize())));
++            if (!(bPrevUsed && bCurrUsed) || abs(fLogPrev - fLogCurr) > FFX_FRAMEINTERPOLATION_LIGHT_MARGIN_NONE || bStraddleGate)
++#define FFX_FI_STRADDLE_ON bStraddleGate
++#else
++#define FFX_FI_STRADDLE_ON (bPrevUsed && bCurrUsed)
++#endif
++            // FSR_STRADDLE (ffx-straddle.patch): both painted samples of the same light are no proof that nothing is to be
++            // corrected. Where a still shadow is narrower along the motion than the vector (the lobe of a cab's shadow beside
++            // the vehicle, a thin pole's shadow), both samples land beyond it, on the sunlit road on either side, and agree
++            // with each other while both differ from the light here: the blend paints sunlit road into the shadow. So the
++            // light here is read for every moving pixel.
++#else
+             // both painted and of the same light: no margin, nothing more to read (most moving pixels end here)
+             if (!(bPrevUsed && bCurrUsed) || abs(fLogPrev - fLogCurr) > FFX_FRAMEINTERPOLATION_LIGHT_MARGIN_NONE)
++#endif
+             {
+                 const FfxFloat32x2 fHere = SampleLight(fUvInScreenSpace);
+                 const FfxFloat32 fLogHere = 0.5f * (LightLog(fHere.x) + LightLog(fHere.y));
+                 fLightDist = FfxFloat32x2(abs(fLogPrev - fLogHere), abs(fLogCurr - fLogHere));
+                 // (else whichever is on screen)
++#if defined(FFX_FRAMEINTERPOLATION_LIGHT_STRADDLE)
++                // FSR_STRADDLE: with both samples painted, the contrast to correct is also how far the nearer of them lies from
++                // the light here, as far as that light stands still here (the frames' lights here within the still
++                // thresholds, which grow with that contrast as FSR_SLIDE's do; a weight, so no edge of a decision shows):
++                // the samples straddle a still shadow (or a still patch of light). Where one sample has the light here
++                // this term is about 0 and the rule is FSR_LIGHT's. The rest of the rule is unchanged: stillness along
++                // the path, the margin, the depth gate, the light over the whole vector; and where neither sample is near,
++                // the current frame's own pixel here.
++                FfxFloat32 fStraddle = 0.0f;
++                if (FFX_FI_STRADDLE_ON)
++                {
++                    const FfxFloat32 fOff = ffxMin(fLightDist.x, fLightDist.y);
++                    const FfxFloat32 fOffNone = ffxMax(FFX_FRAMEINTERPOLATION_LIGHT_STILL_NONE, FFX_FRAMEINTERPOLATION_LIGHT_STRADDLE_REL * fOff);
++                    const FfxFloat32 fOffFull = ffxMax(FFX_FRAMEINTERPOLATION_LIGHT_STILL_FULL, 0.5f * FFX_FRAMEINTERPOLATION_LIGHT_STRADDLE_REL * fOff);
++                    fStraddle = fOff * ffxSaturate((fOffNone - abs(LightLog(fHere.x) - LightLog(fHere.y))) / (fOffNone - fOffFull));
++                }
++                FfxFloat32 fAlong = bNeither ? 1e3f : (bPrevUsed && bCurrUsed) ? ffxMax(abs(fLogPrev - fLogCurr), fStraddle) : bPrevUsed ? fLightDist.x :
++                                          bCurrUsed ? fLightDist.y : abs(fLogPrev - fLogCurr);
++#else
+                 const FfxFloat32 fAlong = bNeither ? 1e3f : (bPrevUsed && bCurrUsed) ? abs(fLogPrev - fLogCurr) : bPrevUsed ? fLightDist.x :
+                                           bCurrUsed ? fLightDist.y : abs(fLogPrev - fLogCurr);
++#endif
+                 fLightContrast = ffxMax(gameMv.bPosOutside ? 0.0f : fLightDist.x, gameMv.bNegOutside ? 0.0f : fLightDist.y);
+                 // still along the path of the motion towards each painted sample (half and a whole half vector away, where on
+                 // screen): a shadow on a road that streams under it is; a chance match of light in foliage at a turn is not.
+@@ -353,6 +407,9 @@ void computeInterpolatedColor(FfxUInt32x2 iPxPos, out FfxFloat32x3 fInterpolated
+                     FfxFloat32 fStillWorst = fStillHere;
+ #endif
+                     FfxFloat32 fStillN = 1.0f;
++#if defined(FFX_FRAMEINTERPOLATION_LIGHT_STRADDLE)
++                    FfxFloat32 fSideWorst = 0.0f;        // FSR_STRADDLE: the larger of the two sample places' own stillness terms
++#endif
+ #if FFX_FRAMEINTERPOLATION_LIGHT_PATH
+                     for (FfxInt32 k = -2; k <= 2; k++)
+                     {
+@@ -362,7 +419,16 @@ void computeInterpolatedColor(FfxUInt32x2 iPxPos, out FfxFloat32x3 fInterpolated
+                         {
+                             const FfxFloat32x2 fL = SampleLight(fAt);
+ #if defined(FFX_FRAMEINTERPOLATION_LIGHT_SLIDE)
++#if defined(FFX_FRAMEINTERPOLATION_LIGHT_STRADDLE)
++                            const FfxFloat32 fPointStill = FFX_FI_LIGHT_STILL_AT(fAt, fL);
++                            fStillWorst += fPointStill;
++                            if (abs(k) == 1)
++                            {
++                                fSideWorst = ffxMax(fSideWorst, fPointStill);
++                            }
++#else
+                             fStillWorst += FFX_FI_LIGHT_STILL_AT(fAt, fL);
++#endif
+ #else
+                             fStillWorst += abs(LightLog(fL.x) - LightLog(fL.y));
+ #endif
+@@ -371,6 +437,98 @@ void computeInterpolatedColor(FfxUInt32x2 iPxPos, out FfxFloat32x3 fInterpolated
+                     }
+ #endif
+                     fStillWorst /= fStillN;              // the mean over the path: one point on a moving edge does not decide
++#if defined(FFX_FRAMEINTERPOLATION_LIGHT_STRADDLE)
++                    // FSR_STRADDLE, second part: the straddle term counts as far as each sample's place is still on its own
++                    // (the path's points half a vector either way, with FSR_SLIDE's slide, against the fixed thresholds). A
++                    // still shadow's samples land on sunlit road that is sunlit in both frames. Content that moves with its
++                    // vectors over a background (a railing's post at a turn, a lane dash) shows the same signature at its
++                    // mid position (both samples on it, the background here and still), but at each sample's place it is
++                    // there in one frame and gone in the other; the path's mean dilutes that over five points.
++                    // Third: the light here must not move with the content. A still shadow's road point that is here in the
++                    // current frame lay a whole vector away in the previous one, in the sun: its own pixel changed its light.
++                    // Content that moves with its vectors is there the same pixel (cur(p) = prev(p + v), prev(p) = cur(p - v)),
++                    // also where a periodic pattern (a fence moving most of its period a frame) or a sparse plant makes the
++                    // block light here look still. The pixels, not the block light, so the grid's phase does not count; both
++                    // sides where on screen, the smaller difference (FFX_FRAMEINTERPOLATION_STRADDLE_MOVED 2 and 3: the larger,
++                    // below); only where this term could still decide.
++                    if (FFX_FI_STRADDLE_ON)
++                    {
++                        FfxFloat32 fStraddleSide = fStraddle * ffxSaturate((FFX_FRAMEINTERPOLATION_LIGHT_STILL_NONE - fSideWorst) /
++                                                                           (FFX_FRAMEINTERPOLATION_LIGHT_STILL_NONE - FFX_FRAMEINTERPOLATION_LIGHT_STILL_FULL));
++                        if (fStraddleSide > ffxMax(abs(fLogPrev - fLogCurr), FFX_FRAMEINTERPOLATION_LIGHT_MARGIN_NONE))
++                        {
++                            const FfxInt32x2 iWhole = FfxInt32x2(round(2.0f * fHalfPx));
++                            const FfxInt32x2 iHere = FfxInt32x2(iPxPos);
++                            const FfxInt32x2 iSize = FfxInt32x2(DisplaySize());
++                            const FfxFloat32x3 fLuma = FfxFloat32x3(0.2126f, 0.7152f, 0.0722f);
++                            const FfxFloat32 fCurrHere = LightLog(dot(LoadCurrentBackbuffer(iHere), fLuma));
++                            const FfxFloat32 fPrevHere = LightLog(dot(LoadPreviousBackbuffer(iHere), fLuma));
++#if FFX_FRAMEINTERPOLATION_LIGHT_STRADDLE >= 3
++                            // signed: the moved pair must differ the way the block light does (here darker than the samples'
++                            // places: the pixel's own previous place a whole vector away brighter than it is here)
++                            const FfxFloat32 fSign = (0.5f * (fLogPrev + fLogCurr) >= fLogHere) ? 1.0f : -1.0f;
++#define FFX_FI_STRADDLE_MOVED(d) (fSign * (d))
++#else
++#define FFX_FI_STRADDLE_MOVED(d) abs(d)
++#endif
++#if FFX_FRAMEINTERPOLATION_STRADDLE_MOVED == 3
++                            // FSR_STRADDLE=2 (notch3's mxa): the larger side, unless the other side changed the opposite way (beyond
++                            // the margin). A shadow with parts a whole vector apart (a side mirror's loop beside the cab's shadow)
++                            // leaves one side in shadow at both ends, about no change, and the smaller side would zero the term
++                            // there; a far end on another object (an occlusion edge, a vector that is not this pixel's) gives a
++                            // change of either sign; content that moves with its vectors shows no change on either side
++                            FfxFloat32 fMovedA = 1e3f, fMovedB = 1e3f;
++                            if (all(iHere + iWhole >= FfxInt32x2(0, 0)) && all(iHere + iWhole < iSize))
++                            {
++                                fMovedA = FFX_FI_STRADDLE_MOVED(LightLog(dot(LoadPreviousBackbuffer(iHere + iWhole), fLuma)) - fCurrHere);
++                            }
++                            if (all(iHere - iWhole >= FfxInt32x2(0, 0)) && all(iHere - iWhole < iSize))
++                            {
++                                fMovedB = FFX_FI_STRADDLE_MOVED(LightLog(dot(LoadCurrentBackbuffer(iHere - iWhole), fLuma)) - fPrevHere);
++                            }
++#undef FFX_FI_STRADDLE_MOVED
++                            const FfxFloat32 fMovedMin = ffxMin(fMovedA, fMovedB);
++                            const FfxFloat32 fMovedMax = ffxMax(fMovedA >= 1e3f ? -1e3f : fMovedA, fMovedB >= 1e3f ? -1e3f : fMovedB);
++                            FfxFloat32 fMoved = (fMovedMin < -FFX_FRAMEINTERPOLATION_STRADDLE_MOVED_CONTRA) ? fMovedMin : fMovedMax;
++                            fMoved = (fMovedMin >= 1e3f) ? 0.0f : fMoved;       // no place on screen: no evidence
++#elif FFX_FRAMEINTERPOLATION_STRADDLE_MOVED == 2
++                            // notch3's mx: the larger side alone (the light change on either side suffices)
++                            FfxFloat32 fMoved = -1e3f;
++                            if (all(iHere + iWhole >= FfxInt32x2(0, 0)) && all(iHere + iWhole < iSize))
++                            {
++                                fMoved = FFX_FI_STRADDLE_MOVED(LightLog(dot(LoadPreviousBackbuffer(iHere + iWhole), fLuma)) - fCurrHere);
++                            }
++                            if (all(iHere - iWhole >= FfxInt32x2(0, 0)) && all(iHere - iWhole < iSize))
++                            {
++                                fMoved = ffxMax(fMoved, FFX_FI_STRADDLE_MOVED(LightLog(dot(LoadCurrentBackbuffer(iHere - iWhole), fLuma)) - fPrevHere));
++                            }
++#undef FFX_FI_STRADDLE_MOVED
++                            fMoved = (fMoved <= -1e3f) ? 0.0f : fMoved;         // no place on screen: no evidence
++#else
++                            FfxFloat32 fMoved = 1e3f;
++                            if (all(iHere + iWhole >= FfxInt32x2(0, 0)) && all(iHere + iWhole < iSize))
++                            {
++                                fMoved = FFX_FI_STRADDLE_MOVED(LightLog(dot(LoadPreviousBackbuffer(iHere + iWhole), fLuma)) - fCurrHere);
++                            }
++                            if (all(iHere - iWhole >= FfxInt32x2(0, 0)) && all(iHere - iWhole < iSize))
++                            {
++                                fMoved = ffxMin(fMoved, FFX_FI_STRADDLE_MOVED(LightLog(dot(LoadCurrentBackbuffer(iHere - iWhole), fLuma)) - fPrevHere));
++                            }
++#undef FFX_FI_STRADDLE_MOVED
++                            fMoved = (fMoved >= 1e3f) ? 0.0f : fMoved;          // no place on screen: no evidence
++#endif
++#if FFX_FRAMEINTERPOLATION_LIGHT_STRADDLE >= 2
++                            // and the still pixel must explain here better than the moved one by that margin: the two frames'
++                            // own pixels here (the shadowed road at two points, in a shadow alike) against the moved pair.
++                            // Content moving over a textured background (foliage through a fence's gaps) differs here by its
++                            // texture, a road under a shadow by its fine grain only
++                            fMoved -= abs(fCurrHere - fPrevHere);
++#endif
++                            fStraddleSide *= ffxSaturate((fMoved - 0.5f * fStraddleSide) / (0.5f * fStraddleSide));
++                        }
++                        fAlong = ffxMax(abs(fLogPrev - fLogCurr), fStraddleSide);
++                    }
++#endif
+ #if defined(FFX_FRAMEINTERPOLATION_LIGHT_SLIDE)
+                     // FSR_SLIDE, second part: the light here may change between the frames by a share of the contrast
+                     // along the vector (FFX_FRAMEINTERPOLATION_LIGHT_STILL_REL of it, at least the fixed thresholds). A lane
+diff --git a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h
+index d71fd95..80bf5d1 100644
+--- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h
++++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h
+@@ -521,6 +521,46 @@ SamplerState s_LinearClamp FFX_DECLARE_SAMPLER(0);
+     }
+ #endif
+ 
++#if defined(FFX_FRAMEINTERPOLATION_STRADDLE_GATE)
++#if !defined(FFX_FRAMEINTERPOLATION_LIGHT_GATE)
++#error the FSR_STRADDLE depth gate (ffx-straddle.patch) is built on FSR_LIGHTZ
++#endif
++#ifndef FFX_FRAMEINTERPOLATION_STRADDLE_GATE_PLANE_K
++#define FFX_FRAMEINTERPOLATION_STRADDLE_GATE_PLANE_K 4       // points a side of the segment test (2 K - 1 inner points)
++#endif
++#ifndef FFX_FRAMEINTERPOLATION_STRADDLE_GATE_PLANE
++#define FFX_FRAMEINTERPOLATION_STRADDLE_GATE_PLANE 0.01f     // the largest distance from the chord, at or below this share of the depth here
++#endif
++    // FSR_STRADDLE's depth gate: a second bit plane behind the light buffer's words. One bit per cell of 1 x 2 render texels
++    // (set where both texels pass), set where FSR_LIGHTZ's bit is and the current frame's depth is one plane along the
++    // entry's vector (fi_disocclusion_mask's test, ffx_frameinterpolation_disocclusion_mask.h).
++    // One word per group of 8 x 8 render texels (the mask pass's group), bit 8 * (row >> 1) + column, rows of
++    // ceil(render width / 8) words, from the first multiple of 64 words behind FSR_HUDCOARSE's bits (fichain.hud_coarse_end),
++    // whether that pass runs or not: at 3840 x 2160 / 2304 x 1296 words 136256 to 182912, inside F2[0]'s 196608.
++    FfxUInt32 StraddleGateBase()
++    {
++        const FfxUInt32x2 uGrid  = (FfxUInt32x2(DisplaySize()) + 15) / 16;
++        const FfxUInt32   uPitch = (uGrid.x + 63) & ~63u;
++        const FfxUInt32x2 uGate  = (FfxUInt32x2(RenderSize()) + 7) / 8;
++        const FfxUInt32x2 uCells = (FfxUInt32x2(DisplaySize()) + 7) / 8;
++        const FfxUInt32   uHud   = (uPitch * uGrid.y + uGate.x * uGate.y * 2 + uPitch + 63) & ~63u;
++        return (uHud + ((uCells.x + 15) / 16) * uCells.y + 63) & ~63u;
++    }
++#if defined(FFX_FRAMEINTERPOLATION_BIND_UAV_LIGHT_GATE)
++    void StoreStraddleGate(FFX_PARAMETER_IN FfxUInt32 uIndex, FFX_PARAMETER_IN FfxUInt32 uWord)
++    {
++        rw_light_gate[StraddleGateBase() + uIndex] = uWord;
++    }
++#endif
++#if defined(FFX_FRAMEINTERPOLATION_BIND_SRV_LIGHT)
++    FfxBoolean LoadStraddleGate(FFX_PARAMETER_IN FfxInt32x2 iRenderPos)
++    {
++        const FfxUInt32x2 uPos = FfxUInt32x2(clamp(iRenderPos, FfxInt32x2(0, 0), RenderSize() - FfxInt32x2(1, 1)));
++        return ((r_light[StraddleGateBase() + (uPos.y >> 3) * LightGateRowWords() + (uPos.x >> 3)] >> (((uPos.y & 7) >> 1) * 8 + (uPos.x & 7))) & 1) != 0;
++    }
++#endif
++#endif
++
+ #if defined(FFX_FRAMEINTERPOLATION_HUD_COARSE)
+ #if !defined(FFX_FRAMEINTERPOLATION_BIND_SRV_LIGHT) || !defined(FFX_FRAMEINTERPOLATION_BIND_SRV_HUD_LAYER) || !defined(FFX_FRAMEINTERPOLATION_BIND_SRV_HUD_PREVIOUS)
+ #error FSR_HUDCOARSE reads its words through the light buffer and stands for the HUD layer and the previous coverage
+diff --git a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_disocclusion_mask.h b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_disocclusion_mask.h
+index d278bb2..0c76c1d 100644
+--- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_disocclusion_mask.h
++++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_disocclusion_mask.h
+@@ -397,6 +397,61 @@ void computeDisocclusionMask(FfxInt32x2 iPxPos)
+             const FfxFloat32 fLogRatio   = log(ffxMax(fHereViewZ, 1e-6f) / fEntryViewZ);
+             uGate = FfxUInt32(fLogRatio >= FFX_FRAMEINTERPOLATION_LIGHT_GATE_NEAR && fLogRatio <= FFX_FRAMEINTERPOLATION_LIGHT_GATE_FAR);
+         }
++#if defined(FFX_FRAMEINTERPOLATION_STRADDLE_GATE)
++        // FSR_STRADDLE's depth gate (ffx-straddle.patch) for fi_interpolate's straddle term: where FSR_LIGHTZ's bit is set
++        // (the current frame shows here the surface the field entry describes) and that surface is one plane along the
++        // entry's vector. The device depth is proportional to 1 / view depth on the reversed infinite projection, so affine in
++        // screen space on a plane, whatever the plane and the speed: on the segment from the entry's source t - h to t + h it
++        // lies on the chord between both ends. The test takes 2 K - 1 inner points (s = k / K - 1) and the largest distance
++        // from the chord, relative to the depth here. A road under a shadow that stands still on screen passes; a fence or a
++        // railing moving most of its period a frame over a background does not (a slat on the segment, the background here
++        // or at an end), even where the background lies only 10% farther. Empty or inpainted entries, the sky (depth 0) and
++        // an end off screen leave the bit clear (no evidence: the straddle term stays out).
++        FfxUInt32 uStraddle = 0;
++        if (gameMv.bValid && !gameMv.bInPainted)
++        {
++            const FfxFloat32   fDepthHere = LoadDilatedDepth(iPxPos);
++            const FfxFloat32x2 fH         = gameMv.fMotionVector * FfxFloat32x2(RenderSize());
++            const FfxInt32x2   iA         = FfxInt32x2(round(FfxFloat32x2(iPxPos) - fH));
++            const FfxInt32x2   iB         = FfxInt32x2(round(FfxFloat32x2(iPxPos) + fH));
++            if (fDepthHere > 0.0f && IsOnScreen(iA, RenderSize()) && IsOnScreen(iB, RenderSize()))
++            {
++                const FfxFloat32 fA = LoadDilatedDepth(iA);
++                const FfxFloat32 fB = LoadDilatedDepth(iB);
++                FfxFloat32 fDev = 0.0f;
++                for (FfxInt32 k = 1; k < 2 * FFX_FRAMEINTERPOLATION_STRADDLE_GATE_PLANE_K; k++)
++                {
++                    const FfxFloat32 fT = FfxFloat32(k) / FfxFloat32(2 * FFX_FRAMEINTERPOLATION_STRADDLE_GATE_PLANE_K);
++                    const FfxInt32x2 iS = FfxInt32x2(round(FfxFloat32x2(iPxPos) + (2.0f * fT - 1.0f) * fH));
++                    fDev = ffxMax(fDev, abs(LoadDilatedDepth(iS) - (fA + (fB - fA) * fT)));
++                }
++                uStraddle = FfxUInt32(fDev <= FFX_FRAMEINTERPOLATION_STRADDLE_GATE_PLANE * fDepthHere) & uGate;
++            }
++        }
++        const FfxInt32 iLocal = (iPxPos.y & 7) * 8 + (iPxPos.x & 7);
++        s_uLightGate[iLocal] = uGate | (uStraddle << 1);
++        GroupMemoryBarrierWithGroupSync();
++        if ((iLocal & 31) == 0)
++        {
++            FfxUInt32 uWord = 0;
++            for (FfxInt32 i = 0; i < 32; i++)
++            {
++                uWord |= (s_uLightGate[iLocal + i] & 1u) << FfxUInt32(i);
++            }
++            StoreLightGate(FfxUInt32(((iPxPos.y >> 3) * 2 + (iLocal >> 5)) * LightGateRowWords() + (iPxPos.x >> 3)), uWord);
++        }
++        if (iLocal == 0)
++        {
++            // cells of 1 x 2 texels: both texels' bits
++            FfxUInt32 uWord = 0;
++            for (FfxInt32 i = 0; i < 32; i++)
++            {
++                const FfxInt32 iTop = (i >> 3) * 16 + (i & 7);
++                uWord |= ((s_uLightGate[iTop] & s_uLightGate[iTop + 8]) >> 1) << FfxUInt32(i);
++            }
++            StoreStraddleGate(FfxUInt32((iPxPos.y >> 3) * LightGateRowWords() + (iPxPos.x >> 3)), uWord);
++        }
++#else
+         const FfxInt32 iLocal = (iPxPos.y & 7) * 8 + (iPxPos.x & 7);
+         s_uLightGate[iLocal] = uGate;
+         GroupMemoryBarrierWithGroupSync();
+@@ -409,6 +464,7 @@ void computeDisocclusionMask(FfxInt32x2 iPxPos)
+             }
+             StoreLightGate(FfxUInt32(((iPxPos.y >> 3) * 2 + (iLocal >> 5)) * LightGateRowWords() + (iPxPos.x >> 3)), uWord);
+         }
++#endif
+     }
+ #endif
+ 

@@ -64,6 +64,11 @@ LIGHT_STAGE = ('light', 'light', ['previous', 'current'], ['light'])
 # same buffer (tools/fsr/ffx-lightz.patch): the same pass as the stage 'disocc', judged by the buffer's rows from
 # light_grid's light rows on (check-fg.py); the stage 'light' is judged by the rows before them
 LIGHTZ_STAGE = ('lightz', 'fi_disocclusion_mask', ['light'])
+# FSR_STRADDLE=1: the mask's second bit plane, which fi_disocclusion_mask's *_straddle variant writes behind hud_coarse's words in
+# the light buffer (fichain.straddle_base to straddle_end; tools/fsr/ffx-straddle.patch) and fi_interpolate's *_straddle variant
+# reads: the same pass as the stage 'disocc', judged by those words of the buffer (check-fg.py); with it the item 'light' holds
+# the buffer's rows through the plane (light_grid)
+STRADDLE_STAGE = ('straddle', 'fi_disocclusion_mask', ['light'])
 # FSR_PXLIGHT=1: tools/fsr/pxl_mean.comp (both frames' local light, one RG16F texel a 4 x 4 block) and pxl_apply.comp, which
 # runs after fi_inpainting and changes the generated frame in place. The capture section runs pxl_apply again on the second
 # run of fi_interpolate's picture ('interpolated', captured before it) and captures the result as 'pxlout': one pass whose
@@ -87,17 +92,23 @@ PLACENEED_STAGE = ('placeneed', 'pxl_place_need', ['game_motion_vector_field_x',
                                                    'dilated_depth'], ['placeneed'])
 
 
-def light_grid(W, H, render=None):
+def light_grid(W, H, render=None, straddle=False):
     """FSR_LIGHT=1: ((row pitch in words, rows), blocks a row) of light.comp's buffer: one word a 16 x 16 block of the
     display, rows of the grid's width rounded up to 64 words (fichain's 'light'). render: (RW, RH) with FSR_LIGHTZ=1, whose
-    gate bits follow in further rows of the same pitch (fichain.light_words); light.comp's rows are cd(H, 16) of them."""
+    gate bits follow in further rows of the same pitch (fichain.light_words); light.comp's rows are cd(H, 16) of them.
+    straddle: FSR_STRADDLE=1 (with render), the rows through the mask's second bit plane (fichain.straddle_words: 715 at 4K),
+    hud_coarse's words between them included."""
     gw, gh = cd(W, 16), cd(H, 16)
     pitch = (gw + 63) & ~63
     if render: gh = cd(gh * pitch + cd(render[0], 8) * cd(render[1], 8) * 2, pitch)
+    if straddle:
+        import fichain
+        assert render, 'FSR_STRADDLE=1: its plane lies behind FSR_LIGHTZ\'s bits'
+        gh = fichain.straddle_words(W, H, render[0], render[1]) // pitch
     return (pitch, gh), gw
 
 
-def stage_table(still=False, shadow=False, hold=False, light=False, lightz=False, pxlight=False, place=False, placegate=False):
+def stage_table(still=False, shadow=False, hold=False, light=False, lightz=False, pxlight=False, place=False, placegate=False, straddle=False):
     """STAGES by name. still: FSR_STILL=1 or 2, whose mask kernel (ffx-still.patch) also reads the dilated motion vectors.
     shadow: FSR_SHADOW=1, with the stage 'shadow' before 'interp', whose kernel then also reads its decision. hold:
     FSR_HOLD=1, with the stage 'hold' (the mask's pass, its gate bits) before 'interp', whose kernel then also reads them.
@@ -105,12 +116,14 @@ def stage_table(still=False, shadow=False, hold=False, light=False, lightz=False
     lightz: FSR_LIGHTZ=1, with the stage 'lightz' (the mask's pass, its gate bits in the light buffer) before 'light'.
     pxlight: FSR_PXLIGHT=1, with the stages 'pxlmean' and 'pxl' (pxl_mean, pxl_apply) last. place: FSR_PLACE=1, with the
     stages 'placemean' and 'place' (pxl_place_mean, pxl_place) after them; placegate: FSR_PLACEGATE=1, with the stage
-    'placeneed' (pxl_place_need) before them, whose bitmap they read too."""
+    'placeneed' (pxl_place_need) before them, whose bitmap they read too. straddle: FSR_STRADDLE=1 (with lightz), with the stage
+    'straddle' (the mask's pass, its second bit plane in the light buffer) after 'lightz'."""
     t = {}
     for s in STAGES:
         if shadow and s[0] == 'interp': t['shadow'] = dict(label=SHADOW_STAGE[1], inputs=list(SHADOW_STAGE[2]), outputs=SHADOW_STAGE[3])
         if hold and s[0] == 'interp': t['hold'] = dict(label=HOLD_STAGE[1], inputs=list(t['disocc']['inputs']), outputs=HOLD_STAGE[2])
         if lightz and s[0] == 'interp': t['lightz'] = dict(label=LIGHTZ_STAGE[1], inputs=list(t['disocc']['inputs']), outputs=LIGHTZ_STAGE[2])
+        if straddle and s[0] == 'interp': t['straddle'] = dict(label=STRADDLE_STAGE[1], inputs=list(t['disocc']['inputs']), outputs=STRADDLE_STAGE[2])
         if light and s[0] == 'interp': t['light'] = dict(label=LIGHT_STAGE[1], inputs=list(LIGHT_STAGE[2]), outputs=LIGHT_STAGE[3])
         t[s[0]] = dict(label=s[1], inputs=list(s[2]), outputs=s[3])
     if still: t['disocc']['inputs'].append('dilated_motion_vectors')
@@ -128,13 +141,13 @@ def stage_table(still=False, shadow=False, hold=False, light=False, lightz=False
 STAGE = stage_table()                                 # check-fg.py replaces it by stage_table(still, shadow) for its capture
 
 
-def stages_of(of='full', shadow=False, hold=False, light=False, lightz=False, pxlight=False, place=False, placegate=False):
+def stages_of(of='full', shadow=False, hold=False, light=False, lightz=False, pxlight=False, place=False, placegate=False, straddle=False):
     """The stages a build with FSR_OF=of runs: with 'off' fi_optical_flow_vector_field does not run (its field stays as
     the clears leave it, which is what it leaves on a zero flow), so there is no 'ofield' stage. shadow: FSR_SHADOW=1
     (stage 'shadow'). hold: FSR_HOLD=1 (stage 'hold'). light: FSR_LIGHT=1 (stage 'light'). lightz: FSR_LIGHTZ=1 ('lightz').
     pxlight: FSR_PXLIGHT=1 ('pxlmean', 'pxl'). place: FSR_PLACE=1 ('placemean', 'place'). placegate: FSR_PLACEGATE=1
-    ('placeneed')."""
-    return [s for s in stage_table(shadow=shadow, hold=hold, light=light, lightz=lightz, pxlight=pxlight, place=place, placegate=placegate)
+    ('placeneed'). straddle: FSR_STRADDLE=1 ('straddle')."""
+    return [s for s in stage_table(shadow=shadow, hold=hold, light=light, lightz=lightz, pxlight=pxlight, place=place, placegate=placegate, straddle=straddle)
             if not (of == 'off' and s == 'ofield')]
 # item: (fichain's resource, its space, format, how it is captured). win: a window of the space (FSR_WIN), whole with
 # FSR_WIN=full; full: always whole (small, or read by a kernel that cannot take a window); game/color: the pyramid atlas
@@ -208,7 +221,11 @@ def console_kernel(name):
     same ending. FSR_SHADOW=1: fichain's fi_interpolate*_shadow is the console's kernel of the name before it with _shadow behind.
     The kernel the console runs for fichain's: the *_atlas variant where the pyramid is bound, *_atlas_hud for a
     HUD variant (fichain's <name>_hud), and *_edge behind either for the edge variant (fichain's <name>[_hud]_edge,
-    tools/fsr/ffx-edge.patch), and *_dm behind the atlas for the half-vector mask (fichain's <name>_dm, ffx-dm.patch)."""
+    tools/fsr/ffx-edge.patch), and *_dm behind the atlas for the half-vector mask (fichain's <name>_dm, ffx-dm.patch).
+    FSR_STRADDLE=1: fichain's *_straddle is the console's kernel of the name before it with _straddle behind (behind _nd too:
+    tools/fsr/sequence.py's perf2_kernel); FSR_STRADDLE=2's fi_interpolate*_straddle2 likewise."""
+    if name.endswith('_straddle2') and name.startswith('fi_interpolate'): return console_kernel(name[:-len('_straddle2')]) + '_straddle2'
+    if name.endswith('_straddle') and name.startswith(('fi_interpolate', 'fi_disocclusion_mask')): return console_kernel(name[:-len('_straddle')]) + '_straddle'
     if name.endswith(('_prevzh', '_prevzv', '_prevzj', '_prevzk')) and name.startswith('fi_disocclusion_mask'): return console_kernel(name[:-len('_prevzh')]) + name[-len('_prevzh'):]
     if name.endswith('_hold'): return console_kernel(name[:-len('_hold')]) + '_hold'
     if name.endswith('_shade') and name.startswith('fi_interpolate'): return console_kernel(name[:-len('_shade')]) + '_shade'
@@ -250,11 +267,13 @@ def atlas_layout(W, H):
 def windows(W, H, RW, RH, window):
     """The render window (x, y, w, h) and the display window over the same part of the picture. window: (w, h) of the
     render window, centred, or None for the whole picture; (w, h, y): its top at render row y instead (FSR_WINY), still
-    centred across. The display window's edges are on multiples of 16."""
+    centred across; (w, h, y, x): and its left at render column x (FSR_WINX; y None: centred down). The display window's
+    edges are on multiples of 16."""
     if window is None: return (0, 0, RW, RH), (0, 0, W, H)
     rw, rh = min(window[0], RW), min(window[1], RH)
     rx, ry = (RW - rw) // 2, (RH - rh) // 2
-    if len(window) > 2: ry = max(0, min(window[2], RH - rh))
+    if len(window) > 2 and window[2] is not None: ry = max(0, min(window[2], RH - rh))
+    if len(window) > 3: rx = max(0, min(window[3], RW - rw))
     dx, dy = rx * W // RW // 16 * 16, ry * H // RH // 16 * 16
     dw, dh = min(W - dx, cd(cd((rx + rw) * W, RW) - dx, 16) * 16), min(H - dy, cd(cd((ry + rh) * H, RH) - dy, 16) * 16)
     return (rx, ry, rw, rh), (dx, dy, dw, dh)
@@ -282,13 +301,13 @@ def set_pxband(on):
 
 
 def plan(W, H, RW, RH, stages, window, of='full', still=False, shadow=False, hold=False, light=False, lightz=False, pxlight=False,
-         place=False, placegate=False):
+         place=False, placegate=False, straddle=False):
     """The items a capture of these stages holds: every item a stage reads or writes, once. Per item a list of parts
     (part name, x, y, w, h) in its space (display, render, flow: cd(W, 8) x cd(H, 8), or the atlas). of: FSR_OF (stages_of).
     still: FSR_STILL=1 or 2, shadow: FSR_SHADOW=1, hold: FSR_HOLD=1, light: FSR_LIGHT=1, lightz: FSR_LIGHTZ=1, pxlight:
-    FSR_PXLIGHT=1, place: FSR_PLACE=1, placegate: FSR_PLACEGATE=1 (stage_table)."""
-    STAGE = stage_table(still, shadow, hold, light, lightz, pxlight, place, placegate)
-    runs = stages_of(of, shadow, hold, light, lightz, pxlight, place, placegate)
+    FSR_PXLIGHT=1, place: FSR_PLACE=1, placegate: FSR_PLACEGATE=1, straddle: FSR_STRADDLE=1 (stage_table)."""
+    STAGE = stage_table(still, shadow, hold, light, lightz, pxlight, place, placegate, straddle)
+    runs = stages_of(of, shadow, hold, light, lightz, pxlight, place, placegate, straddle)
     assert set(stages) <= set(runs), 'FSR_OF=%s runs no stage %s' % (of, ', '.join(sorted(set(stages) - set(runs))))
     names = []
     for s in stages:
@@ -301,7 +320,7 @@ def plan(W, H, RW, RH, stages, window, of='full', still=False, shadow=False, hol
         res, space, fmt, how = ITEMS[n]
         if how == 'full':
             size = dict(render=(RW, RH), flow=(cd(W, 8), cd(H, 8)), luma3=(W >> 3, H >> 3), luma4=(W >> 4, H >> 4),
-                        shadow=shadow_grid(W, H)[0], hold=hold_grid(RW, RH), light=light_grid(W, H, (RW, RH) if lightz else None)[0],
+                        shadow=shadow_grid(W, H)[0], hold=hold_grid(RW, RH), light=light_grid(W, H, (RW, RH) if lightz else None, straddle)[0],
                         pxlmean=(W // 4 * (2 if ITEMS['pxl_mean'][2] == 'rgba16f' else 1), H // 4),
                         place16=(cd(W, 16), cd(H, 16)), placeneed=(64, placeneed_rows(W, H)))[space]
             parts = [('all', 0, 0) + size]
@@ -331,7 +350,7 @@ def plan(W, H, RW, RH, stages, window, of='full', still=False, shadow=False, hol
 def record(game, log=None, hdr=False, hud=False, edge=False, dm=False, of='full', hudprev=False, sil=False, hudfall=False, still=False,
            shadow=False, hold=False, shade=False, edgefield=False, light=False, lightz=False, slide=False, stillfield=False,
            pxlight=False, prevzh=False, pxband=False, ovclean=False, pxsplit=False, hudcoarse=False, place=False, lightmv=False, placegate=False,
-           stillland=0):
+           stillland=0, straddle=False):
     """fichain's interpolation for this game (fichain.GAME with these values), recorded and not run: a Chain whose
     .passes are dict(name, label, groups, binds, src) for a dispatch and dict(name='clear', resource, value) for a
     clear, in the host's order (also in .recorded), and whose .res, .cb_fi, .cb_pyr_rows are fichain's. hdr: the frames and the
@@ -345,7 +364,7 @@ def record(game, log=None, hdr=False, hud=False, edge=False, dm=False, of='full'
     tools/fsr/ffx-hudfall.patch; needs hudprev). shadow: shadow_decide and fi_interpolate*_shadow (fichain's shadow=,
     tools/fsr/ffx-shadow.patch); the luma pyramid levels it reads are then made too (empty), for a pass run afterwards. hold:
     the mask and the interpolation as their *_hold variants (fichain's hold=, tools/fsr/ffx-hold.patch). still=2: the mask's
-    *_still2 variant (ffx-still2.patch). shade: fi_interpolate as its *_shade variant (fichain's shade=, tools/fsr/ffx-shade.patch). edgefield: fi_game_motion_vector_field as its *_edgefield variant (fichain's edgefield=, ffx-edgefield.patch). light: light.comp and fi_interpolate as its *_light variant (fichain's light=, ffx-light.patch). lightz: the mask and fi_interpolate as their *_lightz variants (fichain's lightz=, ffx-lightz.patch). slide: fi_interpolate as its *_lightz_slide variant (fichain's slide=, ffx-slide.patch). lightmv: fi_interpolate as its *_lightz_slide_mv variant and pxl_apply* as pxl_apply*_mv (fichain's lightmv=, ffx-lightmv.patch, FSR_LIGHTMV). stillfield: fi_game_motion_vector_field as its *_edgefield_stillfield variant (fichain's stillfield=, ffx-stillfield.patch). stillland: 1, 2 or 3, fi_game_motion_vector_field as its *_edgefield_stillfield_land<k> variant (fichain's stillland=, ffx-stillland.patch, FSR_STILLLAND; with stillfield). pxlight: pxl_mean and pxl_apply (or pxl_apply_hud) after fi_inpainting (fichain's pxlight=). pxsplit: pxl_apply_band as pxl_apply_rgb (label 'pxl_apply') and pxl_band (label 'pxl_band') (fichain's pxsplit=, FSR_PXSPLIT=1). hudcoarse: hud_coarse (label 'hud_coarse') before the mask and fi_interpolate as its *_hc variant (fichain's hudcoarse=, ffx-hudcoarse.patch; FSR_HUDCOARSE=1). prevzh: the mask as its *_lightz_prevzh variant ('h' or True; 'v': *_lightz_prevzv), with 'r_prevz_kept' bound to 'prevz_kept' (fichain's prevz= with prevz_test='h' or 'v', tools/fsr/ffx-prevz.patch; FSR_PREVZ=4 or 5). ovclean: light, pxl_mean and pxl_apply as light_ov, pxl_mean[_rgb]_ov and pxl_apply[_band]_hud_ov, with 'save_ov', 'save_mn' and 'hud_prev' bound, and both field passes as their *_ov variants (ffx-ovclean.patch) with 'hud_prev', 'save_ov' and 'save_mn' bound (fichain's ovclean=, with stillfield; FSR_OVCLEAN=1). place: pxl_place_mean and pxl_place (or their _hud variants) after pxl_apply (fichain's place=, FSR_PLACE=1). placegate: a clear of 'place_need' and pxl_place_need (or its _hud variant) before them (fichain's placegate=, FSR_PLACEGATE=1). The optical flow is not recorded (the console's is tools/fsr/sequence.py's, proven by tools/fsr/check-of.py). fichain.Chain.dispatch(c, ...) runs one
+    *_still2 variant (ffx-still2.patch). shade: fi_interpolate as its *_shade variant (fichain's shade=, tools/fsr/ffx-shade.patch). edgefield: fi_game_motion_vector_field as its *_edgefield variant (fichain's edgefield=, ffx-edgefield.patch). light: light.comp and fi_interpolate as its *_light variant (fichain's light=, ffx-light.patch). lightz: the mask and fi_interpolate as their *_lightz variants (fichain's lightz=, ffx-lightz.patch). slide: fi_interpolate as its *_lightz_slide variant (fichain's slide=, ffx-slide.patch). lightmv: fi_interpolate as its *_lightz_slide_mv variant and pxl_apply* as pxl_apply*_mv (fichain's lightmv=, ffx-lightmv.patch, FSR_LIGHTMV). stillfield: fi_game_motion_vector_field as its *_edgefield_stillfield variant (fichain's stillfield=, ffx-stillfield.patch). stillland: 1, 2 or 3, fi_game_motion_vector_field as its *_edgefield_stillfield_land<k> variant (fichain's stillland=, ffx-stillland.patch, FSR_STILLLAND; with stillfield). straddle: the mask and fi_interpolate as their *_straddle variants, the mask writing a second bit plane into 'light' (fichain's straddle=, ffx-straddle.patch, FSR_STRADDLE; with lightz and slide); 2: fi_interpolate as *_straddle2 (FSR_STRADDLE=2). pxlight: pxl_mean and pxl_apply (or pxl_apply_hud) after fi_inpainting (fichain's pxlight=). pxsplit: pxl_apply_band as pxl_apply_rgb (label 'pxl_apply') and pxl_band (label 'pxl_band') (fichain's pxsplit=, FSR_PXSPLIT=1). hudcoarse: hud_coarse (label 'hud_coarse') before the mask and fi_interpolate as its *_hc variant (fichain's hudcoarse=, ffx-hudcoarse.patch; FSR_HUDCOARSE=1). prevzh: the mask as its *_lightz_prevzh variant ('h' or True; 'v': *_lightz_prevzv), with 'r_prevz_kept' bound to 'prevz_kept' (fichain's prevz= with prevz_test='h' or 'v', tools/fsr/ffx-prevz.patch; FSR_PREVZ=4 or 5). ovclean: light, pxl_mean and pxl_apply as light_ov, pxl_mean[_rgb]_ov and pxl_apply[_band]_hud_ov, with 'save_ov', 'save_mn' and 'hud_prev' bound, and both field passes as their *_ov variants (ffx-ovclean.patch) with 'hud_prev', 'save_ov' and 'save_mn' bound (fichain's ovclean=, with stillfield; FSR_OVCLEAN=1). place: pxl_place_mean and pxl_place (or their _hud variants) after pxl_apply (fichain's place=, FSR_PLACE=1). placegate: a clear of 'place_need' and pxl_place_need (or its _hud variant) before them (fichain's placegate=, FSR_PLACEGATE=1). The optical flow is not recorded (the console's is tools/fsr/sequence.py's, proven by tools/fsr/check-of.py). fichain.Chain.dispatch(c, ...) runs one
     of the passes afterwards."""
     import numpy as np
     import fichain
@@ -364,7 +383,7 @@ def record(game, log=None, hdr=False, hud=False, edge=False, dm=False, of='full'
     c = Recorder(frame(), frame(), np.zeros((rh, rw, 2), np.float16),
                  np.zeros((rh, rw), np.float32), game=game, given={'optical_flow': np.zeros((cd(dh, 8), cd(dw, 8), 2), np.int16)},
                  log=log or (lambda *a: None), snapshots=False, hud=np.zeros((dh, dw, 4), np.uint8) if hud else None, edge=edge, dm=dm, of=of, sil=sil,
-                 **({'still': still if still == 2 else True} if still else {}), **({'hold': True} if hold else {}), **({'shade': True} if shade else {}), **({'edgefield': True} if edgefield else {}), **({'light': True} if light else {}), **({'lightz': True} if lightz else {}), **({'slide': True} if slide else {}), **({'stillfield': True} if stillfield else {}), **({'pxlight': True} if pxlight else {}), **({'pxband': True} if pxband else {}), **({'pxsplit': True} if pxsplit else {}), **({'hudcoarse': True} if hudcoarse else {}), **({'lightmv': True} if lightmv else {}), **({'prevz': np.zeros((cd(rh, 2), cd(rw, 2), 4), np.float16), 'prevz_test': prevzh if prevzh in ('h', 'v', 'j', 'k') else 'h'} if prevzh else {}), **({'shadow': True} if shadow else {}), **({'hud_prev': np.zeros((dh // 2, dw // 2), np.uint8)} if hudprev else {}), **({'hud_fall': True} if hudfall else {}), **({'ovclean': True} if ovclean else {}), **({'place': True} if place else {}), **({'placegate': True} if placegate else {}), **({'stillland': stillland} if stillland else {}))
+                 **({'still': still if still == 2 else True} if still else {}), **({'hold': True} if hold else {}), **({'shade': True} if shade else {}), **({'edgefield': True} if edgefield else {}), **({'light': True} if light else {}), **({'lightz': True} if lightz else {}), **({'slide': True} if slide else {}), **({'stillfield': True} if stillfield else {}), **({'pxlight': True} if pxlight else {}), **({'pxband': True} if pxband else {}), **({'pxsplit': True} if pxsplit else {}), **({'hudcoarse': True} if hudcoarse else {}), **({'lightmv': True} if lightmv else {}), **({'prevz': np.zeros((cd(rh, 2), cd(rw, 2), 4), np.float16), 'prevz_test': prevzh if prevzh in ('h', 'v', 'j', 'k') else 'h'} if prevzh else {}), **({'shadow': True} if shadow else {}), **({'hud_prev': np.zeros((dh // 2, dw // 2), np.uint8)} if hudprev else {}), **({'hud_fall': True} if hudfall else {}), **({'ovclean': True} if ovclean else {}), **({'place': True} if place else {}), **({'placegate': True} if placegate else {}), **({'stillland': stillland} if stillland else {}), **({'straddle': straddle} if straddle else {}))
     c.run()                                               # the optical flow is given: only its image is made
     if shadow:                                            # what shadow_decide reads of it (fichain makes them only for a flow it runs)
         for l in (3, 4): c.img('luma_cur_%d' % l, 'r8ui', size=(dw >> l, dh >> l))
