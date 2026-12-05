@@ -25,9 +25,10 @@ on the pyramid its own kind of pass made: original into original, atlas into atl
               groups fistill, fiastill, fisilstill, fiasilstill), and fi_interpolate_hudfall_shadow against
               fi_interpolate_atlas_hudfall_shadow (ffx-shadow.patch, FSR_SHADOW=1; groups fihmfs, fihfs), whose decision
               buffer here holds random weights and lumas, and which must differ from fi_interpolate_hudfall (its branch ran)
-  depends     4K only: per level, how many output texels change when that level of the pyramid is zeroed; each of
-              levels 0..9 must change some (level 10 is 1x1 and on no reader's screen at these sizes)
-The second configuration is small and odd so that the atlas' layout formula meets its corner cases: heights that
+  depends     4K only: per level, how many output texels change when that level of the pyramid is zeroed; each level
+              but the pyramid's 1x1 one (on no reader's screen) must change some: 0..9, or 0..8 for the game pyramid
+              of a 1920 x 1080 render
+The third is the console's at FSR_RES_PCT=50 (render 1920 x 1080). The second configuration is small and odd so that the atlas' layout formula meets its corner cases: heights that
 reach 1 before widths, levels whose height is clamped to 1, levels 1.. stacked higher than level 0.
 The inputs are synthetic: a game vector field that is dense, sparse and empty (with holes, secondary vectors, low
 priorities of 0), a colour with holes of many sizes and partial weights. The pyramid's colour channels are float16."""
@@ -40,7 +41,9 @@ import numpy as np
 import ref
 from ref import Img, Buf
 
-CONFIGS = [('4K', 3840, 2160, 2304, 1296, True), ('odd', 1030, 50, 618, 30, False)]
+# the last: the render size of an FSR_RES_PCT=50 build, whose game vector pyramid has 10 levels (appended: the earlier
+# configurations' random inputs stay what they were)
+CONFIGS = [('4K', 3840, 2160, 2304, 1296, True), ('odd', 1030, 50, 618, 30, False), ('4K, render 50%', 3840, 2160, 1920, 1080, True)]
 SENTINEL = np.array([7.0, -3.0, 0.75, 0.5], np.float16)       # weight and priority > 0: would count if read
 FAILS = []
 
@@ -341,7 +344,10 @@ def readers(tag, W, H, RW, RH, cbfi, field, gchain, gatlas, cchain, catlas, rng,
             p.levels = [lv.copy() for lv in chain.levels]; p.levels[l][:] = 0
             r = ref.run(name, groups, dict(inputs(), r_inpainting_pyramid=p))
             used.append(sum(ndiff(a[o].levels[0], r[o].levels[0]) for o in outs)); per.append('%d:%d' % (l, used[-1]))
-        check(all(used[:10]), 'depends: %s reads levels 0..9 (level:texels changed when it is zeroed) %s' % (name, ' '.join(per)))
+        # the pyramid's last level SPD writes is 1x1 and on no reader's screen: levels 0..mips-2 must count. 11 mips for
+        # the display and for a render of 2304 x 1296; 10 for the game pyramid of a 1920 x 1080 render
+        need = spd_setup(0, 0, *((RW, RH) if kind == 'game' else (W, H)))[1][0] - 1
+        check(all(used[:need]), 'depends: %s reads levels 0..%d (level:texels changed when it is zeroed) %s' % (name, need - 1, ' '.join(per)))
 
 
 if __name__ == '__main__':

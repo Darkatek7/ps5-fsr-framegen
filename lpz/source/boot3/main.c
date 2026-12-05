@@ -164,17 +164,29 @@ static const struct fix_site GFX_FIX[] = {
   {0x3f741c5u, 6, {0x8b,0x83,0xa4,0x0d,0x00,0x00}, {0x31,0xc0,0x90,0x90,0x90,0x90}},   /* volumetrics (light) tier 0 */
 };
 /* internal resolution: TAA2U::Update() becomes "fixed scale" (18 bytes): mov eax,<scale>; mov [rdi+0x90],eax;
- * mov [rdi+0x94],eax; ret. The frame gen was made for 60% (2304x1296 at a 4K output). */
+ * mov [rdi+0x94],eax; ret. The frame gen was made for 60% (2304x1296 at a 4K output; an FSR_RES_PCT=50 FSR build: 50%). */
 static struct fix_site g_res_fix = {0x62eadc0u, 18,
   {0xc4,0xe2,0x79,0x18,0x05,0x23,0x0c,0x99,0x03,0xc5,0xf8,0x13,0x87,0x90,0x00,0x00,0x00,0xc3}, {0}};
+#ifdef LPZ_FSR   /* FSR build: 60, or 50 with tools/fsr/build-test.sh's FSR_RES_PCT=50 (menu_logic.h has the same default) */
+#ifndef FSR_RES_PCT
+#define FSR_RES_PCT 60
+#endif
+#define FSR_RES_STR2(x) #x
+#define FSR_RES_STR(x) FSR_RES_STR2(x)
+#endif
 static int read_res_pct(void) {   /* "res_pct=" in the LPZ config (menu: Render resolution); default 60 */
-  int v = 60; FILE *c = fopen("/data/lpz/config.txt", "r");
+#ifdef LPZ_FSR
+  int v = FSR_RES_PCT;
+#else
+  int v = 60;
+#endif
+  FILE *c = fopen("/data/lpz/config.txt", "r");
   if (c) { char l[128]; while (fgets(l, sizeof l, c)) if (!strncmp(l, "res_pct=", 8)) v = atoi(l + 8); fclose(c); }
-#ifdef LPZ_FSR   /* FSR build: its passes and the copy of the game's vectors are built for 60% (2304x1296); the game
+#ifdef LPZ_FSR   /* FSR build: its passes and the copy of the game's vectors are built for FSR_RES_PCT (60%: 2304x1296); the game
                   * crashed at load with res_pct=67 (2026-12-03). The file's value is ignored here, before the game
-                  * renders a frame; the injector writes 60 into the file later (menu_logic.h, fsr_cfg_pin). */
-  if (v != 60) fprintf(g_log, "config: res_pct %d is not supported by the FSR build, using 60\n", v);
-  return 60;
+                  * renders a frame; the injector writes FSR_RES_PCT into the file later (menu_logic.h, fsr_cfg_pin). */
+  if (v != FSR_RES_PCT) fprintf(g_log, "config: res_pct %d is not supported by the FSR build, using " FSR_RES_STR(FSR_RES_PCT) "\n", v);
+  return FSR_RES_PCT;
 #else
   return v >= 50 && v <= 67 ? v : 60;
 #endif

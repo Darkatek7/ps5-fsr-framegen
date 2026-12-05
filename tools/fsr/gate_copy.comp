@@ -33,6 +33,8 @@
 // is ps5-mvfg's 64 scaled to this grid: its fi_resolve.comp falls back at 64 of the 320 x 180 cells fi_mv_prep.comp counts
 // (every 4th of 1280 x 720 in x and y), 64 / 57600 of the screen; mv_check.comp samples 288 x 162 texels (every 8th of
 // 2304 x 1296), and 46656 * 64 / 57600 = 51.8, so 52. A stale list's copy image is the cleared one, zero vectors, count 0.
+// FSR_RES_PCT=50 (render 1920 x 1080): the grid is 240 x 135 = 32400 samples and 32400 * 64 / 57600 = 36 (build.py's
+// gate_copy[_cut]_mv_r50, the same source with -DMV_MIN_N=36u).
 // The place of the words, their number, MV_MIN and the tag are compile-time constants (no push dword is left), asserted
 // against uphook.h and tools/fsr/sequence.py's grid by sequence.py and check-gate.py. Lane 0 counts the invalid lists at
 // pc.count + 3 and keeps the largest sum of any list at pc.count + 4 (the sum | MV_TAG << 16: memory that never held the
@@ -54,8 +56,11 @@ bool at_cut(uint n) {                                // the newest copy's record
 }
 #endif
 #ifdef GATE_MVCHECK
+#ifndef MV_MIN_N                          // another render size: build.py's HC_VARIANTS gives its threshold (36 at 1920 x 1080)
+#define MV_MIN_N 52u                      // 2304 x 1296 (FSR_RES_PCT=60, the default)
+#endif
 const uint MV = 6288u, MV_GROUPS = 16u;   // uphook.h: FSR_CP_MVCHECK / 4 (0x6240 / 4), FSR_CP_MVGROUPS
-const uint MV_MIN = 52u;                  // invalid samples of mv_check.comp's 288 x 162 that make a list's vectors invalid
+const uint MV_MIN = MV_MIN_N;             // invalid samples of mv_check.comp's grid (288 x 162) that make a list's vectors invalid
 const uint MV_TAG = 0x4d56u;              // uphook.h: FSR_CP_MVTAG, the high half of the largest count's word
 uint mv_words() {                         // the groups' words added up: NaN or Inf | long << 16
 	uint s = 0u;

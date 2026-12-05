@@ -1289,6 +1289,15 @@ static int fsr_cp_watch(pid_t pid, FILE *f, const struct fsr_cp *m0, int stage, 
   return ok;
 }
 
+/* FSR_RES_PCT (menu_logic.h: 60, or 50 with tools/fsr/build-test.sh's FSR_RES_PCT=50): the injector's render resolution and
+ * the size the sequence's copy is built for (tools/fsr/sequence.py) must be one. The host tests have no menu_logic.h. */
+#ifdef FSR_RES_PCT
+#define FSR_UP_RES FSR_RES_STR(FSR_RES_PCT)
+_Static_assert(FSR_CP_W == 3840 * FSR_RES_PCT / 100 && FSR_CP_H == 2160 * FSR_RES_PCT / 100,
+               "the sequence's render size (tools/fsr/sequence.py) is not FSR_RES_PCT's, which boot3 renders the game at");
+#else
+#define FSR_UP_RES "60"
+#endif
 /* The motion vector descriptor apply is handed, into the copy pass' table (a rebuild of LPZ's tables), checked.
  * 1: done; 0: no call of the upscaler seen (may change); -1: refused */
 static int fsr_cp_desc(pid_t pid, FILE *f, struct mh_state *s) {
@@ -1296,7 +1305,7 @@ static int fsr_cp_desc(pid_t pid, FILE *f, struct mh_state *s) {
   const uint32_t *d = g_fsr_hook[0];
   uint32_t w = ((d[2] & 0x3fff) << 2 | d[1] >> 30) + 1, h = ((d[2] >> 14) & 0x3fff) + 1, fmt = (d[1] >> 20) & 0x1ff;
   if (!d[3] || !fsr_dbase(d) || w != FSR_CP_W || h != FSR_CP_H || fmt != 29) {
-    fprintf(f, "fsr: copy: refused: the motion vector texture is %ux%u format %u, the build copies %ux%u format 29 (res_pct=60)\n", w, h, fmt, FSR_CP_W, FSR_CP_H); return -1; }
+    fprintf(f, "fsr: copy: refused: the motion vector texture is %ux%u format %u, the build copies %ux%u format 29 (res_pct=" FSR_UP_RES ")\n", w, h, fmt, FSR_CP_W, FSR_CP_H); return -1; }
   /* LPZ's tables hold the descriptors apply was handed as of their last build. Rebuilt only when those changed since
    * this function's last rebuild (every stage of the ladder did it: 0.46 MB of tables and eight lists each time,
    * with the main loop standing); the check below reads the copy pass' tables back either way. */
@@ -1464,7 +1473,7 @@ static int fsr_copy_poll(pid_t pid, FILE *f, struct mh_state *s) {
  *            sent again.
  *   wait     until LPZ's mode guard has passed ("mode guard: mode .. ok") and the upscaler has been called at least
  *            FSR_CA_RATE times a second in FSR_CA_STEADY seconds in a row, each time with the same motion vector
- *            descriptor of the copy's size and format (2304x1296, 16_16_FLOAT). A menu, loading or a pause stops the
+ *            descriptor of the copy's size and format (the render size, 2304x1296 at 60%; 16_16_FLOAT). A menu, loading or a pause stops the
  *            calls: the count starts again.
  *   ladder   s1 s10 r1 r10 c1 c10 (a stage passed before is skipped), then run with a window of FSR_CA_RUN_MS. The guard
  *            file is created before the first block is armed. Incomplete (no call, the game paused: no append, or appends

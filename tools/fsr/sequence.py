@@ -189,6 +189,12 @@
 import json
 
 SEQ = os.environ.get('FSR_SEQ', 'of')
+# FSR_RES_PCT: the game's render resolution in percent of the display's, the same number boot3 patches into the game and the
+# injector pins (menu_logic.h): 60 (2304 x 1296, the default) or 50 (1920 x 1080; FSR_SEQ=fg only: the sequence's render
+# size, and the gate's FSR_MVCHECK threshold). tools/fsr/build-test.sh passes it only when 50.
+assert os.environ.get('FSR_RES_PCT', '') in ('', '50', '60'), 'FSR_RES_PCT: 50, 60 or nothing'
+RES_PCT = int(os.environ.get('FSR_RES_PCT') or 60)
+assert RES_PCT == 60 or SEQ == 'fg', 'FSR_RES_PCT=50 needs FSR_SEQ=fg'
 HOOK = os.environ.get('FSR_HOOK', '')                      # FSR_HOOK=copy adds the copy's images and passes (FG only)
 assert HOOK != 'copy' or SEQ == 'fg', 'FSR_HOOK=copy needs FSR_SEQ=fg'
 MV = os.environ.get('FSR_MV', '')                          # FSR_MV=copy: FSR's passes read the copy, not the texture at the flip
@@ -716,6 +722,9 @@ else:
         assert os.path.realpath(fichain.ref.FSR_DIR) == os.path.realpath(FSR_DIR), (fichain.ref.FSR_DIR, FSR_DIR)
         GSET = {k: tuple(v) if isinstance(v, list) else v for k, v in json.loads(os.environ.get('FSR_GAME') or '{}').items()}
         G = dict(fichain.GAME, **GSET)
+        if RES_PCT == 50:                                  # FSR_RES_PCT=50: the game renders at half the display size (boot3)
+            assert 'render' not in GSET, 'FSR_RES_PCT and FSR_GAME\'s render: one of the two'
+            G['render'] = (W * RES_PCT // 100, H * RES_PCT // 100)
         if INSET:
             assert 'rect_inset' not in GSET, 'FSR_INSET and FSR_GAME\'s rect_inset: one of the two'
             G['rect_inset'] = INSET                        # cbFI only: no pass, image or other block changes
@@ -1059,16 +1068,21 @@ else:
             uh = open(os.path.join(os.path.dirname(os.path.abspath(FSRT)), 'uphook.h')).read()
             mcp = {k: int(v, 0) for k, v in re.findall(r'#define\s+(FSR_CP_\w+)\s+(0x[0-9a-fA-F]+|\d+)(?:ULL|u)?\b', uh)}
             MV_STEP, MV_GROUPS, MV_LIMIT = 8, mcp['FSR_CP_MVGROUPS'], 4000.0
-            MV_GW, MV_GH = RW // MV_STEP, RH // MV_STEP   # 288 x 162 at 2304 x 1296: the cells' centres all inside the image
+            MV_GW, MV_GH = RW // MV_STEP, RH // MV_STEP   # 288 x 162 at 2304 x 1296 (240 x 135 at 1920 x 1080): the cells' centres inside the image
             MV_SAMPLES = MV_GW * MV_GH
             # ps5-mvfg's threshold, 64 of the 320 x 180 cells fi_mv_prep.comp counts, as the same part of the screen here
             MV_MIN = round(64 * MV_SAMPLES / (320 * 180))
             assert MV_SAMPLES < 1 << 16, 'mv_check.comp: a half of a word holds the count'
             gsrc = open(os.path.join(os.path.dirname(os.path.abspath(FSRT)), 'gate_copy.comp')).read()
-            gm = re.search(r'const uint MV = (\d+)u, MV_GROUPS = (\d+)u;.*\n.*const uint MV_MIN = (\d+)u;.*\n.*const uint MV_TAG = (0x[0-9a-f]+)u;', gsrc)
-            assert gm and (int(gm.group(1)), int(gm.group(2)), int(gm.group(3)), int(gm.group(4), 16)) == \
-                (mcp['FSR_CP_MVCHECK'] // 4, MV_GROUPS, MV_MIN, mcp['FSR_CP_MVTAG']), \
-                ('gate_copy.comp (GATE_MVCHECK) has other constants than uphook.h and this grid', gm and gm.groups(), MV_MIN)
+            gm = re.search(r'const uint MV = (\d+)u, MV_GROUPS = (\d+)u;.*\n.*const uint MV_MIN = MV_MIN_N;.*\n.*const uint MV_TAG = (0x[0-9a-f]+)u;', gsrc)
+            assert gm and (int(gm.group(1)), int(gm.group(2)), int(gm.group(3), 16)) == (mcp['FSR_CP_MVCHECK'] // 4, MV_GROUPS, mcp['FSR_CP_MVTAG']), \
+                ('gate_copy.comp (GATE_MVCHECK) has other constants than uphook.h', gm and gm.groups())
+            # the threshold is the gate kernel's: the source's default (2304 x 1296), or the one build.py's variant defines
+            import build
+            GATE_MV_K = ('gate_copy_cut_mv' if CUT else 'gate_copy_mv') + ('_r50' if RES_PCT == 50 else '')
+            dflt = re.search(r'#ifndef MV_MIN_N.*\n#define MV_MIN_N (\d+)u', gsrc)
+            kmin = [int(d[len('-DMV_MIN_N='):-1]) for d in build.HC_VARIANTS[GATE_MV_K][1] if d.startswith('-DMV_MIN_N=')] or [int(dflt.group(1))]
+            assert kmin == [MV_MIN], ('%s has another threshold than this grid needs' % GATE_MV_K, kmin, MV_MIN)
             mj = json.load(open(os.path.join(FSR_DIR, 'mv_check.json')))
             assert not mj['rejected'] and mj['push_bytes'] == 24 and [b['kind'] for b in mj['bindings']] == ['buffer', 'buffer'] and \
                 mj['local_size'] == [256, 1, 1], (mj['rejected'], mj['push_bytes'], mj['local_size'])
@@ -1174,6 +1188,7 @@ else:
                 r'struct fsr_cp_rec \{[^}]*uint32_t n, hist;[^}]*uint64_t flips, ctx, up;[^}]*uint32_t at, flags;[^}]*uint64_t pad\[3\];', uh)), \
                 'gate_copy.comp (GATE_CUT) reads record n % 32 at FSR_CP_REC + 64 n, its pad[0] at +40 (uphook.h changed)'
             GATE_K = ('gate_copy_cut' if CUT else 'gate_copy') + ('_mv' if MVCHECK else '')   # FSR_MVCHECK=1: GATE_MVCHECK too
+            if MVCHECK: GATE_K = GATE_MV_K                                                    # and FSR_RES_PCT=50: its threshold
             gj = json.load(open(os.path.join(FSR_DIR, GATE_K + '.json')))
             assert not gj['rejected'] and gj['push_bytes'] == 24 and [b['kind'] for b in gj['bindings']] == ['texture', 'image', 'buffer'], (gj['rejected'], gj['push_bytes'])
             EXTRA['fsr_' + GATE_K] = (6, [b['vk'] for b in gj['bindings']])
@@ -1327,8 +1342,12 @@ else:
         for nm, kern, ref in (('game_vectors', 'rawmvf', RES['game_vectors']), ('game_depth', 'rawdpf', -21)):
             if nm in have:
                 passes.append(dict(k=K(kern), gx=cd(RW, 8), gy=cd(RH, 8), binds=[T(ref), S(CAPS[(nm, 'all')])], mode=2, push=[RW, RH], cap=1))
-        if FEED and not HUDCAP and not SCREENCAP and not PREVZH:   # and the texture as read at the flip, for check-copy.py (in HDR:
-                                                   # garbage; not with FSR_PREVZ=4 or 5, whose 17 MiB of kept images leave no room for it)
+        # FLIPCAP: not with FSR_PREVZ=4 or 5 at 60%. With FSR_RES_PCT=50, whose smaller render images leave room for it,
+        # in a capture that holds the copy FSR read (stage dilate; a build without it stays as its 60% one)
+        FLIPCAP = FEED and not HUDCAP and not SCREENCAP and (not PREVZH or (RES_PCT == 50 and 'game_vectors' in have))
+        if FLIPCAP and PREVZH: COPYINFO['flip'] = 'flip_vectors'
+        if FLIPCAP:                                        # and the texture as read at the flip, for check-copy.py (in HDR:
+                                                   # garbage; at 60% not with FSR_PREVZ=4 or 5, whose 17 MiB of kept images leave no room for it)
             FLIPV = named(IMG(RW, RH, lin=True), 'flip_vectors', kind='raw_mv')
             passes.append(dict(k=K('rawmvf'), gx=cd(RW, 8), gy=cd(RH, 8), binds=[T(-20), S(FLIPV)], mode=2, push=[RW, RH], cap=1))
         PLACECAP = [n for n in fgcap.PLACE_ITEMS if n in have]   # FSR_PLACE=1's stages placemean, place
@@ -1410,7 +1429,7 @@ else:
             CAP = notframe[:1] or [named(LIN(64, 1, FMT_R32UI), 'capture_trigger')]
         CAPW, CAPH = images[CAP[0]]['w'], images[CAP[0]]['h']
         if COPYINFO: CAP += COPYINFO['images']               # bit containers too (LPZ's cap_img: they stay 8-bit in HDR)
-        if FEED and not HUDCAP and not SCREENCAP and not PREVZH: CAP.append(FLIPV)
+        if FLIPCAP: CAP.append(FLIPV)                      # rawmvf's bits too
         assert len(CAP) <= 8, CAP
         if HUDPREV:
             # FSR_HUDPREV=1: in the capture frame, hud_pair (tools/fsr/hud_pair.comp) stores both coverages of the frame, this
@@ -1482,6 +1501,7 @@ else:
         if EDGEFIELD: INFO['edgefield'] = 1              # FSR_EDGEFIELD: fi_game_motion_vector_field_edgefield (absent without it)
         if HOLD: INFO['hold'] = 1                        # FSR_HOLD: fi_disocclusion_mask_*_hold and fi_interpolate_atlas_hudfall_hold (absent without it)
         if SHADOW: INFO['shadow'] = 1                    # FSR_SHADOW: shadow_decide and fi_interpolate_atlas_hudfall_shadow (absent without it)
+        if RES_PCT != 60: INFO['res_pct'] = RES_PCT      # FSR_RES_PCT=50 (absent at 60)
         INFO['dm'] = 1 if DM else 0                       # FSR_DM: fi_disocclusion_mask_atlas_dm (check-fg.py runs the _dm kernel)
         INFO['inset'] = G['rect_inset']                   # FSR_INSET (also in game and constants)
         if BORDER: INFO['border'] = dict(mode=BORDER, passes=BORDER_PASSES, rows=2)   # FSR_BORDER=repair (absent without it)

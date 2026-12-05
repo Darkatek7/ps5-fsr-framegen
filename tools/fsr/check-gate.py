@@ -4,7 +4,11 @@
 current one) and FSR_CUT=1 (the same source built with GATE_CUT, gate_copy_cut: and in a list whose newest copy is of a
 camera cut) on the PC.
 
-  tools/fsr/check-gate.py --selftest
+  tools/fsr/check-gate.py --selftest [fsr_manifest.json]
+
+The copy's size and mv_check's threshold come from the manifest of the build under test (default: the kernel folder's own
+fsr_manifest.json): 2304 x 1296 and 52, or, for an FSR_RES_PCT=50 build, 1920 x 1080, 36 and the gate_copy[_cut]_mv_r50
+kernels. Without a manifest that has FSR_MVCHECK's entry, 2304 x 1296 and 52.
 
 --selftest: both kernels (out/fsr/gate_copy.spv and gate_copy_cut.spv, or LSFG_FSR_DIR) on lavapipe, with a control area
 laid out as uphook.h says (both slots' tags at FSR_CP_GPU + 16 + 64 s, the tags the list before found after its clear at
@@ -25,16 +29,16 @@ of pad[0] 0xff with byte 5 zero; and gate_copy, which reads no record, never cut
 FSR_MVCHECK=1 (gate_copy.comp built with GATE_MVCHECK: gate_copy_mv and gate_copy_cut_mv, and mv_check.comp before them):
   every case above again on both, with the sixteen words of mv_check at FSR_CP_MVCHECK clean (count 0): what gate_copy and
   gate_copy_cut do, and the fourth to sixth counters as the rule below says;
-  mv_check alone on copy images of the console's 2304 x 1296 and of 200 x 88 (a grid smaller than one batch), with valid
+  mv_check alone on copy images of the console's size (2304 x 1296, or the manifest's) and of 200 x 88 (a grid smaller than one batch), with valid
   vectors everywhere (up to 3990 px, zero, exactly 4000 px and (2828, 2828), the (-10000, -10000) marker on and off the
   grid, invalid texels off the grid): each group's word equal to a model of the rule (sample i in group (i % 4096) / 256,
   NaN or Inf | longer than 4000 px << 16), every other word of the control area unchanged;
   mv_check then the gate, chained on lavapipe as the list runs them, at the display size and an odd small one, RGBA8 and
-  2:10:10:10: invalid counts at the threshold (52) spread over the groups so no group alone reaches it, one below it,
+  2:10:10:10: invalid counts at the threshold (52; 36 at 50%) spread over the groups so no group alone reaches it, one below it,
   NaN in either half, Inf in one channel only, (4002, 0) and (2830, 2830), the bound itself (4000, 0) and (2828, 2828)
   not counted, letterbox bars of the marker (not counted), of (-10000, 0) and of (10000, 10000) (counted), thousands of
   invalid texels off the grid (not counted), invalid with a stale copy and with a cut; the picture the current frame
-  exactly where the count reaches 52 (or the copy is stale or cut), the fourth counter one more there (with a stale or a
+  exactly where the count reaches the threshold (or the copy is stale or cut), the fourth counter one more there (with a stale or a
   cut copy too), the largest count (sum | FSR_CP_MVTAG << 16) and its split written where the count exceeds the one the
   word holds, a word without the tag counting as 0.
 Where the kernel folder holds the list its build generated (lsfg_pipe_ft.h, tools/fsr/build-test.sh), its gate and
@@ -58,16 +62,47 @@ def layout():
     assert cp['FSR_CP_NSLOT'] == 2 and cp['FSR_CP_REC'] == 0 and cp['FSR_CP_NREC'] == 32
     # GATE_MVCHECK's constants: the words' place and number, the threshold, the tag (as tools/fsr/sequence.py checks them)
     gs = open(os.path.join(HERE, 'gate_copy.comp')).read()
-    m = re.search(r'const uint MV = (\d+)u, MV_GROUPS = (\d+)u;.*\n.*const uint MV_MIN = (\d+)u;.*\n.*const uint MV_TAG = (0x[0-9a-f]+)u;', gs)
-    assert m and (int(m.group(1)), int(m.group(2)), int(m.group(4), 16)) == (cp['FSR_CP_MVCHECK'] // 4, cp['FSR_CP_MVGROUPS'], cp['FSR_CP_MVTAG']), \
+    m = re.search(r'const uint MV = (\d+)u, MV_GROUPS = (\d+)u;.*\n.*const uint MV_MIN = MV_MIN_N;.*\n.*const uint MV_TAG = (0x[0-9a-f]+)u;', gs)
+    assert m and (int(m.group(1)), int(m.group(2)), int(m.group(3), 16)) == (cp['FSR_CP_MVCHECK'] // 4, cp['FSR_CP_MVGROUPS'], cp['FSR_CP_MVTAG']), \
         'gate_copy.comp (GATE_MVCHECK): other constants than uphook.h'
-    assert int(m.group(3)) == MV_MIN == round(64 * MV_GW * MV_GH / (320 * 180)), 'MV_MIN is not ps5-mvfg\'s 64 of 320 x 180 on this grid'
+    # the threshold each _mv kernel is built with: the source's default, or its build.py variant's MV_MIN_N
+    import build
+    dflt = int(re.search(r'#ifndef MV_MIN_N.*\n#define MV_MIN_N (\d+)u', gs).group(1))
+    for k in MV_KERNELS:
+        got = [int(d[len('-DMV_MIN_N='):-1]) for d in build.HC_VARIANTS[k][1] if d.startswith('-DMV_MIN_N=')] or [dflt]
+        assert got == [MV_MIN], '%s: threshold %s, not %d' % (k, got, MV_MIN)
+    assert MV_MIN == round(64 * MV_GW * MV_GH / (320 * 180)), 'MV_MIN is not ps5-mvfg\'s 64 of 320 x 180 on this grid'
     return cp
 
 
-# FSR_MVCHECK=1: mv_check.comp's grid on the console's copy (tools/fsr/sequence.py), the gate's threshold
+# FSR_MVCHECK=1: mv_check.comp's grid on the console's copy (tools/fsr/sequence.py), the gate's threshold and the gate
+# kernels that have it; set_size() takes another build's from its manifest (FSR_RES_PCT=50)
 MV_RW, MV_RH, MV_STEP, MV_MIN, MV_LIMIT = 2304, 1296, 8, 52, 4000.0
 MV_GW, MV_GH = MV_RW // MV_STEP, MV_RH // MV_STEP
+MV_SUFFIX = ''
+MV_KERNELS = ('gate_copy_mv', 'gate_copy_cut_mv')
+
+
+def set_size(manifest):
+    """the copy's size, mv_check's grid and the gate's threshold from a build's fsr_manifest.json; without one, or without
+    FSR_MVCHECK's entry in it, the console's 60%"""
+    global MV_RW, MV_RH, MV_MIN, MV_GW, MV_GH, MV_SUFFIX, MV_KERNELS
+    import json
+    M = json.load(open(manifest)) if os.path.exists(manifest) else {}
+    gate = M.get('copy', {}).get('gate', {})
+    mv = gate.get('mvcheck')
+    if not mv:
+        print('size: %s has no FSR_MVCHECK entry: %d x %d, threshold %d' % (manifest, MV_RW, MV_RH, MV_MIN))
+        return
+    MV_RW, MV_RH = M['copy']['size']
+    assert M['render'] == [MV_RW, MV_RH] and mv['step'] == MV_STEP and mv['limit'] == MV_LIMIT, (M['render'], mv)
+    MV_GW, MV_GH = MV_RW // MV_STEP, MV_RH // MV_STEP
+    assert mv['grid'] == [MV_GW, MV_GH] and mv['samples'] == MV_GW * MV_GH, mv
+    MV_MIN = mv['min']
+    MV_SUFFIX = '_r50' if M.get('res_pct') == 50 else ''
+    MV_KERNELS = ('gate_copy_mv' + MV_SUFFIX, 'gate_copy_cut_mv' + MV_SUFFIX)
+    assert gate['kernel'] in MV_KERNELS, ('the build\'s gate kernel is not one for its size', gate['kernel'], MV_KERNELS)
+    print('size from %s: copy %d x %d, grid %d x %d, threshold %d, %s' % (manifest, MV_RW, MV_RH, MV_GW, MV_GH, MV_MIN, ' and '.join(MV_KERNELS)))
 MARKER = 0xf0e2f0e2                                       # (-10000, -10000), the game's no-motion marker
 
 
@@ -157,8 +192,9 @@ def rule(cp, now, cleared, recs, cut_kernel):
     return fresh, cut_kernel and fresh and n != 0 and r[0] == n and (r[1] >> 40) & 0xff != 0
 
 
-def selftest():
+def selftest(manifest=None):
     import ref
+    set_size(manifest or os.path.join(ref.FSR_DIR, 'fsr_manifest.json'))
     cp = layout()
     T = cp['FSR_CP_TAG']
     M = 0xffffffff
@@ -190,8 +226,8 @@ def selftest():
     ]
     rng = np.random.default_rng(13)
     bad = 0
-    for kern in ('gate_copy', 'gate_copy_cut', 'gate_copy_mv', 'gate_copy_cut_mv'):
-        cutk, mvk = '_cut' in kern, kern.endswith('_mv')    # gate_copy[_cut]_mv: FSR_MVCHECK=1, the groups' words clean here
+    for kern in ('gate_copy', 'gate_copy_cut') + MV_KERNELS:
+        cutk, mvk = '_cut' in kern, '_mv' in kern          # gate_copy[_cut]_mv[_r50]: FSR_MVCHECK=1, the groups' words clean here
         for w, h in ((3840, 2160), (101, 37)):
             for fmt in ('rgba8', 'rgb10a2'):
                 def frame():
@@ -250,7 +286,8 @@ def built_list(cp, path):
     for i, (name, f, pu) in gates:
         w, h = pu[0] & 0xffff, pu[0] >> 16
         if pu != push(cp, w, h) or f[4:6] != [(w + 31) // 32, (h + 31) // 32]: bad.append('%s: groups %s push %s' % (name, f[4:6], pu))
-        if (name.endswith('_mv')) != bool(mvs): bad.append('%s with %d mv_check passes' % (name, len(mvs)))
+        if ('_mv' in name) != bool(mvs): bad.append('%s with %d mv_check passes' % (name, len(mvs)))
+        if '_mv' in name and name[len('fsr_'):] not in MV_KERNELS: bad.append('%s: its threshold is not this size\'s (%s)' % (name, ' or '.join(MV_KERNELS)))
         if any(j > i for j, _ in mvs): bad.append('mv_check after %s' % name)
     for i, (name, f, pu) in mvs:
         if pu != mv_push(cp, MV_RW, MV_RH) or f[4:6] != [cp['FSR_CP_MVGROUPS'], 1]:
@@ -260,7 +297,7 @@ def built_list(cp, path):
     return len(bad)
 
 
-def grid_at(i, gw=MV_GW, step=MV_STEP):                   # the copy texel (y, x) of mv_check's sample i
+def grid_at(i, gw, step=MV_STEP):                   # the copy texel (y, x) of mv_check's sample i
     return (i // gw) * step + step // 2, (i % gw) * step + step // 2
 
 
@@ -287,15 +324,18 @@ def base_copy(rng, rw, rh):
     return img
 
 
-def spread(img, n, values, gw=MV_GW):
-    """n grid samples set to values (cycled), spread over the 16 groups: on the console's grid (46656 samples, 4096 a batch
-    of the 16 groups) sample (k % 16) * 256 + (q % 11) * 4096 + 7 + 5 (q // 11), q = k // 16, is group k % 16's, so no group
-    holds more than n / 16 + 1 of them; on a smaller grid sample 7 k modulo its size"""
+def spread(img, n, values, gw=None):
+    """n grid samples set to values (cycled), spread over the 16 groups: on the console's grid (46656 samples, 32400 at
+    50%; 4096 a batch of the 16 groups, b whole batches: 11, or 7) sample (k % 16) * 256 + (q % b) * 4096 + 7 + 5 (q // b),
+    q = k // 16, is group k % 16's, so no group holds more than n / 16 + 1 of them; on a smaller grid sample 7 k modulo its
+    size"""
     img = img.copy()
+    if gw is None: gw = MV_GW
     ns = gw * (img.shape[0] // MV_STEP)
+    b = MV_GW * MV_GH // 4096
     for k in range(n):
         q = k // 16
-        i = (k % 16) * 256 + (q % 11) * 4096 + 7 + 5 * (q // 11) if ns == MV_GW * MV_GH else 7 * k % ns
+        i = (k % 16) * 256 + (q % b) * 4096 + 7 + 5 * (q // b) if ns == MV_GW * MV_GH else 7 * k % ns
         assert i < ns and (ns != MV_GW * MV_GH or (i % 4096) // 256 == k % 16)
         y, x = grid_at(i, gw)
         img[y, x] = values[k % len(values)]
@@ -342,14 +382,18 @@ def mv_chain(cp, ref, rng, T, OTHER):
     hit = ~(gy & gx) & (rng.random((MV_RH, MV_RW)) < 0.01)
     offgrid[hit] = np.array([NAN_X, NAN_Y, INF_X, int(halves(9000, 0))], np.uint32)[rng.integers(0, 4, int(hit.sum()))]
     untagged = 0x12345678
+    N = MV_MIN
+    below_nan = (N - 1) * 30 // 51                # 30 of 51 at the threshold 52
+    over = N + 8                                  # 60 at 52
     # name (its first word says what the count must be: invalid, at 52 or more, or valid), copy image, the copy's state,
     # the largest-count word before
     cases = [
         ('valid: clean vectors', base, 'fresh', untagged),
-        ('invalid: 52 NaN over the 16 groups (none at 52 alone)', spread(base, 52, [NAN_X, NAN_Y]), 'fresh', untagged),
-        ('valid: 51, one below (30 NaN or Inf, 21 long)', spread(base, 51, [NAN_X] * 30 + [int(halves(5000, 0))] * 21), 'fresh', untagged),
-        ('invalid: 52 Inf in one channel only', spread(base, 52, [INF_X, NINF_Y]), 'fresh', untagged),
-        ('invalid: 52 long, (4002, 0) (2830, 2830) (0, -65504)', spread(base, 52, [int(halves(4002, 0)), int(halves(2830, 2830)),
+        ('invalid: %d NaN over the 16 groups (none at %d alone)' % (N, N), spread(base, N, [NAN_X, NAN_Y]), 'fresh', untagged),
+        ('valid: %d, one below (%d NaN or Inf, %d long)' % (N - 1, below_nan, N - 1 - below_nan),
+         spread(base, N - 1, [NAN_X] * below_nan + [int(halves(5000, 0))] * (N - 1 - below_nan)), 'fresh', untagged),
+        ('invalid: %d Inf in one channel only' % N, spread(base, N, [INF_X, NINF_Y]), 'fresh', untagged),
+        ('invalid: %d long, (4002, 0) (2830, 2830) (0, -65504)' % N, spread(base, N, [int(halves(4002, 0)), int(halves(2830, 2830)),
                                                                                    int(halves(-4002, 0)), int(halves(0, -65504))]), 'fresh', untagged),
         ('valid: 400 at the bound, 4000 px and (2828, 2828)', spread(base, 400, [int(halves(4000, 0)), int(halves(0, -4000)),
                                                                                    int(halves(2828, 2828)), int(halves(-2828, -2828))]), 'fresh', untagged),
@@ -357,18 +401,18 @@ def mv_chain(cp, ref, rng, T, OTHER):
         ('invalid: bars of (-10000, 0)', bars(int(halves(-10000, 0))), 'fresh', untagged),
         ('invalid: bars of (10000, 10000)', bars(int(halves(10000, 10000))), 'fresh', untagged),
         ('valid: %d invalid texels off the grid' % int(hit.sum()), offgrid, 'fresh', untagged),
-        ('invalid: 52 NaN, the copy stale', spread(base, 52, [NAN_X]), 'stale', untagged),
-        ('invalid: 52 NaN, a cut (gate_copy_mv: fresh)', spread(base, 52, [NAN_Y]), 'cut', untagged),
-        ('invalid: 60, the largest so far 61', spread(base, 60, [NAN_X]), 'fresh', 61 | TAG << 16),
-        ('invalid: 60, the largest so far 59', spread(base, 60, [int(halves(0, 8000))]), 'fresh', 59 | TAG << 16),
+        ('invalid: %d NaN, the copy stale' % N, spread(base, N, [NAN_X]), 'stale', untagged),
+        ('invalid: %d NaN, a cut (gate_copy_mv: fresh)' % N, spread(base, N, [NAN_Y]), 'cut', untagged),
+        ('invalid: %d, the largest so far %d' % (over, over + 1), spread(base, over, [NAN_X]), 'fresh', (over + 1) | TAG << 16),
+        ('invalid: %d, the largest so far %d' % (over, over - 1), spread(base, over, [int(halves(0, 8000))]), 'fresh', (over - 1) | TAG << 16),
         ('valid: none, an untagged largest 0xffffffff', base, 'fresh', 0xffffffff),
-        ('invalid: 52, an untagged largest 0xffffffff', spread(base, 52, [NAN_X]), 'fresh', 0xffffffff),
+        ('invalid: %d, an untagged largest 0xffffffff' % N, spread(base, N, [NAN_X]), 'fresh', 0xffffffff),
     ]
     state = {'fresh': (((T, 5), (T | 1, 4)), ((T, 3), (T | 1, 4)), {5: (5, OTHER)}),
              'stale': (((T, 7), (T | 1, 8)), ((T, 7), (T | 1, 8)), {8: (8, OTHER)}),
              'cut': (((T, 5), (T | 1, 4)), ((T, 3), (T | 1, 4)), {5: (5, 1 << 40), 4: (4, 0)})}
     bad = 0
-    for kern in ('gate_copy_mv', 'gate_copy_cut_mv'):
+    for kern in MV_KERNELS:
         cutk = '_cut' in kern
         for w, h in ((3840, 2160), (101, 37)):
             for fmt in ('rgba8', 'rgb10a2'):
@@ -406,5 +450,5 @@ def mv_chain(cp, ref, rng, T, OTHER):
 
 
 if __name__ == '__main__':
-    if sys.argv[1:] == ['--selftest']: sys.exit(0 if selftest() else 1)
+    if sys.argv[1:2] == ['--selftest'] and len(sys.argv) <= 3: sys.exit(0 if selftest(*sys.argv[2:]) else 1)
     sys.exit(__doc__)

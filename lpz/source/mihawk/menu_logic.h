@@ -114,7 +114,13 @@ static int cfg_int(const char *l, const char *key, int *out) {
  * (fsr_cfg_report) and the file is written again with the supported one. The other keys work with FSR as with
  * upstream's modes (frame_gen, fps_na_tela, graficos_nativos, fila_max, the shortcuts, hdr) or are not read by it
  * (fluxo: Lossless; nitidez: RCAS runs in MihawkGen's list only; vg_etapa: the game-vector modes): kept as they are. */
+/* tools/fsr/build-test.sh's FSR_RES_PCT=50 gives -DFSR_RES_PCT=50: the same at 50% (1920x1080), with the sequence built for
+ * that size and boot3 rendering it. Nothing else gives the define. */
+#ifndef FSR_RES_PCT
 #define FSR_RES_PCT 60
+#endif
+#define FSR_RES_STR2(x) #x
+#define FSR_RES_STR(x) FSR_RES_STR2(x)
 static struct { char modo[24]; int preset, res, ib, has_modo, has_preset, has_res, has_ib; } g_fsr_cfg;   /* as the file has them */
 static char g_fsr_cfg_note[4][112]; static int g_fsr_cfg_notes;
 static void fsr_cfg_seen(const char *l) {
@@ -263,7 +269,7 @@ static void ui_build(void) {
 #ifdef LPZ_FSR      /* FSR 3 at 60% only: no mode, no motion detail (Lossless), no sharpness (RCAS runs in MihawkGen's list
                      * only); the render resolution is shown, not chosen */
     int r = 3;
-    ui_item(r++, 0, "Render resolution", "60% (fixed)");
+    ui_item(r++, 0, "Render resolution", FSR_RES_STR(FSR_RES_PCT) "% (fixed)");
     snprintf(v, sizeof v, "%s%s", g_set.gfx ? "Native" : "Performance", g_set.gfx != g_gfx_boot ? " (restart)" : "");
     ui_item(r++, g_sel == AV_GFX, "Graphics", v);
     ui_item(r++, g_sel == AV_FILA, "Latency vs smoothness", g_set.fila == 3 ? "Smoother" : g_set.fila ? "Lower lag" : "Unlimited");

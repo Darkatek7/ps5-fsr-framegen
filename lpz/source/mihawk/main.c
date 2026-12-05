@@ -1012,6 +1012,9 @@ int main(void) {
 #ifdef FSR_SEQ_MVCHECK                                 /* named only when set, as FSR_DM */
           ", FSR_MVCHECK=1"
 #endif
+#if FSR_RES_PCT != 60                                  /* named only when set (menu_logic.h's default is 60) */
+          ", FSR_RES_PCT=" FSR_RES_STR(FSR_RES_PCT)
+#endif
 #if defined(FSR_PAIR_SLOT) && !defined(FSR_SEQ_PREVZ)  /* named only when set, as FSR_DM */
           ", FSR_CAP=pair"
 #elif defined(FSR_PAIR_SLOT)                           /* FSR_PREVZ=1 runs the list stamp too */

@@ -60,6 +60,7 @@ Inputs:
               layer with texels on both sides of its threshold and a kept coverage with LPZ's box marks (0.75). Made to
               drive every branch; the census says how many pixels each one took.
   --big N     N more fuzz cases at the console's size (3840 x 2160, render 2304 x 1296).
+  --big50 N   (pxsplit, placefast, placegate) N more at an FSR_RES_PCT=50 build's size (render 1920 x 1080), after those.
   --scenes    lab scenes (the frame generation lab's format; its reader is imported from $LAB, default
               ~/ps5-framegen-testlab): the whole chain of int18 runs on the scene (tools/fsr/fichain.py, with a synthetic
               HUD layer, its kept coverage and LPZ's counter box drawn into the previous frame) and the old and new passes
@@ -1132,12 +1133,12 @@ def place_compare(pair, res, dims, tally, what, keep=None):
 def place_sizes(args):
     """args.fuzz cases at 1920x1080 and 1000x604 (two of each in turn), then args.big at 3840x2160"""
     small = [(1920, 1080, 1152, 648), (1000, 604, 600, 362)]
-    return [small[(i // 2) % 2] for i in range(args.fuzz)] + [(3840, 2160, 2304, 1296)] * args.big
+    return [small[(i // 2) % 2] for i in range(args.fuzz)] + [(3840, 2160, 2304, 1296)] * args.big + [(3840, 2160, 1920, 1080)] * args.big50
 
 
 def placefast_main(args, tally, neg):
     keep = []
-    if args.fuzz or args.big:
+    if args.fuzz or args.big or args.big50:
         print('fuzz (kernels from %s):' % ref.FSR_DIR)
         for pi, pair in enumerate(PLACE_PAIRS):
             for ci, (dw, dh, rw, rh) in enumerate(place_sizes(args)):
@@ -1407,7 +1408,7 @@ def placegate_main(args, tally, neg):
         real = ref.FSR_DIR
         for f in glob.glob(os.path.join(real, '*.json')) + glob.glob(os.path.join(real, '*.spv')): os.symlink(f, os.path.join(tdir, os.path.basename(f)))
         traces = trace_kernels(tdir)
-        if args.fuzz or args.big:
+        if args.fuzz or args.big or args.big50:
             print('fuzz (kernels from %s):' % real)
             for gi, gs in enumerate(GATE_SETS):
                 for ci, (dw, dh, rw, rh) in enumerate(sizes):
@@ -1494,12 +1495,14 @@ def main(argv):
     ap.add_argument('--huds', type=int, default=2)
     ap.add_argument('--fuzz', type=int, default=0)
     ap.add_argument('--big', type=int, default=0)
+    ap.add_argument('--big50', type=int, default=0)
     ap.add_argument('--scenes', nargs='*', default=[])
     ap.add_argument('--neg', action='store_true')
     args = ap.parse_args(argv)
     t0 = time.time()
     small = [(1920, 1080, 1152, 648)] * args.fuzz
-    big = [(3840, 2160, 2304, 1296)] * args.big
+    big = [(3840, 2160, 2304, 1296)] * args.big + [(3840, 2160, 1920, 1080)] * args.big50
+    assert not args.big50 or args.subject in ('pxsplit', 'placefast', 'placegate'), '--big50: only pxsplit, placefast, placegate have render sizes'
     tally = Tally()
     if args.subject == 'pxsplit':
         if small or big:
