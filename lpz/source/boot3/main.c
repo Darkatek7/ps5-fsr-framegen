@@ -185,8 +185,14 @@ static int read_res_pct(void) {   /* "res_pct=" in the LPZ config (menu: Render 
 #ifdef LPZ_FSR   /* FSR build: its passes and the copy of the game's vectors are built for FSR_RES_PCT (60%: 2304x1296); the game
                   * crashed at load with res_pct=67 (2026-12-03). The file's value is ignored here, before the game
                   * renders a frame; the injector writes FSR_RES_PCT into the file later (menu_logic.h, fsr_cfg_pin). */
+#ifdef FSR_RES_TOGGLE   /* FSR_RES_PCT=toggle: 60% or 50%, as chosen in the FSR menu (the injector runs the sequence for it) */
+  if (v == 50 || v == 60) return v;
+  fprintf(g_log, "config: res_pct %d is not supported by the FSR build, using 60\n", v);
+  return 60;
+#else
   if (v != FSR_RES_PCT) fprintf(g_log, "config: res_pct %d is not supported by the FSR build, using " FSR_RES_STR(FSR_RES_PCT) "\n", v);
   return FSR_RES_PCT;
+#endif
 #else
   return v >= 50 && v <= 67 ? v : 60;
 #endif

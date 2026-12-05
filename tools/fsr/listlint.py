@@ -4,10 +4,14 @@
 the PC by the injector's own code (tools/fsr/listlint.c around lpz/source/mihawk/lsfg_build.h) and checked here.
 
   listlint.py <dir> [--cflags "-DFSR_HOOK_COPY ..."] [--sdr] [--diff <other dir>] [--dump <file>] [--quiet] [--selftest]
+               [--res 60|50]
 
 <dir> holds what tools/fsr/sequence.py generated for one build (lsfg_pipe_ft.h, fsr_manifest.json, fsr_copy.h);
 the kernels' json are read from out/fsr. The defines a build passes to the injector (FSR_HOOK_COPY, FSR_HUD_LAYER,
 FSR_PROF, FSR_HOOK_MARKER, ...) come from --cflags; tools/fsr/build-test.sh passes its own. Exit 1 on a finding.
+--res: an FSR_RES_PCT=toggle build (--cflags with -DFSR_RES_TOGGLE): the injector is built from <dir>'s
+lsfg_pipe_ft_res.h (both sequences) and selects the sequence for that render resolution as it does at run time
+(lp_ft_select); the manifest and the pass list are <dir>'s for 60, <dir>/r50's for 50.
 
 What it checks, for each of the eight lists (two display buffers k times three history variants h, and the two
 "game only" lists) and the tables they use:
@@ -78,7 +82,9 @@ def helpers(dst):
     assert '#define FONT_LEN 98304' in font, 'font_bin.h: FONT_LEN changed; update listlint.c'
     open(os.path.join(dst, 'lint_helpers.h'), 'w').write(''.join(out))
 
-def build(gen, cflags, hdr):
+def build(gen, cflags, hdr, seq=None):
+    """seq: the folder of the sequence the lists are of (FSR_RES_PCT=toggle: <dir> or <dir>/r50), gen by default"""
+    seq = seq or gen
     with tempfile.TemporaryDirectory() as tmp:
         helpers(tmp)
         exe = os.path.join(tmp, 'listlint')
@@ -91,7 +97,7 @@ def build(gen, cflags, hdr):
         for e, w in EXT.items(): args += ['ext%d' % e] + w.split()
         for e, w in HOOK.items(): args += ['hook%d' % e] + w.split()
         d = json.loads(subprocess.run(args, check=True, stdout=subprocess.PIPE).stdout)
-        d['knames'] = barrier.parse_pipe(os.path.join(gen, 'lsfg_pipe_ft.h'))['kernels']   # every kernel's id, LPZ's too
+        d['knames'] = barrier.parse_pipe(os.path.join(seq, 'lsfg_pipe_ft.h'))['kernels']   # every kernel's id, LPZ's too
         d['lean'] = '-DFSR_BARRIER_LEAN' in cflags.split() and '-DFSR_BARRIER_PLAN' not in cflags.split()
         d['planned'] = '-DFSR_BARRIER_LEAN' in cflags.split()      # lean or plan: a pass may end without a barrier
         return d
@@ -611,10 +617,16 @@ def main():
     cflags = opt('--cflags', '')
     sdr = opt('--sdr', flag=True); quiet = opt('--quiet', flag=True); st = opt('--selftest', flag=True)
     other = opt('--diff'); ocflags = opt('--diff-cflags', cflags); dump = opt('--dump')
-    if len(av) != 1: print(__doc__); sys.exit(2)
+    res = opt('--res')
+    if len(av) != 1 or res not in (None, '60', '50'): print(__doc__); sys.exit(2)
     gen = av[0]
-    man = json.load(open(os.path.join(gen, 'fsr_manifest.json')))
-    d = build(gen, cflags, not sdr)
+    seq = gen
+    if res:
+        assert '-DFSR_RES_TOGGLE' in cflags.split(), '--res is for an FSR_RES_PCT=toggle build: --cflags with -DFSR_RES_TOGGLE'
+        cflags += ' -DLISTLINT_RES=' + res
+        seq = gen if res == '60' else os.path.join(gen, 'r50')
+    man = json.load(open(os.path.join(seq, 'fsr_manifest.json')))
+    d = build(gen, cflags, not sdr, seq)
     if dump: json.dump(d, open(dump, 'w'))
     if st: sys.exit(1 if selftest(d, man) else 0)
     lint = Lint(gen)
@@ -622,7 +634,7 @@ def main():
     words = [len(L['words']) for L in d['lists']]
     print('listlint %s: lists %s words (game only %s), %d passes, tables %d bytes, barriers after the passes %s (none/lean/full, '
           'list k0 h0 with its capture section): %s' % (
-        os.path.basename(os.path.normpath(gen)), '/'.join(str(w) for w in words[:6]), '/'.join(str(w) for w in words[6:]),
+        os.path.basename(os.path.normpath(gen)) + (' (%s%%)' % res if res else ''), '/'.join(str(w) for w in words[:6]), '/'.join(str(w) for w in words[6:]),
         len(d['passes']), 2 * 3 * len(d['passes']) * d['table_sz'], '/'.join(str(x) for x in d['_bars'][0]) if d.get('_bars') else '?',
         'ok' if not lint.findings else '%d FINDINGS' % len(lint.findings)))
     for f in lint.findings[:200 if not quiet else 20]: print('  ' + f)

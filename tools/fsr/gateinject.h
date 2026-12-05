@@ -149,13 +149,20 @@ static void fsr_gate_report(pid_t pid, FILE *f) {
 #endif
             "");
 #ifdef FSR_SEQ_MVCHECK
+#ifdef FSR_RES_TOGGLE                     /* FSR_RES_PCT=toggle: this session's sequence's threshold (lsfg_build.h) */
+#define FSR_MV_RMIN (g_fsr_res->mv_min)
+#define FSR_MV_RSAMPLES (g_fsr_res->mv_samples)
+#else
+#define FSR_MV_RMIN FSR_MV_MIN
+#define FSR_MV_RSAMPLES FSR_MV_SAMPLES
+#endif
   if (g_gate.at == at) {                  /* the largest count is the GPU's own, over every list since the word got its tag */
     char top[64] = "none";
     if ((c[4] >> 16) == FSR_CP_MVTAG && (c[4] & 0xffffu))
       snprintf(top, sizeof top, "%u (%u NaN or Inf, %u longer)", c[4] & 0xffffu, c[5] & 0xffffu, c[5] >> 16);
     fprintf(f, "fsr: mvcheck: %u lists with invalid game vectors (%u or more of the copy's %u samples NaN, Inf or longer than "
                "4000 render px): the current frame shown there; the largest count of a list so far: %s\n",
-            c[3] - g_gate.c[3], FSR_MV_MIN, FSR_MV_SAMPLES, top);
+            c[3] - g_gate.c[3], FSR_MV_RMIN, FSR_MV_RSAMPLES, top);
   }
   g_gate.c[3] = c[3];
 #endif

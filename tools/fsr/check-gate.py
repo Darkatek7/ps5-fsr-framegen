@@ -41,7 +41,8 @@ FSR_MVCHECK=1 (gate_copy.comp built with GATE_MVCHECK: gate_copy_mv and gate_cop
   exactly where the count reaches the threshold (or the copy is stale or cut), the fourth counter one more there (with a stale or a
   cut copy too), the largest count (sum | FSR_CP_MVTAG << 16) and its split written where the count exceeds the one the
   word holds, a word without the tag counting as 0.
-Where the kernel folder holds the list its build generated (lsfg_pipe_ft.h, tools/fsr/build-test.sh), its gate and
+Where the kernel folder holds the list its build generated (lsfg_pipe_ft.h, tools/fsr/build-test.sh; the one beside the
+manifest instead where there is one: FSR_RES_PCT=toggle's 50% sequence, <kernel folder>/r50/fsr_manifest.json), its gate and
 mv_check passes must have the groups and push constants used here (mv_check's grid on the console's 2304 x 1296), mv_check
 before the gate, and the gate's kernel a _mv one exactly when mv_check is in the list.
 Needs numpy and the container of tools/fsr/Dockerfile."""
@@ -264,7 +265,8 @@ def selftest(manifest=None):
                         '' if ok else '  FAIL'))
     bad += mv_alone(cp, ref, rng)
     bad += mv_chain(cp, ref, rng, T, OTHER)
-    bad += built_list(cp, os.path.join(ref.FSR_DIR, 'lsfg_pipe_ft.h'))
+    own = os.path.join(os.path.dirname(os.path.abspath(manifest)), 'lsfg_pipe_ft.h') if manifest else None
+    bad += built_list(cp, own if own and os.path.exists(own) else os.path.join(ref.FSR_DIR, 'lsfg_pipe_ft.h'))
     print('selftest: %s' % ('PASS' if not bad else 'FAIL (%d)' % bad))
     return not bad
 

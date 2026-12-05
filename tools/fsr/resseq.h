@@ -1,0 +1,62 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * FSR test build, FSR_RES_PCT=toggle and FSR_DEPTH=hook: what the injector, the generated header and the host tests share.
+ * No state and no I/O here (resinject.h has those), so that tools/fsr/test-res.c can test it alone.
+ *
+ * FSR_RES_PCT=toggle (tools/fsr/build-test.sh): one payload with both FSR sequences, the one built for the game rendered at
+ * 60% (2304x1296) and the one for 50% (1920x1080), each exactly as FSR_RES_PCT unset and FSR_RES_PCT=50 generate it.
+ * tools/fsr/restoggle.py writes them into out/fsr/lsfg_pipe_ft_res.h as FT60 and FT50, with FSR_RES_SEQ, the table below's
+ * entries. Which one runs is decided once, at the injector's start, by what boot3 patched into the game: its TAA2U fix
+ * (lpz/source/boot3/main.c, g_res_fix) replaces TAA2U::Update() with "mov eax,<scale>; mov [rdi+0x90],eax;
+ * mov [rdi+0x94],eax; ret", so the scale the game renders at is in the game's code. The config cannot tell: the menu
+ * changes it while the game runs.
+ *
+ * FSR_DEPTH=hook: FSR's passes read the game's depth through LPZ's texture scan (reference -21). At 60% the scan picks the
+ * texture the game hands its upscaler; at 50% it picked another one (run 100). fsr_depth_pick compares the two.
+ */
+#pragma once
+#include <stdint.h>
+#include <string.h>
+
+struct lp_pipe;
+/* a sequence of FSR_RES_PCT=toggle: the render resolution in percent, the render size (the copy of the game's motion
+ * vectors refuses any other), FSR_MVCHECK's threshold and sample count (0 without it), and the sequence */
+struct fsr_res_seq { int pct; uint32_t w, h, mv_min, mv_samples; const struct lp_pipe *pipe; };
+
+/* boot3's TAA2U fix (lpz/source/boot3/main.c, g_res_fix and build_res_fix): where, the game's own bytes, the patch's bytes
+ * after the scale. tools/fsr/restoggle.py checks them against boot3's source at every toggle build. */
+#define FSR_TAA2U_RVA 0x62eadc0u
+#define FSR_TAA2U_LEN 18
+__attribute__((unused)) static const uint8_t FSR_TAA2U_ORIG[FSR_TAA2U_LEN] = {0xc4,0xe2,0x79,0x18,0x05,0x23,0x0c,0x99,0x03,0xc5,0xf8,0x13,0x87,0x90,0x00,0x00,0x00,0xc3};
+__attribute__((unused)) static const uint8_t FSR_TAA2U_TAIL[13] = {0x89,0x87,0x90,0x00,0x00,0x00, 0x89,0x87,0x94,0x00,0x00,0x00, 0xc3};
+/* The render resolution boot3's fix makes the game render at: 50 or 60 for exactly the bytes build_res_fix writes for
+ * that percentage; 0 for the game's own code (no fix: its own, changing, resolution); -1 for anything else (another
+ * scale, another patch). *scale gets the patch's scale (0 when there is none). */
+static inline int fsr_taa2u_pct(const uint8_t b[FSR_TAA2U_LEN], float *scale) {
+  *scale = 0.0f;
+  if (!memcmp(b, FSR_TAA2U_ORIG, FSR_TAA2U_LEN)) return 0;
+  if (b[0] != 0xb8 || memcmp(b + 5, FSR_TAA2U_TAIL, sizeof FSR_TAA2U_TAIL)) return -1;
+  memcpy(scale, b + 1, 4);
+  static const int PCT[2] = {50, 60};
+  for (int i = 0; i < 2; i++) {
+    float f = PCT[i] / 100.0f;                         /* as build_res_fix computes it */
+    if (!memcmp(&f, b + 1, 4)) return PCT[i];
+  }
+  return -1;
+}
+
+/* FSR_DEPTH=hook: a depth candidate of LPZ's texture scan (ext_scan in lpz/source/mihawk/main.c keeps every 32_FLOAT one) */
+struct fsr_dcand { uint64_t base; uint32_t w, h, sw, n, d[8]; };
+static inline uint64_t fsr_dc_base(const uint32_t *d) { return ((uint64_t)d[0] << 8) | ((uint64_t)(d[1] & 0xff) << 40); }
+enum { FSR_DP_UNUSABLE = -1, FSR_DP_SAME = -2, FSR_DP_NONE = -3 };
+/* hook: the depth descriptor the game handed its upscaler; w, h: this session's render size; chosen: the scan's choice.
+ * FSR_DP_UNUSABLE: not an image descriptor of a 32_FLOAT texture of the render size; FSR_DP_SAME: the scan chose that
+ * texture; FSR_DP_NONE: another texture, not among the scan's candidates of that size; else the candidate's index. */
+static inline int fsr_depth_pick(const uint32_t hook[8], uint32_t w, uint32_t h, uint64_t chosen, const struct fsr_dcand *c, int n) {
+  uint32_t hw = ((hook[2] & 0x3fff) << 2 | hook[1] >> 30) + 1, hh = ((hook[2] >> 14) & 0x3fff) + 1, fmt = (hook[1] >> 20) & 0x1ff;
+  uint64_t base = fsr_dc_base(hook);
+  if (((hook[3] >> 28) & 15) != 9 || !base || fmt != 22 || hw != w || hh != h) return FSR_DP_UNUSABLE;
+  if (base == chosen) return FSR_DP_SAME;
+  for (int j = 0; j < n; j++) if (c[j].base == base && c[j].w == w && c[j].h == h) return j;
+  return FSR_DP_NONE;
+}

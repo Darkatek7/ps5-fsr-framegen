@@ -499,6 +499,13 @@ static void space_report(FILE *f, struct mh_state *s) {
 static uint64_t g_dp_good;   /* depth that has already shown content with the game running: LOCKED (never changes again) */
 #define DP_KNOWN 0x105e820000ULL   /* the game's depth while driving (same address in every session; the other one is the menu's) */
 struct ext_c { uint64_t base; uint32_t fmt, sw, w, h, n, d[8]; };
+#if defined(LPZ_FSR) && defined(FSR_DEPTH_HOOK)
+/* FSR_DEPTH=hook (tools/fsr/resinject.h): the last scan's depth candidates, and the base of the depth the game hands its
+ * upscaler once FSR_DEPTH=hook took it at 50% (the scan prefers it from then on) */
+#include "resseq.h"
+#define FSR_NDC 64
+static struct fsr_dcand g_fsr_dc[FSR_NDC]; static int g_fsr_dcn; static uint64_t g_dp_hook;
+#endif
 #if defined(LPZ_FSR) && defined(AUTO)
 static void fsr_scan_idle(pid_t pid);                  /* the menu while the scan holds the main loop (6 to 7 s; upinject.h) */
 #endif
@@ -574,6 +581,13 @@ static int ext_scan(pid_t pid, FILE *f) {
   if (stick1 >= 0 && best[0] >= 0 && c[stick1].w == c[best[0]].w && c[stick1].h == c[best[0]].h) best[1] = stick1;
   for (int j = 0; j < nc; j++) if (c[j].fmt == 22 && c[j].base == DP_KNOWN && c[j].n >= 3 && best[0] >= 0 && c[j].w == c[best[0]].w && c[j].h == c[best[0]].h) best[1] = j;   /* the known one first */
   for (int j = 0; j < nc; j++) if (g_dp_good && c[j].fmt == 22 && c[j].base == g_dp_good && c[j].n >= 3 && best[0] >= 0 && c[j].w == c[best[0]].w && c[j].h == c[best[0]].h) best[1] = j;
+#if defined(LPZ_FSR) && defined(FSR_DEPTH_HOOK)   /* the depth the game hands its upscaler, once taken (resinject.h) */
+  for (int j = 0; j < nc; j++) if (g_dp_hook && c[j].fmt == 22 && c[j].base == g_dp_hook && best[0] >= 0 && c[j].w == c[best[0]].w && c[j].h == c[best[0]].h) best[1] = j;
+  g_fsr_dcn = 0;
+  for (int j = 0; j < nc && g_fsr_dcn < FSR_NDC; j++) if (c[j].fmt == 22) {
+    struct fsr_dcand *q = &g_fsr_dc[g_fsr_dcn++];
+    q->base = c[j].base; q->w = c[j].w; q->h = c[j].h; q->sw = c[j].sw; q->n = c[j].n; memcpy(q->d, c[j].d, sizeof q->d); }
+#endif
   int alt = -1;   /* the other candidate (the GPU counts the content of both; the injector keeps the one that has it) */
   for (int j = 0; j < nc; j++) if (c[j].fmt == 22 && best[1] >= 0 && j != best[1] && c[j].base != c[best[1]].base && c[j].n >= 20 && c[j].w == c[best[1]].w && c[j].h == c[best[1]].h)
     if (alt < 0 || c[j].n > c[alt].n) alt = j;
@@ -657,6 +671,9 @@ static int g_cap_n;
 #define FSR_GAME_HELD(pid) lpz_game_held(pid)   /* a watch inside which the game stops or closes is incomplete, not failed */
 #include "upinject.h"   /* tools/fsr: the hook on the game's upscaler call, which shows the textures it is given */
 #include "gateinject.h" /* tools/fsr: FSR_WAIT=1 and FSR_GATE=1, no frame interpolated without the game's vectors */
+#if defined(FSR_RES_TOGGLE) || defined(FSR_DEPTH_HOOK)
+#include "resinject.h"  /* tools/fsr: FSR_RES_PCT=toggle, which sequence runs; FSR_DEPTH=hook, the upscaler's depth */
+#endif
 #ifdef AUTO
 static void fsr_scan_idle(pid_t pid) { fsr_menu_idle(pid); }
 #endif
@@ -1015,6 +1032,12 @@ int main(void) {
 #if FSR_RES_PCT != 60                                  /* named only when set (menu_logic.h's default is 60) */
           ", FSR_RES_PCT=" FSR_RES_STR(FSR_RES_PCT)
 #endif
+#ifdef FSR_RES_TOGGLE                                  /* named only when set, as FSR_DM */
+          ", FSR_RES_PCT=toggle"
+#endif
+#ifdef FSR_DEPTH_HOOK                                  /* named only when set, as FSR_DM */
+          ", FSR_DEPTH=hook"
+#endif
 #if defined(FSR_PAIR_SLOT) && !defined(FSR_SEQ_PREVZ)  /* named only when set, as FSR_DM */
           ", FSR_CAP=pair"
 #elif defined(FSR_PAIR_SLOT)                           /* FSR_PREVZ=1 runs the list stamp too */
@@ -1067,6 +1090,9 @@ int main(void) {
   s.fn_release = sym(pid, "libkernel.sprx", "sceKernelReleaseDirectMemory");
   s.fn_submit  = sym(pid, "libSceAgcDriver.sprx", "sceAgcDriverSubmitDcb");
   s.fn_setflip = kernel_proc_getlong(pid, BASE + 0xa3eb6c0);
+#ifdef FSR_RES_TOGGLE
+  fsr_res_choose(pid, f);                              /* which of the two FSR sequences: before its memory is asked for */
+#endif
   s.pipe_kind = want_kind(); s.size = kind_size(s.pipe_kind); s.mode = MODE;
   /* list by pointer: if the last session with it crashed (the marker still exists), switch it off */
   if (g_ib && !access("/data/lpz/ib_em_teste", F_OK)) { g_ib = 0; settings_save(); fprintf(f, "list by pointer: the previous session crashed, switched off\n"); }
@@ -1327,6 +1353,9 @@ int main(void) {
       if (t == 20 || (t > 0 && t % 120 == 0)) space_report(f, &s);
 #ifdef LPZ_FSR
       if (t == 2 || t == 20 || t == 50 || (t > 0 && t % 120 == 0)) { fprintf(f, "t=%d\n", t); fsr_up_watch(pid, f, 700, 1); }
+#ifdef FSR_DEPTH_HOOK
+      if (fsr_depth_tick(pid, f, &s, t)) RD();       /* FSR reads the depth the upscaler is handed (resinject.h) */
+#endif
       fsr_menu_pay(f);                               /* what a tick inside a scan put off (upinject.h) */
 #endif
       if (g_vg_hold && s.stage == 5 && t % 5 == 0 && s.pipe_kind >= 1 && s.pipe_kind <= LP_NPIPES && LP_PIPES[s.pipe_kind - 1]->need_ext) {

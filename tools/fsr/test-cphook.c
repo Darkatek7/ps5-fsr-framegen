@@ -19,6 +19,9 @@
  * build: when the simulated GPU writes a block's tag, record n % 32 already holds that n (with FSR_CUT: and the qword),
  * the order the gate (gate_copy_cut) relies on. With -DFSR_FG_WAIT too: the gate's third counter in the report.
  * With -DFSR_MVCHECK as well (FSR_MVCHECK=1, the sequence and the injector only): its report line ("fsr: mvcheck:").
+ * With -DFSR_RES_TOGGLE as well (FSR_RES_PCT=toggle, the injector with both sequences; stand-ins of their two sizes): the
+ * render resolution not known (boot3's fix not found) keeps the copy unarmed and frame generation off for the session;
+ * the 50% sequence chosen while the game hands vectors of 60% never arms either (said once, a toast); 60% arms as before.
  * The watch windows run in real time: a few minutes.
  * (tools/fsr/test-mkhook.c covers FSR_HOOK=marker, test-uphook.c FSR_HOOK=measure.)
  */
@@ -160,6 +163,22 @@ static uint32_t *gpu_ts(uint32_t *at, uint64_t a) {
   at[2] = 0x60000000u; at[3] = (uint32_t)a; at[4] = (uint32_t)(a >> 32); at[5] = 0; at[6] = 0; at[7] = 0;
   return at + 8;
 }
+#ifdef FSR_RES_TOGGLE   /* FSR_RES_PCT=toggle: lsfg_build.h's selection (lsfg_pipe_ft_res.h) with stand-ins of the two sizes */
+#if !defined(TEST_FEED) || !defined(FSR_FG_WAIT)
+#error "-DFSR_RES_TOGGLE needs -DTEST_FEED -DFSR_FG_WAIT (FSR_RES_PCT=toggle needs FSR_WAIT=1)"
+#endif
+#include "resseq.h"
+#define FSR_RES_W60 2304
+#define FSR_RES_H60 1296
+#define FSR_RES_W50 1920
+#define FSR_RES_H50 1080
+static const struct fsr_res_seq FSR_RES_SEQ[2] = {{60, 2304, 1296, 52, 46656, &FT}, {50, 1920, 1080, 36, 32400, &FT}};
+static const struct fsr_res_seq *g_fsr_res = &FSR_RES_SEQ[0];
+static int g_fsr_res_known = 1;
+#define FG_NAME "FSR Framegen"
+static void notify(const char *m);
+__attribute__((unused)) static const char *fsr_res_toast(void) { return FG_NAME ": render resolution 50% from the next game start"; }   /* fsr_menu_pay's, AUTO only */
+#endif
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-function"
 #pragma GCC diagnostic ignored "-Wunused-parameter"
@@ -684,6 +703,51 @@ static void test_wait(void) {
 }
 #endif
 
+#ifdef FSR_RES_TOGGLE
+static int count(const char *hay, const char *needle) { int n = 0; for (const char *p = hay; (p = strstr(p, needle)); p++) n++; return n; }
+static void test_res(void) {
+  sim_solo = 1; g_set.fg = 1; st->pipe_kind = FSR_MK_PIPE;
+  /* boot3's fix not found (resinject.h, fsr_res_choose): the copy never arms, frame generation stays off, fsr_copy_auto refused */
+  ca_reset(); g_fg_hold = -1; g_fsr_res_known = 0; g_fsr_res = &FSR_RES_SEQ[0];
+  apply_live(1); assert(st->fg_on == 0);
+  tick(2, 1); MUST("fsr: copy: auto: NOT arming: the game's render resolution is not known"); assert(g_ca.st == FSR_CA_OFF);
+  hold_tick(); HMUST("frame generation stays off in this mode"); assert(st->fg_on == 0);
+  ticks(8, 2, 1); assert(!HAS("auto: s1") && !pub->cp.armed && g_ca.st == FSR_CA_OFF);
+  touch(ca_auto); tick(2, 1); MUST("fsr_copy_auto refused: the game's render resolution is not known");
+  assert(!exists(ca_auto) && !pub->cp.armed && g_ca.st == FSR_CA_OFF);
+  hold_tick(); assert(st->fg_on == 0);
+  puts("PASS FSR_RES_PCT=toggle unknown: the copy never arms (said), fsr_copy_auto refused, frame generation off");
+  /* boot3 set 50%, the game hands vectors of 2304x1296: never steady, said once with a toast, frame generation held */
+  ca_reset(); g_fg_hold = -1; g_fsr_res_known = 1; g_fsr_res = &FSR_RES_SEQ[1];
+  apply_live(1); assert(st->fg_on == 0);
+  unsigned t0 = toasts;
+  ticks(4, 2, 1); assert(!HAS("fsr: res:") && toasts == t0);          /* not before five seconds of such calls */
+  sim_menu = 1; ticks(3, 2, 1); sim_menu = 0;                           /* a pause in between: no calls, the count kept */
+  ticks(8, 2, 1);
+  MUST("fsr: res: the game hands its upscaler motion vectors of 2304x1296, this session runs the 50% sequence (1920x1080, chosen by "
+       "boot3's TAA2U fix): frame generation stays off until the game is started again");
+  assert(count(text, "fsr: res:") == 1 && !HAS("auto: s1") && !pub->cp.armed && g_ca.st != FSR_CA_ARMED);
+  assert(toasts == t0 + 1 && strstr(toast, "the game renders at another size than this session was set up for"));
+  ticks(5, 2, 1); assert(!HAS("fsr: res:") && !pub->cp.armed);
+  hold_tick(); assert(st->fg_on == 0);
+  /* the copy pass' own check refuses that descriptor too (the ladder's manual trigger) */
+  { FILE *lg = tmpfile(); assert(lg); struct mh_state s = *st; sim = 1; int d = fsr_cp_desc(1, lg, &s); sim = 0;
+    rewind(lg); size_t len = fread(text, 1, sizeof text - 1, lg); text[len] = 0; fclose(lg);
+    assert(d == -1); MUST("fsr: copy: refused: the motion vector texture is 2304x1296 format 29, this session's sequence copies "
+                          "1920x1080 format 29 (res_pct=50)"); }
+  puts("PASS FSR_RES_PCT=toggle 50% chosen, 60% handed: never armed, said once (a toast) after 5 s of such calls (a pause");
+  puts("     in between does not reset the count), the copy's check refuses it,");
+  puts("     frame generation held");
+  /* 60% chosen and handed: armed as in every build */
+  ca_reset(); g_fg_hold = -1; g_fsr_res = &FSR_RES_SEQ[0]; apply_live(1); assert(st->fg_on == 0);
+  tick(2, 0); hold_tick(); HMUST("held off until the copy of the game's vectors is armed (the copy: waiting)");
+  until_armed(80); MUST("ARMED (continuous)"); assert(!HAS("FAIL") && !HAS("fsr: res:"));
+  hold_tick(); HMUST(": frame generation on: the copy is armed"); assert(st->fg_on == 1);
+  puts("PASS FSR_RES_PCT=toggle 60% chosen and handed: the ladder passes, ARMED, frame generation on");
+  ca_reset(); sim_solo = 0; st->pipe_kind = FSR_MK_PIPE; st->fg_on = 0;
+}
+#endif
+
 #ifdef TEST_FEED
 /* FSR_PROF's record layout: lsfg_build.h writes the GPU clock after pass i at mark + 0x400 + 8 i, LPZ the list's start
  * at mark + 0x200 and its end at mark + 0x210. Lists made here by hand: a pass of another history variant keeps a clock
@@ -1067,6 +1131,9 @@ int main(int argc, char **argv) {
 #endif
 #if defined(TEST_FEED) && defined(FSR_FG_WAIT)
   test_wait();
+#endif
+#ifdef FSR_RES_TOGGLE
+  test_res();
 #endif
   printf("PASS the record before the tag: %u tags written by blocks on the simulated GPU, each with record n %% 32 complete%s\n",
          tags_written, tags_rec_bad ? "" : " (n and the pad)");

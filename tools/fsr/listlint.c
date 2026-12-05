@@ -45,6 +45,12 @@ int main(int argc, char **argv) {
       g_ext_sw[e] = (d[3] >> 20) & 0x1f; g_ext_fmt[e] = (d[1] >> 20) & 0x1ff;
     }
   }
+#ifdef FSR_RES_TOGGLE   /* FSR_RES_PCT=toggle: the sequence the injector selects for that render resolution (listlint.py --res) */
+#ifndef LISTLINT_RES
+#error "listlint.c with FSR_RES_TOGGLE needs -DLISTLINT_RES=60 or 50 (listlint.py --res)"
+#endif
+  if (!lp_ft_select(LISTLINT_RES)) { fprintf(stderr, "listlint: no sequence for %d%%\n", LISTLINT_RES); return 2; }
+#endif
   g_lp = &FT;
   /* as lsfg_upload: the tables (k, h, pass), the lists (k * 3 + h) and the two "game only" lists */
   uint64_t tbl_bytes = 2ULL * LP_NVAR * g_lp->npasses * (uint64_t)g_lp->table_sz;

@@ -2,11 +2,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """FSR_BARRIER=lean: which barrier each pass of the FT sequence ends with, planned on the PC.
 
-    barrier.py <dir> [--manifest] [--plan]
+    barrier.py <dir> [--manifest] [--plan] [--kernels <kdir>]
                                        reads <dir>/lsfg_pipe_ft.h (mklsfg.py's output, the final pass list with LPZ's
                                        overlay and menu passes), writes <dir>/fsr_barrier.h; --manifest also records
                                        the plan in <dir>/fsr_manifest.json ("barrier"), --plan as FSR_BARRIER=plan's
-                                       (the same places, every barrier the one as before)
+                                       (the same places, every barrier the one as before); the FSR kernels' SPIR-V and
+                                       json from <kdir>, <dir> by default (FSR_RES_PCT=toggle's out/fsr/r50: out/fsr)
 
 Until now every pass of an LPZ list ended with a CS partial flush and a RELEASE_MEM that writes back and invalidates
 the whole GL2 and the shader caches, then a WAIT_REG_MEM on its value (main.c's barrier()): a drain and an L2 flush per
@@ -192,10 +193,13 @@ def main():
     man = '--manifest' in a
     mode = 'plan' if '--plan' in a else 'lean'
     a = [x for x in a if x not in ('--manifest', '--plan')]
+    kd = None
+    if '--kernels' in a:
+        i = a.index('--kernels'); kd = a[i + 1]; del a[i:i + 2]
     if len(a) != 1: sys.exit(__doc__)
     d = a[0]
     pipe = parse_pipe(os.path.join(d, 'lsfg_pipe_ft.h'))
-    acc = accesses(pipe, d)
+    acc = accesses(pipe, kd or d)
     bars, why, sink = plan(pipe, acc)
     open(os.path.join(d, 'fsr_barrier.h'), 'w').write(header(pipe, bars))
     summary = []

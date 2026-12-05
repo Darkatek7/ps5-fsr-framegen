@@ -20,7 +20,20 @@ static const struct lp_pipe LP50, LP65, LP75, LQ50, LPCAP, VGP, LH50, LG50;
 #include "../lsfg/lsfg_pipe_mg.h"
 #ifdef LPZ_FSR
 /* FSR test build (-DLPZ_FSR -I<out/fsr>): type 10 is the sequence tools/fsr/build-test.sh generates, "modo=fsrteste" */
+#ifdef FSR_RES_TOGGLE
+/* FSR_RES_PCT=toggle: both sequences, FT60 and FT50 (tools/fsr/restoggle.py), and FT, this session's: a copy of the one
+ * the game renders for, made by lp_ft_select at the injector's start (tools/fsr/resinject.h), FT60's until then. Every
+ * "g_lp == &FT" stays as it is. */
+#include "lsfg_pipe_ft_res.h"
+static const struct fsr_res_seq *g_fsr_res = &FSR_RES_SEQ[0];   /* this session's: its size, FSR_MVCHECK's threshold */
+static int g_fsr_res_known;   /* 1: lp_ft_select chose by what boot3 patched into the game; 0: unknown, the copy never arms */
+static int lp_ft_select(int pct) {
+  for (int i = 0; i < 2; i++) if (FSR_RES_SEQ[i].pct == pct) { FT = *FSR_RES_SEQ[i].pipe; g_fsr_res = &FSR_RES_SEQ[i]; return 1; }
+  return 0;
+}
+#else
 #include "lsfg_pipe_ft.h"
+#endif
 #ifdef FSR_HOOK_MARKER
 #include "uphook.h"   /* tools/fsr: the marker area in the mark page */
 #endif
@@ -41,7 +54,12 @@ static const struct lp_pipe LP50, LP65, LP75, LQ50, LPCAP, VGP, LH50, LG50;
  * (MihawkGen's, the "game only" lists) end with the barrier as before. tools/fsr/listlint.py checks the hazards.
  * FSR_BARRIER=plan (-DFSR_BARRIER_PLAN on top): the same places, each barrier the one as before. */
 #include "fsr_barrier.h"
+#ifdef FSR_RES_TOGGLE   /* one plan for both (restoggle.py compared them) */
+_Static_assert(sizeof FSR_BAR[0] == sizeof FT60_PASSES / sizeof FT60_PASSES[0] && sizeof FSR_BAR[0] == sizeof FT50_PASSES / sizeof FT50_PASSES[0],
+               "fsr_barrier.h was planned for another sequence");
+#else
 _Static_assert(sizeof FSR_BAR[0] == sizeof FT_PASSES / sizeof FT_PASSES[0], "fsr_barrier.h was planned for another sequence");
+#endif
 #define LP_BAR_ASIS 3                    /* the barrier as before: CS partial flush, main.c's barrier() */
 static uint8_t g_lp_bar = LP_BAR_ASIS;   /* the barrier the next lp_emit ends with; back to LP_BAR_ASIS after it */
 #endif

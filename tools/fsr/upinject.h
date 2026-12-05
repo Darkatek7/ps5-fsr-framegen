@@ -233,8 +233,14 @@ static void fsr_menu_pay(FILE *f) {
   int owed = g_menu_owed; g_menu_owed = 0;
   if (owed & 1) settings_save();
   if (owed & 2) notify(g_set.fg ? FG_NAME ": frame generation ON" : FG_NAME ": frame generation OFF");
+#ifdef FSR_RES_TOGGLE
+  if (owed & 8) notify(fsr_res_toast());               /* FSR_RES_PCT=toggle: the render resolution chosen in the menu */
+#define FSR_OWED_TOAST 10
+#else
+#define FSR_OWED_TOAST 2
+#endif
   fprintf(f, "menu: used while a watch held the loop: now %s, frame gen %d%s%s\n", g_menu_open ? "open" : "closed", g_set.fg,
-          owed & 1 ? ", settings saved" : "", owed & 2 ? ", toast sent" : "");
+          owed & 1 ? ", settings saved" : "", owed & FSR_OWED_TOAST ? ", toast sent" : "");
 }
 #else
 #define fsr_menu_idle(pid) ((void)0)
@@ -1291,12 +1297,23 @@ static int fsr_cp_watch(pid_t pid, FILE *f, const struct fsr_cp *m0, int stage, 
 
 /* FSR_RES_PCT (menu_logic.h: 60, or 50 with tools/fsr/build-test.sh's FSR_RES_PCT=50): the injector's render resolution and
  * the size the sequence's copy is built for (tools/fsr/sequence.py) must be one. The host tests have no menu_logic.h. */
-#ifdef FSR_RES_PCT
+#ifdef FSR_RES_TOGGLE
+/* FSR_RES_PCT=toggle: the render size of this session's sequence (lsfg_build.h, lp_ft_select), at run time */
+_Static_assert(FSR_RES_W60 == 2304 && FSR_RES_H60 == 1296 && FSR_RES_W50 == 1920 && FSR_RES_H50 == 1080 &&
+               FSR_CP_W == FSR_RES_W60 && FSR_CP_H == FSR_RES_H60,
+               "FSR_RES_PCT=toggle: the sequences' render sizes (tools/fsr/restoggle.py), fsr_copy.h the 60% one's");
+#define FSR_CP_RW (g_fsr_res->w)
+#define FSR_CP_RH (g_fsr_res->h)
+#elif defined(FSR_RES_PCT)
 #define FSR_UP_RES FSR_RES_STR(FSR_RES_PCT)
 _Static_assert(FSR_CP_W == 3840 * FSR_RES_PCT / 100 && FSR_CP_H == 2160 * FSR_RES_PCT / 100,
                "the sequence's render size (tools/fsr/sequence.py) is not FSR_RES_PCT's, which boot3 renders the game at");
 #else
 #define FSR_UP_RES "60"
+#endif
+#ifndef FSR_RES_TOGGLE
+#define FSR_CP_RW FSR_CP_W
+#define FSR_CP_RH FSR_CP_H
 #endif
 /* The motion vector descriptor apply is handed, into the copy pass' table (a rebuild of LPZ's tables), checked.
  * 1: done; 0: no call of the upscaler seen (may change); -1: refused */
@@ -1304,8 +1321,12 @@ static int fsr_cp_desc(pid_t pid, FILE *f, struct mh_state *s) {
   if (!fsr_up_watch(pid, f, 500, 0)) { fprintf(f, "fsr: copy: refused: no call of the upscaler seen (menu or loading?)\n"); return 0; }
   const uint32_t *d = g_fsr_hook[0];
   uint32_t w = ((d[2] & 0x3fff) << 2 | d[1] >> 30) + 1, h = ((d[2] >> 14) & 0x3fff) + 1, fmt = (d[1] >> 20) & 0x1ff;
-  if (!d[3] || !fsr_dbase(d) || w != FSR_CP_W || h != FSR_CP_H || fmt != 29) {
-    fprintf(f, "fsr: copy: refused: the motion vector texture is %ux%u format %u, the build copies %ux%u format 29 (res_pct=" FSR_UP_RES ")\n", w, h, fmt, FSR_CP_W, FSR_CP_H); return -1; }
+  if (!d[3] || !fsr_dbase(d) || w != FSR_CP_RW || h != FSR_CP_RH || fmt != 29) {
+#ifdef FSR_RES_TOGGLE
+    fprintf(f, "fsr: copy: refused: the motion vector texture is %ux%u format %u, this session's sequence copies %ux%u format 29 (res_pct=%d)\n", w, h, fmt, FSR_CP_RW, FSR_CP_RH, g_fsr_res->pct); return -1; }
+#else
+    fprintf(f, "fsr: copy: refused: the motion vector texture is %ux%u format %u, the build copies %ux%u format 29 (res_pct=" FSR_UP_RES ")\n", w, h, fmt, FSR_CP_RW, FSR_CP_RH); return -1; }
+#endif
   /* LPZ's tables hold the descriptors apply was handed as of their last build. Rebuilt only when those changed since
    * this function's last rebuild (every stage of the ladder did it: 0.46 MB of tables and eight lists each time,
    * with the main loop standing); the check below reads the copy pass' tables back either way. */
@@ -1520,7 +1541,19 @@ static int fsr_ca_steady(pid_t pid, FILE *f, int t) {
   uint32_t w = ((d[2] & 0x3fff) << 2 | d[1] >> 30) + 1, h = ((d[2] >> 14) & 0x3fff) + 1, fmt = (d[1] >> 20) & 0x1ff;
   int64_t dt = now - g_ca.ms; uint64_t dc = p.calls - g_ca.calls;
   int good = g_ca.ms && dt > 0 && dt < 10000 && dc * 1000 >= (uint64_t)FSR_CA_RATE * (uint64_t)dt && p.desc[0] && d[3] &&
-             w == FSR_CP_W && h == FSR_CP_H && fmt == 29 && !memcmp(d, g_ca.desc, 32);
+             w == FSR_CP_RW && h == FSR_CP_RH && fmt == 29 && !memcmp(d, g_ca.desc, 32);
+#ifdef FSR_RES_TOGGLE   /* FSR_RES_PCT=toggle: the game renders for the other sequence (boot3 of another build?): said once, after
+                         * 5 seconds in a row of calls with vectors of another size (a second without calls does not count) */
+  static int other_said, other_n;
+  if (p.desc[0] && d[3] && fmt == 29 && dc && (w != FSR_CP_RW || h != FSR_CP_RH)) other_n++;
+  else if (dc) other_n = 0;
+  if (!other_said && other_n >= 5) {
+    other_said = 1;
+    fprintf(f, "fsr: res: the game hands its upscaler motion vectors of %ux%u, this session runs the %d%% sequence (%ux%u, chosen by "
+               "boot3's TAA2U fix): frame generation stays off until the game is started again\n", w, h, g_fsr_res->pct, FSR_CP_RW, FSR_CP_RH);
+    notify(FG_NAME ": the game renders at another size than this session was set up for - start the game again");
+  }
+#endif
   g_ca.steady = good ? g_ca.steady + 1 : 0;
   if (!good && g_ca.ms && t % 30 == 0) fprintf(f, "fsr: copy: auto: waiting: %lu calls of the upscaler in %ld ms, motion vectors %ux%u format %u%s\n",
                                               (unsigned long)dc, (long)dt, w, h, fmt, memcmp(d, g_ca.desc, 32) ? " (descriptor changed)" : "");
@@ -1530,7 +1563,7 @@ static int fsr_ca_steady(pid_t pid, FILE *f, int t) {
 static void fsr_ca_start(FILE *f, int t, const char *why) {
   g_ca.st = FSR_CA_WAIT; g_ca.stage = 0; g_ca.steady = 0; g_ca.refusals = 0; g_ca.started = 0; g_ca.t_next = t;
   fprintf(f, "fsr: copy: auto: %s; waiting for LPZ's mode guard and %d s of steady calls of the upscaler (%u a second, one descriptor of %ux%u)\n",
-          why, FSR_CA_STEADY, FSR_CA_RATE, FSR_CP_W, FSR_CP_H);
+          why, FSR_CA_STEADY, FSR_CA_RATE, FSR_CP_RW, FSR_CP_RH);
 }
 /* The mode is about to be changed through the menu (main.c, before pipe_switch frees the sequence's memory): the
  * routine must append no more blocks, because a block names the control area and the copy image in that memory. Disarm,
@@ -1556,6 +1589,13 @@ static void fsr_copy_tick(pid_t pid, FILE *f, struct mh_state *s, int t, int gua
   if (g_ca.st < 0) {                     /* the first call: what the files say */
     g_ca_manual = !access(FSR_CA_NOAUTO, F_OK);
     if (g_ca_manual) { g_ca.st = FSR_CA_OFF; fprintf(f, "fsr: copy: auto: off (%s): the trigger files only\n", FSR_CA_NOAUTO); return; }
+#ifdef FSR_RES_TOGGLE   /* FSR_RES_PCT=toggle: neither sequence is known to fit what the game renders (resinject.h) */
+    if (!g_fsr_res_known) {
+      g_ca.st = FSR_CA_OFF;
+      fprintf(f, "fsr: copy: auto: NOT arming: the game's render resolution is not known (boot3's TAA2U fix not found, see "
+                 "\"fsr: res:\" above): frame generation stays off in this session\n");
+    } else
+#endif
     if (!access(FSR_CA_GUARD, F_OK)) {
       g_ca.st = FSR_CA_OFF;
       fprintf(f, "fsr: copy: auto: NOT arming: %s exists (an attempt before did not finish: a crash inside the ladder?); "
@@ -1567,6 +1607,9 @@ static void fsr_copy_tick(pid_t pid, FILE *f, struct mh_state *s, int t, int gua
   struct fsr_cp m;
   if (!access(FSR_CA_AUTO, F_OK)) {
     remove(FSR_CA_AUTO);
+#ifdef FSR_RES_TOGGLE
+    if (!g_fsr_res_known) fprintf(f, "fsr: copy: auto: fsr_copy_auto refused: the game's render resolution is not known\n"); else
+#endif
     if (fsr_cp_ctl_read(pid, &m) && m.kill) fprintf(f, "fsr: copy: auto: fsr_copy_auto refused: the kill switch is set (send the payload again)\n");
     else if (g_ca.st == FSR_CA_ARMED || g_ca.st == FSR_CA_HEALTHY) fprintf(f, "fsr: copy: auto: fsr_copy_auto: already armed (%s)\n", fsr_ca_name(g_ca.st));
     else { fsr_ca_guard(f, 0); fsr_ca_start(f, t, "fsr_copy_auto: a new attempt"); }

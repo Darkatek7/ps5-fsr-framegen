@@ -116,6 +116,10 @@ static int cfg_int(const char *l, const char *key, int *out) {
  * (fluxo: Lossless; nitidez: RCAS runs in MihawkGen's list only; vg_etapa: the game-vector modes): kept as they are. */
 /* tools/fsr/build-test.sh's FSR_RES_PCT=50 gives -DFSR_RES_PCT=50: the same at 50% (1920x1080), with the sequence built for
  * that size and boot3 rendering it. Nothing else gives the define. */
+/* tools/fsr/build-test.sh's FSR_RES_PCT=toggle gives -DFSR_RES_TOGGLE: both sequences in one payload, and the render
+ * resolution chosen in the menu, 60% or 50% (any other value in the file: 60). It applies at the game's next start:
+ * boot3 patches it in before the game renders a frame, and the injector runs the sequence for what boot3 patched in
+ * (tools/fsr/resinject.h); the file's value can differ from that while the game runs. */
 #ifndef FSR_RES_PCT
 #define FSR_RES_PCT 60
 #endif
@@ -139,13 +143,23 @@ static void fsr_cfg_pin(void) {   /* the end of settings_load: what the file ask
     FSR_CFG_NOTE("config: modo %s is not supported by the FSR build, using fsrteste", g_fsr_cfg.modo);
   if (g_fsr_cfg.has_preset && g_fsr_cfg.preset != PRESET_FSR)
     FSR_CFG_NOTE("config: preset %d is not supported by the FSR build, using %d (FSR 3)", g_fsr_cfg.preset, PRESET_FSR);
+#ifdef FSR_RES_TOGGLE
+  int res = g_fsr_cfg.has_res && (g_fsr_cfg.res == 50 || g_fsr_cfg.res == 60) ? g_fsr_cfg.res : 60;
+  if (g_fsr_cfg.has_res && g_fsr_cfg.res != res)
+    FSR_CFG_NOTE("config: res_pct %d is not supported by the FSR build, using %d", g_fsr_cfg.res, res);
+#else
   if (g_fsr_cfg.has_res && g_fsr_cfg.res != FSR_RES_PCT)
     FSR_CFG_NOTE("config: res_pct %d is not supported by the FSR build, using %d", g_fsr_cfg.res, FSR_RES_PCT);
+#endif
   if (g_fsr_cfg.has_ib && g_fsr_cfg.ib != 0)
     FSR_CFG_NOTE("config: lista_ib %d is not supported by the FSR build, using 0", g_fsr_cfg.ib);
   int fila = g_set.fila;                               /* the queue (fila_max) stays the file's: it is not the generator's */
   preset_apply(PRESET_FSR); g_set.fila = fila; g_ib = 0;
+#ifdef FSR_RES_TOGGLE
+  for (int i = 0; i < NRES; i++) if (RES_VAL[i] == res) g_set.res = i;
+#else
   for (int i = 0; i < NRES; i++) if (RES_VAL[i] == FSR_RES_PCT) g_set.res = i;
+#endif
   (void)SHARP_NAME;                                    /* the sharpness is not shown: RCAS runs in MihawkGen's list only */
 }
 #endif
@@ -269,7 +283,12 @@ static void ui_build(void) {
 #ifdef LPZ_FSR      /* FSR 3 at 60% only: no mode, no motion detail (Lossless), no sharpness (RCAS runs in MihawkGen's list
                      * only); the render resolution is shown, not chosen */
     int r = 3;
+#ifdef FSR_RES_TOGGLE   /* FSR_RES_PCT=toggle: 60% or 50%, chosen here, from the game's next start */
+    snprintf(v, sizeof v, "%d%%%s", RES_VAL[g_set.res], g_set.res != g_res_boot ? " (next start)" : "");
+    ui_item(r++, g_sel == AV_RES, "Render resolution", v);
+#else
     ui_item(r++, 0, "Render resolution", FSR_RES_STR(FSR_RES_PCT) "% (fixed)");
+#endif
     snprintf(v, sizeof v, "%s%s", g_set.gfx ? "Native" : "Performance", g_set.gfx != g_gfx_boot ? " (restart)" : "");
     ui_item(r++, g_sel == AV_GFX, "Graphics", v);
     ui_item(r++, g_sel == AV_FILA, "Latency vs smoothness", g_set.fila == 3 ? "Smoother" : g_set.fila ? "Lower lag" : "Unlimited");
@@ -345,8 +364,30 @@ static int g_menu_defer, g_menu_owed;                  /* owed: 1 settings_save,
  * the sharpness (RCAS runs in MihawkGen's list only). */
 static int fsr_row_live(int page, int i) {
   if (!page) return i != IT_PRESET;
+#ifdef FSR_RES_TOGGLE   /* FSR_RES_PCT=toggle: the render resolution can be changed */
+  return i != AV_MODO && i != AV_FLUXO && i != AV_SHARP;
+#else
   return i != AV_MODO && i != AV_FLUXO && i != AV_RES && i != AV_SHARP;
+#endif
 }
+#ifdef FSR_RES_TOGGLE
+/* FSR_RES_PCT=toggle: the render resolution row flips between 60% and 50%; the file is written at once (deferred inside a
+ * watch) and a toast says when it applies. Against g_res_boot, what the game renders at now (tools/fsr/resinject.h). */
+static int fsr_res_index(int pct) { for (int i = 0; i < NRES; i++) if (RES_VAL[i] == pct) return i; return 2; }
+static const char *fsr_res_toast(void) {
+  int now = g_set.res == g_res_boot, fifty = RES_VAL[g_set.res] == 50;
+  return now ? (fifty ? FG_NAME ": render resolution 50% (as now)" : FG_NAME ": render resolution 60% (as now)")
+             : (fifty ? FG_NAME ": render resolution 50% from the next game start" : FG_NAME ": render resolution 60% from the next game start");
+}
+static void fsr_res_flip(void) {
+  g_set.res = fsr_res_index(RES_VAL[g_set.res] == 50 ? 60 : 50);
+  if (g_set.res != g_res_boot) snprintf(g_msg, sizeof g_msg, "  Resolution applies at the next game start");
+  else g_msg[0] = 0;
+  settings_save();
+  if (g_menu_defer) g_menu_owed |= 8;                  /* fsr_menu_pay sends it (upinject.h) */
+  else notify(fsr_res_toast());
+}
+#endif
 static int fsr_row_step(int page, int i, int d) {   /* the next row the cursor may reach from i in direction d, wrapping */
   int n = page ? NADV : NMAIN;
   for (int k = 0; k < n; k++) { i = (i + n + d) % n; if (fsr_row_live(page, i)) return i; }
@@ -359,6 +400,9 @@ static void fsr_menu_change(int d, uint32_t pressed) {   /* left, right or X on 
   case IT_ADV: if (pressed & (BT_CROSS | BT_RIGHT)) { g_page = 1; g_sel = fsr_row_step(1, NADV - 1, 1); } break;
   case IT_CLOSE: if (pressed & BT_CROSS) { g_menu_open = 0; settings_save(); } break;
   } else switch (g_sel) {
+#ifdef FSR_RES_TOGGLE
+  case AV_RES: fsr_res_flip(); break;
+#endif
   case AV_GFX: g_set.gfx = !g_set.gfx;
     if (g_set.gfx != g_gfx_boot) snprintf(g_msg, sizeof g_msg, "  Graphics apply after game restart");
     break;
