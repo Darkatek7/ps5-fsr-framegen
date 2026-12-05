@@ -37,12 +37,13 @@ handling; LPZ runs its own interpolators, and this project puts the FidelityFX p
 | **60 frames on screen** | A generated frame between every two game frames, from all ten passes of FSR 3's frame interpolation and twenty of its optical flow, on every game frame. |
 | **HDR** | Works with HDR on, on 10-bit display buffers. In HDR the game's motion vectors are gone by the time a frame is shown, so a small block appended to the game's own command buffer copies them right after the game's upscaler ran. |
 | **A HUD that stays put** | The game's HUD layer is neither interpolated nor dragged along with the scene, in the current frame and in the one before. LPZ's own counter and menu do not flicker. |
-| **Vehicles and their shadows** | Driving, the road moves under things that stand still on screen. Rules on top of FSR's passes keep those things in place: the vehicle's rear is no longer dragged onto the road, its shadow stays put, its lower rim and plate are drawn whole. No constant of one vehicle. |
-| **Never without the game's vectors** | Frame generation waits until the copy of the game's motion vectors is armed. In menus, while loading and at the game's own camera cuts the game's current frame is shown, not a frame interpolated without vectors. |
+| **Vehicles and their shadows** | Driving, the road moves under things that stand still on screen. Rules on top of FSR's passes keep those things in place: the vehicle's rear is no longer dragged onto the road, its shadow stays put, its lower rim and plate are drawn whole, and fewer light wedges are cut into thin parts of the shadow. No constant of one vehicle. |
+| **1080p or 60%** | The game renders at 50% (1920x1080, the release's config) or at 60% (2304x1296), chosen in the menu; a change applies at the next game start. On one drive each, the game took 33.3 to 33.7 ms a frame at 50% and up to 37.5 ms at 60%. |
+| **Never without the game's vectors** | Frame generation waits until the copy of the game's motion vectors is armed. In menus, while loading, at the game's own camera cuts and wherever the copied vectors are not a vector field (a test taken from ps5-mvfg), the game's current frame is shown, not a frame interpolated without vectors. |
 | **No line at the edge** | The game's frames have dark outermost rows and columns, which FSR would pull into the picture at camera turns. A small pass repairs them first. |
-| **About 6 to 8 ms of GPU time** | Per game frame at 4K: 6.4 to 7.2 ms on foot, standing to turning; 6.3 to 8.3 ms while driving (means over ten seconds); more in dense foliage. |
-| **A menu** | LPZ's in-game menu, as a panel of frosted glass: frame generation on or off, the FPS counter, LPZ's graphics setting, latency and shortcuts. |
-| **Checked, stage by stage** | The stages of the chain were captured on the console and compared with the same shaders run on a PC, or with a model of the pass: all of them in SDR; in HDR the optical flow, the vector copy, the game vector field, the disocclusion mask, the interpolated picture, the HUD rule, the border repair and most of the passes for vehicles and shadows. |
+| **About 6 to 9 ms of GPU time** | Per game frame at 4K while driving (means over ten seconds): 6.6 to 7.3 ms at 50%, 6.6 to 8.9 ms at 60%; about 6 ms standing at 50%; more in dense foliage. |
+| **A menu** | LPZ's in-game menu, as a panel of frosted glass: frame generation on or off, the FPS counter, the render resolution, LPZ's graphics setting, latency and shortcuts. |
+| **Checked, stage by stage** | The stages of the chain were captured on the console and compared with the same shaders run on a PC, or with a model of the pass: all of them in SDR; in HDR the optical flow, the vector copy, the game vector field, the disocclusion mask, the interpolated picture, the HUD rule, the border repair and most of the passes for vehicles and shadows (not yet at 50%, nor this release's rule for thin shadows). |
 
 ## Requirements
 
@@ -74,14 +75,17 @@ To remove it: take the payload out of the autoload list and delete `/data/lpz/`.
 | **L1 + R1 + Right** | Open or close the menu |
 | **L1 + R1 + Left** | Frame generation on or off |
 
-This build runs FSR 3 at a 60% render resolution and nothing else: LPZ's own interpolators, presets, sharpness and
-resolution are not in its menu. *Advanced settings* keep LPZ's *Graphics* (*Performance*: lighter shadows and
-volumetrics; *Native*: as the game ships them), the latency setting and the shortcuts. The FPS counter is off in the
-release's config and can be turned on in the menu. The rest of the menu is LPZ's: see [`lpz/README.md`](lpz/README.md).
+This build runs FSR 3 and nothing else: LPZ's own interpolators, presets and sharpness are not in its menu.
+*Advanced settings* have the *Render resolution*: **50%** (1920x1080, as the release's config sets it) or **60%**
+(2304x1296). 50% gives the game more time per frame; 60% is sharper. A change is saved at once and applies at the next
+game start (close the game, wait 10 seconds, start it again; the menu shows "(next start)" until then). They also keep
+LPZ's *Graphics* (*Performance*: lighter shadows and volumetrics; *Native*: as the game ships them), the latency
+setting and the shortcuts. The FPS counter is off in the release's config and can be turned on in the menu. The rest
+of the menu is LPZ's: see [`lpz/README.md`](lpz/README.md).
 
-At every start the payload sets `modo=fsrteste`, `preset=4`, `res_pct=60` and `lista_ib=0`, whatever the config says
-(the pass list is built for a render size of 2304x1296), notes each correction in `/data/lpz/mihawk.txt` and writes
-the config again.
+At every start the payload sets `modo=fsrteste`, `preset=4` and `lista_ib=0` and keeps `res_pct` at 50 or 60
+(anything else, or no `res_pct` at all, gives 60), whatever the config says (the pass lists are built for render sizes
+of 1920x1080 and 2304x1296), notes each correction in `/data/lpz/mihawk.txt` and writes the config again.
 
 Two guard files keep a crash from repeating:
 
@@ -92,18 +96,24 @@ Two guard files keep a crash from repeating:
 
 ## Known limits
 
-- **Heavy scenes.** The game does not always hold its 30 frames a second with 6 ms of GPU time taken away (up to
-  36 ms a frame at the heaviest places tried), and frame generation cannot hide that.
+- **Heavy scenes.** At 60% the game does not always hold its 30 frames a second with 6 to 9 ms of GPU time taken
+  away (up to 37.5 ms a frame while driving), and frame generation cannot hide that. At 50% it held them on the one
+  drive tried.
 - **Driving in sun.** The vehicle's shadow stays in place, but where a part of it is narrower along the road than
-  the road moves in one frame (the lobe of a pickup's cab), a light wedge can be cut into it, in many generated
-  frames: both of FSR's samples land on sunlit road on either side. Lane markings that pass under the shadow
-  sometimes show a faint ghost there.
+  the road moves in one frame (the lobe of a pickup's cab, its side mirror's shadow), a light wedge can still be cut
+  into it in some generated frames: both of FSR's samples land on sunlit road on either side. This release fills part
+  of it (on the PC about half of a side mirror's shadow loop). Lane markings that pass under the shadow sometimes show
+  a faint ghost there.
+- **Floating markers.** Icons the game draws over places in the world move only at 30 frames a second in the
+  generated frames: the HUD layer holds them at the current frame's place. A fix is planned.
 - **Fast camera turns.** Stock FSR 3 leaves artefacts there, and most are still in: a step where the previous
   frame's sample leaves the screen, short dashes and stepped edges beside near objects, blocky patches at the edge
   the picture leaves through. A narrow strip of scene between a HUD element and a screen edge shows the current
   frame (it moves at 30 frames a second there); gaps between two HUD elements have nothing to interpolate from.
 - **Not there:** scene change detection, per-frame camera constants, FSR's HDR colour settings, the FSR upscaler.
-- **One console.** Everything here was measured on a single PS5 Slim, and the driving fixes on one vehicle.
+- **One console.** Everything here was measured on a single PS5 Slim, and the driving fixes on one vehicle. During
+  testing the console went down once at the game's logo, right after the payload was sent to a freshly restarted
+  console (possibly with game streaming running at the time; not shown); the next start ran.
 - FSR 4 is not possible this way: it ships only as signed Windows binaries.
 
 ## How it works
@@ -132,7 +142,7 @@ FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy FSR_HUD=layer FSR_DM=1 FSR_BORDER=repair FS
   FSR_HUDPREV=1 FSR_HUDFALL=1 FSR_SIL=1 FSR_STILL=1 FSR_EDGEFIELD=1 FSR_LIGHT=1 FSR_LIGHTZ=1 \
   FSR_SLIDE=1 FSR_STILLFIELD=1 FSR_STILLLAND=3 FSR_WAIT=1 FSR_GATE=1 FSR_CUT=1 FSR_BARRIER=lean \
   FSR_PXLIGHT=1 FSR_PREVZ=6 FSR_PXBAND=1 FSR_OVCLEAN=1 FSR_PXSPLIT=1 FSR_HUDCOARSE=1 FSR_PLACE=1 \
-  FSR_PERF2=1 FSR_PERF3=1 FSR_CAP=pair \
+  FSR_PERF2=1 FSR_PERF3=1 FSR_CAP=pair FSR_STRADDLE=2 FSR_MVCHECK=1 FSR_RES_PCT=toggle \
   tools/fsr/build-test.sh             # the released build -> out/lpz_framegen_fsrtest.elf
 tools/fsr/docker-build.sh fi of up    # optional: every FSR pass alone -> out/fsr/, with a table of which ones fit
 ```
