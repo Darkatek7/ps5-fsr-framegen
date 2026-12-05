@@ -78,7 +78,9 @@ To remove it: take the payload out of the autoload list and delete `/data/lpz/`.
 This build runs FSR 3 and nothing else: LPZ's own interpolators, presets and sharpness are not in its menu.
 *Advanced settings* have the *Render resolution*: **50%** (1920x1080, as the release's config sets it) or **60%**
 (2304x1296). 50% gives the game more time per frame; 60% is sharper. A change is saved at once and applies at the next
-game start (close the game, wait 10 seconds, start it again; the menu shows "(next start)" until then). They also keep
+game start; the menu shows "(next start)" until then. Close the game once frame generation is on (see the guard files
+below) and wait about 20 seconds before starting it again: the payload's launcher sets the resolution only after the
+old game is gone, and a game started earlier runs without frame generation. They also keep
 LPZ's *Graphics* (*Performance*: lighter shadows and volumetrics; *Native*: as the game ships them), the latency
 setting and the shortcuts. The FPS counter is off in the release's config and can be turned on in the menu. The rest
 of the menu is LPZ's: see [`lpz/README.md`](lpz/README.md).

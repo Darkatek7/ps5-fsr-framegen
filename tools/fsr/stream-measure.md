@@ -6748,8 +6748,9 @@ which lift the game's 30 fps cap; ten-second means with frame generation on):
 | int27 | 50% | off | 33.3 to 33.7 | 4.7 to 16.6% | 6.6 to 7.3 | 58 to 60 in every inner second |
 
 Similar routes, not the same one. With frame generation off right after loading, the patched game took 22.7 / 27.4 ms at
-50% and 26.0 / 29.6 ms at 60%. Standing, int26r50's list was 5.9 ms. Every copy armed at t=36, every line in play all fresh,
-no failed check; in int27 the depth switch came at t=8 (`FSR reads 0x105dd80000 from now on ... the same words ... rebuilt
+50% and 26.0 / 29.6 ms at 60%. Standing, int26r50's list was 5.9 ms. Every copy armed at t=36 and no session had a failed
+check; lists without a fresh copy came in menus (pauses, the console's Create menu for the recordings), where the gate showed
+the current frame. In int27 the depth switch came at t=8 (`FSR reads 0x105dd80000 from now on ... the same words ... rebuilt
 ok=1`), and int27's session ended with a clean close at t=231. Nothing wrong was seen in the clips' frames at the vehicle at
 50%, but no capture judged them.
 
