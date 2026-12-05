@@ -29,7 +29,8 @@ fragments near the edge), and the optical flow stops at level 1 (the list takes 
 foliage). Not there: scene change detection, per-frame constants (near, field of view), FSR's HDR colour settings,
 the upscaler, and a cure for what stock FSR leaves at very fast turns (a step where the previous frame's sample
 leaves the screen, dashes beside near silhouettes, blocky patches at the edge the picture leaves through). In heavy
-scenes the game still falls below 30 frames a second (up to 36 ms a frame).
+scenes the game still falls below 30 frames a second at 60% (up to 37.5 ms a frame while driving); rendered at 50%
+(1920 x 1080, v0.4.0's config) it held 33.3 to 33.7 ms on one drive (run 100).
 
 The owner writes German: answer in German. Code, comments, commit messages and docs are English. That includes
 `lpz/`: its comments and its log, toast and generator strings were translated from upstream's Portuguese on
@@ -92,12 +93,14 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   `lpz/source/mihawk/rcas.bin`. It writes nothing under `lpz/`.
 - FSR on the console: `tools/fsr/build-test.sh` builds `out/lpz_framegen_fsrtest.elf`, LPZ with one more mode
   (`modo=fsrteste` with `preset=3` in the config) behind `-DLPZ_FSR`. Without that define the payloads are byte for
-  byte the normal build; keep it so. **The FSR build offers FSR 3 at 60% only** (2026-12-03, after the game crashed at
-  load with `res_pct=67` set in the menu): its menu ("FSR Menu") has no mode, preset, sharpness or resolution to
-  choose, `settings_load` pins `modo=fsrteste`, `preset=4`, `res_pct=60` and `lista_ib=0` whatever the file says
-  (each correction logged once in `mihawk.txt`, the file then written again), boot3 renders at 60% whatever the file
-  says, and its mode guard skips frame generation for one session instead of falling back to MihawkGen
-  (`menu_logic.h`, `fsr_cfg_pin`; host test `tools/lpz/test-menu.c`). Its menu is a panel of frosted glass
+  byte the normal build; keep it so. **The FSR build offers FSR 3 only, at 60% or, with `FSR_RES_PCT=toggle` (v0.4.0),
+  at 60% or 50%** (2026-12-03, after the game crashed at load with `res_pct=67` set in the menu): its menu ("FSR Menu")
+  has no mode, preset or sharpness to choose, and a resolution only in a toggle build (Advanced page, "Render resolution",
+  60% <-> 50%, written to the file at once, applied at the next game start); `settings_load` pins `modo=fsrteste`,
+  `preset=4`, `res_pct=60` (toggle: 50 or 60, anything else or nothing 60; `FSR_RES_PCT=50`: 50) and `lista_ib=0`
+  whatever the file says (each correction logged once in `mihawk.txt`, the file then written again), boot3 renders at
+  that size whatever else the file says (toggle: the file's 50 or 60), and its mode guard skips frame generation for one
+  session instead of falling back to MihawkGen (`menu_logic.h`, `fsr_cfg_pin`; host test `tools/lpz/test-menu.c`). Its menu is a panel of frosted glass
   (`lpz/source/mihawk/menu_glass.comp`: `menu_glass_down` averages the picture under the panel into a 56 x 48 image,
   `menu_glass` draws the panel from it with a cubic B-spline; built by `compile-glass.sh`, bound by `mklsfg.py` under
   `LSFG_FSRT` in place of `menu`; the normal build keeps `menu.bin`). In HDR upstream's `menu.comp` stores its text
@@ -274,7 +277,27 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   there. The lobe is narrower along the motion than the vector, so both samples land on sunlit road and agree, and the light
   rule stands down. A cure in the light rule ("st6") was tried and dropped: it harms a fence at 0.88 of its period a frame on
   foot. int24 is **v0.3.0** (the owner, 2026-12-04). "The plate's lower edge in a turn (FSR_STILLLAND)" in
-  stream-measure.md, with "On the console (run 97 ...)" and "The notch in the shadow's lobe" at its end. `FSR_PLACE=1` (with `FSR_SEQ=fg`, with `FSR_HUD=layer` also
+  stream-measure.md, with "On the console (run 97 ...)" and "The notch in the shadow's lobe" at its end.
+  `FSR_STRADDLE=1` or `2` (with `FSR_LIGHTZ=1 FSR_SLIDE=1` on int24's kernels; 2026-12-05; int25, int26): `ffx-straddle.patch`,
+  the light rule also where both samples are painted and agree but lie beyond a still shadow narrower than the vector (run
+  97's notch), gated by a second bit plane the mask writes behind hud_coarse's words (the dilated depth on one plane along
+  the entry's vector); 2 takes the term's moved test on the larger side, for the side mirror's shadow loop (notch3's mxa,
+  only `fi_interpolate` changes); capture stage `straddle`. int25 drove in run 99 (the notch at the mirror's lobe still
+  showed), int26 in run 100 (the owner: almost perfect); neither capture sibling ran. `FSR_WINX` (the capture window's left
+  render column). `FSR_MVCHECK=1` (with `FSR_GATE=1`; int25v): `mv_check.comp` counts the copy's samples that are NaN, Inf
+  or longer than 4000 render px (not the game's (-10000, -10000)) on every 8th texel, and `gate_copy[_cut]_mv` shows the
+  current frame from 52 of 46656 (36 of 32400 at 50%); ps5-mvfg's test (arctco's PR #153), reimplemented; `fsr: mvcheck:`
+  every 10 s; in run 100 never over the threshold (largest 5 of 46656, 4 of 32400). `FSR_RES_PCT=50` (int26r50): the game
+  rendered at 1920 x 1080, boot3, the injector and the sequence alike; images 170.4 MiB, the cut pinned at 256 MiB, render-pixel
+  thresholds not rescaled. `FSR_RES_PCT=toggle` (int27): both sequences in one payload (`restoggle.py`, each byte for byte
+  its own build's), the menu's row, and the injector runs the sequence for the TAA2U patch boot3 wrote (anything else: the
+  copy never arms); implies `FSR_DEPTH=hook` (at 50% FSR reads the depth the game hands its upscaler, the scan's other
+  candidate there; at 60% only said; still read at the flip). Host tests `tools/fsr/test-res.c`, `listlint.py --res`. On
+  the console (run 100, HDR, the owner driving): int26r50 and int27 at 50% armed at t=36, the list 5.7 to 7.3 ms; without
+  PS Patch System's unlock int27 at 50% held 33.3 to 33.7 ms a game frame where int26 at 60% took 33.4 to 37.5; int27's 60%
+  half and a switch in the menu not run, the 50% depth at the flip not captured. The console went down at int27's first
+  game start (below, "The console went down"). "The notch, integrated", "Invalid game vectors" and "The render resolution"
+  at stream-measure.md's end. `FSR_PLACE=1` (with `FSR_SEQ=fg`, with `FSR_HUD=layer` also
   `FSR_HUDPREV=1`; int19 is int18 plus it, built 2026-12-03, not run on the console): `pxl_place.comp` after `pxl_apply`.
   `pxl_place_mean` keeps the surface layer's light (a still vehicle's or character's own pixels left out) of the previous,
   current and generated frame per 4 x 4 and 16 x 16 block, in `pxl_mean`'s memory; `pxl_place` relights FSR's picture with
@@ -305,7 +328,8 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   `FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy FSR_HUD=layer FSR_DM=1 FSR_BORDER=repair FSR_OF=lite`; v0.2.0 (h10) adds
   `FSR_HUDPREV=1 FSR_HUDFALL=1 FSR_SIL=1`; v0.3.0 (int24) adds `FSR_STILL=1 FSR_EDGEFIELD=1 FSR_LIGHT=1 FSR_LIGHTZ=1
   FSR_SLIDE=1 FSR_STILLFIELD=1 FSR_STILLLAND=3 FSR_WAIT=1 FSR_GATE=1 FSR_CUT=1 FSR_BARRIER=lean FSR_PXLIGHT=1 FSR_PREVZ=6
-  FSR_PXBAND=1 FSR_OVCLEAN=1 FSR_PXSPLIT=1 FSR_HUDCOARSE=1 FSR_PLACE=1 FSR_PERF2=1 FSR_PERF3=1 FSR_CAP=pair`. Every test build ends with `listlint.py`, which rebuilds
+  FSR_PXBAND=1 FSR_OVCLEAN=1 FSR_PXSPLIT=1 FSR_HUDCOARSE=1 FSR_PLACE=1 FSR_PERF2=1 FSR_PERF3=1 FSR_CAP=pair`; v0.4.0 (int27)
+  adds `FSR_STRADDLE=2 FSR_MVCHECK=1 FSR_RES_PCT=toggle` (and so `FSR_DEPTH=hook`). Every test build ends with `listlint.py`, which rebuilds
   the per-frame lists with the injector's own builder on the PC and checks packet framing, every address and every
   pass's descriptors against its kernel, and every hazard between two passes against the barriers between them
   (`--selftest`: 14 injected faults, 20 with `FSR_BARRIER=lean`). The default uses the original
@@ -1241,7 +1265,11 @@ Still open before anything useful runs:
     that fails. Still: as few closes a run as possible, and a session's last close followed by no payload. Since int18 the FSR
     build's launcher also waits until the old pid is gone from the kernel (ESRCH), then 5 s more, at most 120 s, and logs
     whether the old game was "exiting" or "gone" (`lpz/source/auto/gone.h`; not met on the console yet). Run 94 closed
-    int17g with its launcher killed first and sent int18 by hand about 90 s after the close: no fall.
+    int17g with its launcher killed first and sent int18 by hand about 90 s after the close: no fall. **A fall of
+    another kind** (run 100, 2026-12-05, int27): sent to a freshly restarted console with no game closed before, it went
+    down at the game's logo on the first start, after boot3 had finished and the injector had been spawned; nothing of
+    the injector reached the disk (`out/keep/run100/crash-int27/README.txt`). Cause not known; the owner suspects
+    Moonlight streaming (ProsperoSunshine on the console) running at the time, not shown. The second start ran.
 - **GPU time in heavier scenes.** In the marker run's scene (night, a house with a deck, cutscene cameras) the
   game no longer held 33.3 ms with the `fg` list's 7 ms: 34 to 37 ms on average and 43 to 90% of its frames late,
   from before the first marker was armed. The c4 run at the same house by day: 33.3 ms and 0 to 3% late before

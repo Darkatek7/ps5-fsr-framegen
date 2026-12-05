@@ -6630,3 +6630,136 @@ On the drives the plate, the ring, the band and the lowest third stay the same b
   bound would rest on one pickup and one synthetic scene, so it is not built.
 
 **Decision (the owner, 2026-12-04).** int24 is released as v0.3.0 with the notch as a known limit.
+
+## The notch, integrated (FSR_STRADDLE=1 and 2, int25 and int26; runs 99 and 100)
+
+2026-12-04 evening to 2026-12-05. The notch of run 97 (above) wants the light rule to act where both samples are painted
+and agree, which st6 did and harmed fences with. The phase-1 work (`out/keep/run99/notch2/REPORT.md`) found the separating
+test in the depth: not the ratio of the depth here to the field entry's (the cure needs |ln| up to 0.15 to 0.2, and at
+that bound 31 to 100% of the fences' harm passes), but whether the dilated depth lies on one plane along the entry's
+vector. The largest distance of the device depth from the chord d(t - h) to d(t + h), at 2K - 1 inner points, relative to
+d(t): at K = 4 the drives' cure pixels sit at a p50 of 0.001, h61's harm at a p10 of 0.30.
+
+**FSR_STRADDLE=1** (int25; `ffx-straddle.patch`, variant "g6"): st6's straddle term, gated by a second bit plane that
+`fi_disocclusion_mask` writes. A bit is set where the field entry is valid and not inpainted, FSR_LIGHTZ's bit is set, the
+dilated depth is above 0, both ends of the segment are on screen and the segment's deviation is at most 0.01 of d(t) at
+K = 4; then an AND over cells of 1 x 2 texels. The plane lies behind hud_coarse's words in the light buffer (one word per
+8 x 8 render texels; at 3840 x 2160 / 2304 x 1296 words 136256 to 182912 of F2[0]'s 196608), every word written every
+list, so no clear and no binding more. Where the bit is clear the picture is int24's bit for bit.
+
+| scene (against int24) | st6 | g6 |
+|---|---|---|
+| run 62 drives 1 to 6, notch blocks (int24 1320 / 83 / 130 / 126 / 120 / 80) | 1319 / 26 / 107 / 73 / 110 / 80 | 1320 / 26 / 107 / 73 / 110 / 80 |
+| h61, sh61, pole61, wz11 to 13 (fences), worse | harm | 0 / 0 |
+| wz11k9, wz13k9 (held out), worse > 24 | 1048, 973 | 0 / 0 |
+| synthetic diagonal car / bike / truck / boat, better > 24 | 819 / 969 / 701 / 754 | 646 / 619 / 680 / 555, none worse > 24 |
+| run 69 on foot, changed > 8 / > 24 (no truth): sky-l1, water-1, railing-2 | 222/93, 202/58, 297/148 | 57/3, 27/7, 3/0 |
+
+"None worse" is not met on every scene with a truth (h90 6 pixels worse > 8, bike-diag-sx 8, tri-d03 16 / 5). On the
+lab's tri scenes all of the cure lies inside the minimap box, so the cure's evidence is drives 2 to 5 (one pickup) and the
+synthetic vehicles. The two kernels change (`fi_disocclusion_mask_atlas_dm_sil_still_lightz_prevzk_nd_straddle`,
+`fi_interpolate_atlas_hudfall_lightz_slide_hc_straddle`), with the same bindings; their SPIR-V equals phase 1's, and int24
+rebuilt with the integrated tools is int24 byte for byte. Static estimate +0.1 to 0.25 ms a list, not measured. Capture
+stage `straddle` (the plane's words the window determines); int25m's window 768 x 192 at render row 840.
+
+**int25 on the console** (run 99, HDR, the owner driving, about four minutes; `out/keep/run99/console/NOTES.md`): armed at
+t=66, no failed check, a clean close; the list 6.86 to 7.65 ms (ten-second means), the game 35.0 and 36.9 ms a frame. The
+owner: the notch still shows. run 97's detector on his clip `k1`: 17.0 events a second (int24 in run 97: 21.3), and 7 of 12
+random events are a light stripe cut into the side mirror's shadow lobe beside the cab.
+
+**The cause** (`out/keep/run99/notch3/REPORT.md`): g6's "moved" test takes the smaller of its two sides, the pixel's
+previous place a whole vector away and its next place. At a shadow with parts a whole vector apart (the mirror's loop
+beside the cab's shadow), one side always lands in shadow at both ends and reads 0, and the term is zeroed. On k1's own
+frames (PQ codes as light), where the term exceeds 0.2, that test zeroes 49% of the shadow pixels and 100% of the lit ones. Run 62's drives hold no such loop; a
+synthetic loop shaped like k1's (m80) reproduces it.
+
+**FSR_STRADDLE=2** (int26; notch3's "mxa"): the larger side, unless the other side changed the opposite way by more than
+0.1 (FSR_LIGHT's margin). Only `fi_interpolate` changes (`..._straddle2`, 9 instructions more inside the moved test's
+branch). Loop box pixels over 24 codes: m80 4165 -> 969 (int24 5038), at a contrast matched to the console's block light
+(SHADOW 0.65) 4821 -> 2587; held out m110 4237 -> 1314 (mx), mdrv 1995 -> 1061 (mx). About half of the loop at the
+console's contrast: the 16 x 16 block light flattens 26-pixel arms. Its cost is specks on foot at fast turns, changes
+against int24 without a truth, > 8 / > 24 codes: sky-r2 163 / 79 (a palm trunk's base), water-1 167 / 67, railing-1 129 /
+24. FSR_WINX (the capture window's left render column) puts int26m's window (576 x 256 at render 1344, 768) on k1's loop.
+
+**int26 on the console** (run 100, HDR, the owner driving; `out/keep/run99/res1080/console-NOTES.md`): armed at t=36, no
+failed check. The owner, with PS Patch System's frame-rate unlock and 120 Hz output on: "almost perfect", only the game
+"at times clearly under 30 fps". Neither int25m nor int26m was run, so the plane and the straddle kernels are not judged
+against the PC on a console capture, and int25's own cost against int24 is still not measured.
+
+## Invalid game vectors (FSR_MVCHECK=1, int25v)
+
+ps5-mvfg saw the game's motion vector texture overwritten by its 1080p HUD target in every frame with the HUD up at a
+render size of exactly 1920 x 1080, and at 1116p with the weapon wheel and hits (arctco's PR #153 to ps5-mvfg, then its
+commit 6855168: `fi_mv_prep.comp`, `mvfg.comp` pass 0, `docs/fsr3.md`). Not seen here at 2304 x 1296. `mv_check.comp`
+reimplements the test on the early copy FSR reads: one pass right before `fi_reconstruct_and_dilate`, 16 groups of 256
+threads, every 8th texel at the cell's centre (288 x 162 = 46656 samples; 240 x 135 = 32400 at 50%). A sample is invalid
+where either half is NaN or Inf or the vector is longer than 4000 render px; exactly (-10000, -10000), the game's own
+marker in letterbox bars, is not counted. NaN and Inf count, unlike ps5-mvfg since 6855168 (PSSR on a PS5 Pro writes NaN
+in normal frames; the base PS5's fallback upscaler wrote none in nine SDR and three HDR captures here). Each group
+overwrites one word at `FSR_CP_MVCHECK` (no atomics, no clear). `gate_copy[_cut]_mv` sums them after FSR's passes and shows
+the current frame, bit for bit, from 52 samples (36 at 50%: ps5-mvfg's 64 of its 320 x 180 cells, the same share); it
+counts those lists and keeps the largest count, and the injector prints `fsr: mvcheck:` every 10 s. +29 words and one pass
+a list, no image, no barrier.
+
+On the console (run 100) no list reached the threshold, standing, driving and with the HUD up: the largest count of a list
+1 to 5 of 46656 at 60% (int26), 2 to 4 of 32400 at 50% (int26r50, int27). So the copy taken right after the upscaler call
+is not the HUD target at 1920 x 1080 either.
+
+## The render resolution: 50% and the menu's toggle (FSR_RES_PCT, FSR_DEPTH=hook; run 100)
+
+2026-12-05. The owner on int26 at 60%: almost perfect, but the game at times clearly under 30 frames a second. A 50% render
+size (1920 x 1080) takes work from the game, not from the list. Research and implementation: `out/keep/run99/res1080/`
+(RESEARCH.md, REPORT.txt), `out/keep/run100/int27/REPORT.txt`; the console's notes in
+`out/keep/run99/res1080/console-NOTES.md`.
+
+**FSR_RES_PCT=50** (int26r50): `-DFSR_RES_PCT=50` to all three payloads and to the sequence. boot3 patches TAA2U::Update to
+0.5 whatever the config says, the injector pins `res_pct=50`, the menu shows "50% (fixed)". The render-size side (the copy,
+the render-size images, the constants, the group counts) is built for 1920 x 1080; the optical flow and the display-size
+passes are unchanged. Images 170.4 MiB (60%: 204.2), sequence 174 MiB, the pool cut pinned at 256 MiB. Thresholds in render
+pixels are not rescaled: at 50% each covers 1.2 times the display distance it covers at 60%. On the PC, run 62's six drives
+resampled to 1080p next to the 60% chain: no NaN or Inf, the same scene, 0.36 to 2.03 codes mean difference (drive-1's
+foliage the most).
+
+**The depth at 50%.** The scan's depth at 50% was 0xfb6fdb0000 (1920 x 1080), while the game hands its upscaler
+0x105dd80000, also 1920 x 1080 and the scan's other candidate; at 60% the two are the same texture. **FSR_DEPTH=hook**
+(int27): once a second the injector compares the upscaler's depth descriptor with the scan's choice; at 50%, after 3 s of
+calls with the same descriptor, FSR switches to the scan's 32_FLOAT candidate of the render size at the upscaler's base
+(tables and lists rebuilt, at most once in 30 s), and later scans prefer that base. At 60% it only says so. The depth is
+still read at the flip, not copied: whether 0x105dd80000 holds this frame's depth at the flip in HDR is not shown (int27m's
+`dilate` capture would show it; not run).
+
+**FSR_RES_PCT=toggle** (int27, v0.4.0): both sequences in one payload, the 60% one exactly int26's and the 50% one exactly
+int26r50's (`restoggle.py` refuses two that differ in anything but their sizes). The FSR menu's Advanced page flips
+"Render resolution" between 60% and 50%; the config is written at once, and the size applies from the next game start,
+because boot3 patches it in before the game's first frame. boot3 takes 50 or 60 from the config, without the key 60, any
+other value 60 (logged). The injector reads TAA2U::Update's 18 bytes in the game before it asks for the sequence's memory
+and runs the sequence for exactly the patch boot3 wrote; anything else sets up the 60% sequence and never arms the copy, so
+frame generation stays off for that session. Not live: whether the game reallocates its render targets after a change of
+TAA2U's scale is not known.
+
+**On the console** (run 100, HDR, the owner driving; "patches" are PS Patch System's frame-rate unlock and 120 Hz output,
+which lift the game's 30 fps cap; ten-second means with frame generation on):
+
+| build | render | patches | game ms a frame | late | the list ms | new frames a second in the clips |
+|---|---|---|---|---|---|---|
+| int26r50 | 50% | on | 28.6 to 30.7 | 0 to 4.4% | 5.7 to 7.2 | 41 to 58 (120 Hz output) |
+| int26 | 60% | on | 31.4 to 35.9 | 28 to 89% | 6.3 to 8.5 | 34 to 52 |
+| int26 | 60% | off | 33.4 to 37.5 | 7 to 83% | 6.6 to 8.9 | 49 to 60, mostly 52 to 57 |
+| int27 | 50% | off | 33.3 to 33.7 | 4.7 to 16.6% | 6.6 to 7.3 | 58 to 60 in every inner second |
+
+Similar routes, not the same one. With frame generation off right after loading, the patched game took 22.7 / 27.4 ms at
+50% and 26.0 / 29.6 ms at 60%. Standing, int26r50's list was 5.9 ms. Every copy armed at t=36, every line in play all fresh,
+no failed check; in int27 the depth switch came at t=8 (`FSR reads 0x105dd80000 from now on ... the same words ... rebuilt
+ok=1`), and int27's session ended with a clean close at t=231. Nothing wrong was seen in the clips' frames at the vehicle at
+50%, but no capture judged them.
+
+**The fall at int27's first start.** int27 was sent to a freshly restarted console (only RemoteEye running, config
+`res_pct=50`); the launcher's boot3 finished (it saw the third buffer) and the injector was spawned, then the console went
+down at the game's logo, before anything of the injector reached the disk (`out/keep/run100/crash-int27/README.txt`). The
+cause is not known. int27's boot3 at 50% takes int26r50's path, which ran that morning. The owner asks whether Moonlight
+streaming (ProsperoSunshine on the console) was the cause; not shown either way. The second start, without streaming as far
+as known, ran. The kernel log at that start shows PS Patch System's patch server loading its PRX into the game even with its
+patches off.
+
+**Not shown:** int27's 60% half and a switch in the menu on the console; the depth at 50% at the flip; the owner's verdict
+on the shadow at 50%; check-hud's selftest and check-copy at 1080p; the render-pixel thresholds at 50%.
