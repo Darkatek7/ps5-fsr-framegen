@@ -29,10 +29,20 @@
  * as well where the newest copy's record has the reset byte (+0x3d) set: a camera cut. It counts those lists in a third
  * counter, which fsr_gate_report writes in the same line. The read-only probe below (fsr: cut:) stays: on the console
  * its count of calls with the byte set and the GPU's count of cut lists should agree.
+ *
+ * FSR_MVCHECK=1 (FSR_SEQ_MVCHECK in fsr_copy.h; nothing in the copy routine): mv_check.comp counts the copy's invalid
+ * vectors before FSR's passes read it (NaN, Inf, longer than 4000 render px, not the game's (-10000, -10000) marker; the
+ * idea is ps5-mvfg's), and the gate (gate_copy[_cut]_mv) shows the current frame where the count reaches FSR_MV_MIN. It
+ * counts those lists in a fourth counter and keeps the largest count of any list (tagged, so what the memory held at the
+ * start does not count) and its split; fsr_gate_report writes them in a line of their own, "fsr: mvcheck:", next to the
+ * gate's: a run of the console tells whether the game ever overwrites its vectors before the copy. Read only, as the rest.
  */
 #pragma once
 #if defined(FSR_CUT) && !defined(FSR_SEQ_CUT)
 #error "FSR_CUT=1: the copy routine keeps the reset byte, but the sequence's gate does not read it (no FSR_SEQ_CUT in fsr_copy.h)"
+#endif
+#if defined(FSR_SEQ_MVCHECK) && !defined(FSR_SEQ_GATE)
+#error "FSR_MVCHECK=1 is the gate's (FSR_GATE=1)"
 #endif
 #if defined(FSR_SEQ_CUT) && !defined(FSR_CUT)
 #error "the sequence's gate reads the reset byte (FSR_SEQ_CUT), but the copy routine does not keep it (build with FSR_CUT=1)"
@@ -114,6 +124,11 @@ static void fsr_cut_report(FILE *f) {
 #else
 #define FSR_GATE_NC 2
 #endif
+#ifdef FSR_SEQ_MVCHECK                   /* and FSR_MVCHECK=1's: the lists with invalid vectors, the largest count, its split
+                                          * (uphook.h, FSR_CP_GATE; the third word unused without FSR_CUT=1) */
+#undef FSR_GATE_NC
+#define FSR_GATE_NC 6
+#endif
 static struct { uint64_t at; uint32_t c[FSR_GATE_NC]; } g_gate;   /* the counters' address and their values at the last report */
 static void fsr_gate_report(pid_t pid, FILE *f) {
   fsr_cut_report(f);
@@ -133,6 +148,17 @@ static void fsr_gate_report(pid_t pid, FILE *f) {
             g_fg_hold > 0 ? "; frame generation held off (the copy not armed)" :
 #endif
             "");
+#ifdef FSR_SEQ_MVCHECK
+  if (g_gate.at == at) {                  /* the largest count is the GPU's own, over every list since the word got its tag */
+    char top[64] = "none";
+    if ((c[4] >> 16) == FSR_CP_MVTAG && (c[4] & 0xffffu))
+      snprintf(top, sizeof top, "%u (%u NaN or Inf, %u longer)", c[4] & 0xffffu, c[5] & 0xffffu, c[5] >> 16);
+    fprintf(f, "fsr: mvcheck: %u lists with invalid game vectors (%u or more of the copy's %u samples NaN, Inf or longer than "
+               "4000 render px): the current frame shown there; the largest count of a list so far: %s\n",
+            c[3] - g_gate.c[3], FSR_MV_MIN, FSR_MV_SAMPLES, top);
+  }
+  g_gate.c[3] = c[3];
+#endif
   g_gate.at = at; g_gate.c[0] = c[0]; g_gate.c[1] = c[1];
 #ifdef FSR_SEQ_CUT
   g_gate.c[2] = c[2];

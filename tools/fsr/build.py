@@ -47,7 +47,7 @@ the same with the hold's gate: <pass>_dm_sil_still2_hold and <pass>_atlas_dm_sil
 list's kept depth and vectors): <pass>_dm_sil[_still]_prevz and <pass>_atlas_dm_sil[_still]_prevz (FSR_PREVZ=2), and
 "fisil[still]pza" and "fisil[still]pzb" its tests one at a time (PC). "hc" is this directory's own GLSL kernels (*.comp), each <name>.* in
 the output, with its push constants, and the kernels of HC_VARIANTS: one of those sources again with a define
-(gate_copy_cut: gate_copy.comp with GATE_CUT, FSR_CUT=1). "filightzsnf<f>[r<r>]", "fihmflightzsnf<f>[r<r>]",
+(gate_copy_cut: gate_copy.comp with GATE_CUT, FSR_CUT=1; gate_copy[_cut]_mv: and GATE_MVCHECK, FSR_MVCHECK=1). "filightzsnf<f>[r<r>]", "fihmflightzsnf<f>[r<r>]",
 "fihflightzsnf<f>[r<r>]" and "hcnf" are FSR_NFILL's fills where neither frame is painted at a screen edge (ffx-nfill.patch, pxl_apply.comp's
 PXL_NFILL; NFILL_VARIANTS below), PC only so far. "filightzsmv", "fihmflightzsmv", "fihflightzsmv", "fihflightzsmvc",
 "fihmflightzsmvc" and "hcmv" are FSR_LIGHTMV's: FSR_SLIDE's slide and pxl_apply's step rule ramped in with the pixel's own
@@ -368,6 +368,9 @@ GROUPS['hc'] = dict(glsl=True, optional=True)             # tools/fsr/*.comp
 # hc: a kernel built from another one's source with defines (name -> source, defines); the source's own kernel is built
 # as before, without them
 HC_VARIANTS = {'gate_copy_cut': ('gate_copy.comp', ['-DGATE_CUT=1']),   # FSR_CUT=1: the gate also shows a camera cut
+               # FSR_MVCHECK=1: and a list whose copied vectors mv_check.comp found invalid (NaN, Inf, longer than 4000 px)
+               'gate_copy_mv': ('gate_copy.comp', ['-DGATE_MVCHECK=1']),
+               'gate_copy_cut_mv': ('gate_copy.comp', ['-DGATE_CUT=1', '-DGATE_MVCHECK=1']),
                'pxl_apply_hud': ('pxl_apply.comp', ['-DPXL_HUD=1']),   # FSR_PXLIGHT=1 with FSR_HUD=layer: HUD pixels left alone
                # FSR_PXBAND=1: the light per colour channel and pxl_apply's band rule at the edge one sample lies beyond
                'pxl_mean_rgb': ('pxl_mean.comp', ['-DPXL_RGB=1']),

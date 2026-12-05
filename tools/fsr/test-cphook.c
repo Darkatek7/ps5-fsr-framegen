@@ -18,6 +18,7 @@
  * the reset byte where the call had it and 32 appends later, in the same record, not; without it pad stays 0. In every
  * build: when the simulated GPU writes a block's tag, record n % 32 already holds that n (with FSR_CUT: and the qword),
  * the order the gate (gate_copy_cut) relies on. With -DFSR_FG_WAIT too: the gate's third counter in the report.
+ * With -DFSR_MVCHECK as well (FSR_MVCHECK=1, the sequence and the injector only): its report line ("fsr: mvcheck:").
  * The watch windows run in real time: a few minutes.
  * (tools/fsr/test-mkhook.c covers FSR_HOOK=marker, test-uphook.c FSR_HOOK=measure.)
  */
@@ -168,6 +169,11 @@ static uint32_t *gpu_ts(uint32_t *at, uint64_t a) {
 #define FSR_SEQ_GATE 1
 #ifdef FSR_CUT
 #define FSR_SEQ_CUT 1                            /* as sequence.py writes fsr_copy.h for FSR_CUT=1 */
+#endif
+#ifdef FSR_MVCHECK
+#define FSR_SEQ_MVCHECK 1                        /* as sequence.py writes fsr_copy.h for FSR_MVCHECK=1 */
+#define FSR_MV_MIN 52u
+#define FSR_MV_SAMPLES 46656u
 #endif
 static struct { int fg; } g_set = {1};
 #define FG_NAME "FSR Framegen"
@@ -629,6 +635,25 @@ static void test_wait(void) {
     MUST("fsr: gate: 300 lists ran the gate, 25 of them without a fresh copy: the current frame shown there\n");
 #endif
     const char *p = strstr(text, "fsr: gate:"); assert(p && !strstr(p + 1, "fsr: gate:")); }
+#ifdef FSR_MVCHECK
+  /* FSR_MVCHECK's line: the invalid lists as a difference (across the wrap), the largest count only with its tag, never
+   * written by the injector */
+  { uint32_t *c = (uint32_t *)(lp_img_addr(FSR_CP_CTL_IMG) + FSR_CP_GATE), keep[6];
+    memset(&g_gate, 0, sizeof g_gate);                                    /* a first read again: it sets the base */
+    c[3] = 0xfffffffeu; c[4] = 0xffffffffu; c[5] = 0x12345678u;          /* what the memory held: no tag */
+    FILE *lg = tmpfile(); assert(lg);
+    fsr_gate_report(1, lg); c[3] += 3; memcpy(keep, c, sizeof keep); fsr_gate_report(1, lg);
+    assert(!memcmp(keep, c, sizeof keep));                                /* read only */
+    c[4] = 70u | FSR_CP_MVTAG << 16; c[5] = 52u | 18u << 16; fsr_gate_report(1, lg);
+    rewind(lg); size_t len = fread(text, 1, sizeof text - 1, lg); text[len] = 0; fclose(lg);
+    MUST("fsr: mvcheck: 3 lists with invalid game vectors (52 or more of the copy's 46656 samples NaN, Inf or longer than "
+         "4000 render px): the current frame shown there; the largest count of a list so far: none\n");
+    MUST("fsr: mvcheck: 0 lists with invalid game vectors (52 or more of the copy's 46656 samples NaN, Inf or longer than "
+         "4000 render px): the current frame shown there; the largest count of a list so far: 70 (52 NaN or Inf, 18 longer)\n");
+    const char *p = strstr(text, "fsr: mvcheck:"); assert(p && strstr(p + 1, "fsr: mvcheck:") && !strstr(strstr(p + 1, "fsr: mvcheck:") + 1, "fsr: mvcheck:")); }
+  puts("PASS FSR_MVCHECK report: the invalid lists as a difference from the first read on (across the wrap), the largest count");
+  puts("     only with its tag (\"none\" before), the control area only read");
+#endif
 #ifdef FSR_CUT
   puts("PASS FSR_GATE report: the first read sets the base, the next one says the differences (across the counters' wrap),");
   puts("     FSR_CUT's third counter (the lists at a camera cut) in the same line");

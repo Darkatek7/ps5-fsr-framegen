@@ -26,6 +26,18 @@
 // The record looked at is the newest copy's, the n of the newest tag: it must hold that n, or nothing is cut (a record
 // not yet complete or 32 appends old). Its place is fixed by uphook.h's layout (tools/fsr/sequence.py and check-gate.py
 // assert it): no push dword is left. A third counter, at pc.count + 2, counts the lists cut so.
+// FSR_MVCHECK=1 (GATE_MVCHECK defined, alone or with GATE_CUT: build.py's HC_VARIANTS, out/fsr/gate_copy[_cut]_mv.*): a list
+// whose copy holds invalid vectors shows the current frame as well, as a list without a fresh copy does. mv_check.comp ran
+// on the copy before FSR's passes read it and left one word a group at FSR_CP_MVCHECK (NaN or Inf in the low half, longer
+// than 4000 render px in the high half; the idea is ps5-mvfg's, see there); their sum reaching MV_MIN is "invalid". MV_MIN
+// is ps5-mvfg's 64 scaled to this grid: its fi_resolve.comp falls back at 64 of the 320 x 180 cells fi_mv_prep.comp counts
+// (every 4th of 1280 x 720 in x and y), 64 / 57600 of the screen; mv_check.comp samples 288 x 162 texels (every 8th of
+// 2304 x 1296), and 46656 * 64 / 57600 = 51.8, so 52. A stale list's copy image is the cleared one, zero vectors, count 0.
+// The place of the words, their number, MV_MIN and the tag are compile-time constants (no push dword is left), asserted
+// against uphook.h and tools/fsr/sequence.py's grid by sequence.py and check-gate.py. Lane 0 counts the invalid lists at
+// pc.count + 3 and keeps the largest sum of any list at pc.count + 4 (the sum | MV_TAG << 16: memory that never held the
+// tag counts as 0, so whatever the area held at the start is not taken for a count) with that list's words' sum (NaN or
+// Inf | long << 16) at pc.count + 5; the injector reports them every 10 s (gateinject.h). It never writes them.
 #extension GL_EXT_samplerless_texture_functions : require
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(binding = 0) uniform texture2D cur;
@@ -39,6 +51,16 @@ const uint REC_RESET = 11u;                          // the dword of pad[0] (rec
 bool at_cut(uint n) {                                // the newest copy's record is complete and has the reset byte set
 	uint r = REC + (n % NREC) * REC_DWORDS;
 	return n != 0u && ctl.w[r] == n && ((ctl.w[r + REC_RESET] >> 8) & 0xffu) != 0u;
+}
+#endif
+#ifdef GATE_MVCHECK
+const uint MV = 6288u, MV_GROUPS = 16u;   // uphook.h: FSR_CP_MVCHECK / 4 (0x6240 / 4), FSR_CP_MVGROUPS
+const uint MV_MIN = 52u;                  // invalid samples of mv_check.comp's 288 x 162 that make a list's vectors invalid
+const uint MV_TAG = 0x4d56u;              // uphook.h: FSR_CP_MVTAG, the high half of the largest count's word
+uint mv_words() {                         // the groups' words added up: NaN or Inf | long << 16
+	uint s = 0u;
+	for (uint g = 0u; g < MV_GROUPS; g++) s += ctl.w[MV + g];
+	return s;
 }
 #endif
 
@@ -58,13 +80,28 @@ void main() {
 #else
 	bool fresh = newest(pc.tags, pc.stride) > newest(pc.cleared, 2u);
 #endif
+#ifdef GATE_MVCHECK
+	uint mv = mv_words(), bad = (mv & 0xffffu) + (mv >> 16);
+	bool invalid = bad >= MV_MIN;
+#endif
 	if (gl_WorkGroupID.x == 0u && gl_WorkGroupID.y == 0u && gl_LocalInvocationID.x == 0u && gl_LocalInvocationID.y == 0u) {   // no TG_SIZE
 		ctl.w[pc.count] = ctl.w[pc.count] + 1u;
 		if (!fresh) ctl.w[pc.count + 1u] = ctl.w[pc.count + 1u] + 1u;
 #ifdef GATE_CUT
 		if (cut) ctl.w[pc.count + 2u] = ctl.w[pc.count + 2u] + 1u;
 #endif
+#ifdef GATE_MVCHECK
+		if (invalid) ctl.w[pc.count + 3u] = ctl.w[pc.count + 3u] + 1u;
+		uint top = ctl.w[pc.count + 4u];
+		if (bad > ((top >> 16) == MV_TAG ? top & 0xffffu : 0u)) {
+			ctl.w[pc.count + 4u] = bad | MV_TAG << 16;
+			ctl.w[pc.count + 5u] = mv;
+		}
+#endif
 	}
+#ifdef GATE_MVCHECK
+	fresh = fresh && !invalid;            // from here on as a list without a fresh copy (the counters above told the two apart)
+#endif
 #ifdef GATE_CUT
 	if (fresh && !cut) return;
 #else

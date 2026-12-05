@@ -130,7 +130,15 @@ _Static_assert(sizeof(struct fsr_mk_rec) == 32 && FSR_MK_REC + FSR_MK_SLOTS * 32
 #define FSR_CP_FRESH   0x6040ULL         /* struct fsr_cp_fresh[6]: list k * 3 + h when it began */
 #define FSR_CP_GATE    0x6200ULL         /* uint32_t[2], FSR_GATE=1: lists the gate pass ran in, and those it showed the current
                                           * frame in (tools/fsr/gate_copy.comp counts them; upward from what the memory held);
-                                          * FSR_CUT=1: a third, the lists it showed the current frame in at a camera cut */
+                                          * FSR_CUT=1: a third, the lists it showed the current frame in at a camera cut;
+                                          * FSR_MVCHECK=1: a fourth, the lists whose copy held invalid vectors (shown as the
+                                          * current frame), a fifth, the largest invalid count of any list | FSR_CP_MVTAG << 16
+                                          * (0 while the high half is not the tag), a sixth, that list's count split
+                                          * (NaN or Inf | longer than 4000 px << 16); the third stays unused without FSR_CUT */
+#define FSR_CP_MVCHECK 0x6240ULL         /* uint32_t[FSR_CP_MVGROUPS], FSR_MVCHECK=1: each group of tools/fsr/mv_check.comp writes
+                                          * its count of this list's invalid samples of the copy (NaN or Inf | long << 16) */
+#define FSR_CP_MVGROUPS 16u
+#define FSR_CP_MVTAG   0x4d56u           /* "MV": gate_copy.comp's mark of a valid largest count (FSR_CP_GATE + 16) */
 #define FSR_CP_MAXW    1024u             /* words of a block at most */
 #define FSR_CP_MARGIN  1024u             /* dwords left free beyond the block and the game's reserved words */
 #define FSR_CP_NPATCH  4u                /* positions in a block that receive n */
@@ -150,6 +158,8 @@ struct fsr_cp_fresh { uint64_t cleared[FSR_CP_NSLOT], now[FSR_CP_NSLOT], clock, 
 _Static_assert(sizeof(struct fsr_cp_fresh) == 64 && FSR_CP_END <= FSR_CP_CLEARED && FSR_CP_CLEARED + 16 <= FSR_CP_FRESH &&
                FSR_CP_FRESH + 6 * 64 <= 0x10000, "the fresh records lie in the control area's image, behind what the routine bounds");
 _Static_assert(FSR_CP_FRESH + 6 * 64 <= FSR_CP_GATE && FSR_CP_GATE + 12 <= 0x10000, "the gate's counters: behind the fresh records");
+_Static_assert(FSR_CP_GATE + 24 <= FSR_CP_MVCHECK && FSR_CP_MVCHECK % 16 == 0 && FSR_CP_MVCHECK + 4 * FSR_CP_MVGROUPS <= 0x10000,
+               "FSR_MVCHECK's words: behind the gate's six counters, 16-byte aligned (gate_copy.comp loads them four at a time)");
 struct fsr_cp {
   uint64_t va, ctl;                      /* LPZ's allocation (mh_state.va) and the control area in it; va 0: no appends */
   uint32_t nwords, armed, kill, n;       /* words of every slot's block; appends still allowed; kill != 0: pass-through; appends made */

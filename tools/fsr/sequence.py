@@ -324,6 +324,12 @@ assert not GATE or CLEAR, 'FSR_GATE=1 needs FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy
 CUT = os.environ.get('FSR_CUT', '') not in ('', '0')      # FSR_CUT=1: the gate shows the current frame at a camera cut too
 assert os.environ.get('FSR_CUT', '') in ('', '0', '1'), 'FSR_CUT: 1, 0 or nothing'
 assert not CUT or GATE, 'FSR_CUT=1 needs FSR_GATE=1'
+# FSR_MVCHECK=1 (with FSR_GATE=1): mv_check.comp counts the copy's invalid vectors (NaN, Inf, longer than 4000 render px; the
+# game's (-10000, -10000) marker not) before FSR's passes read it, and the gate (gate_copy[_cut]_mv) shows the current frame
+# where the count reaches its threshold; the idea is ps5-mvfg's (fi_mv_prep.comp), mv_check.comp says what is taken
+MVCHECK = os.environ.get('FSR_MVCHECK', '') not in ('', '0')
+assert os.environ.get('FSR_MVCHECK', '') in ('', '0', '1'), 'FSR_MVCHECK: 1, 0 or nothing'
+assert not MVCHECK or GATE, 'FSR_MVCHECK=1 needs FSR_GATE=1'
 PLACE = os.environ.get('FSR_PLACE', '') not in ('', '0')  # FSR_PLACE=1: the light of the place below a still vehicle (pxl_place.comp)
 assert os.environ.get('FSR_PLACE', '') in ('', '0', '1'), 'FSR_PLACE: 1, 0 or nothing'
 assert not PLACE or SEQ == 'fg', 'FSR_PLACE=1 needs FSR_SEQ=fg'
@@ -1042,6 +1048,40 @@ else:
         if PREVZH:                                         # FSR_PREVZ=4, 5: the kept images exist before the mask that reads them
             KW, KH = cd(RW, 2), cd(RH, 2)
             KEPT = [IMG(KW, KH, FMT_RGBA16F) for _ in range(3)]
+        MVCHECK_INFO = None
+        if MVCHECK:
+            # FSR_MVCHECK=1: one pass before FSR's first (fi_reconstruct_and_dilate reads the copy through its alias), on copy
+            # image 0 itself, bound raw as a storage buffer (the RG16F texels' bits, as vg_clear binds it at the list's end): a
+            # grid of one texel in MV_STEP x MV_STEP, MV_GROUPS groups of 256 threads, each group's count of invalid samples
+            # into its word at FSR_CP_MVCHECK. It writes nothing FSR's passes read; the gate reads the words after them. The
+            # words' place, their number and the threshold are constants in gate_copy.comp (GATE_MVCHECK): checked here.
+            import re
+            uh = open(os.path.join(os.path.dirname(os.path.abspath(FSRT)), 'uphook.h')).read()
+            mcp = {k: int(v, 0) for k, v in re.findall(r'#define\s+(FSR_CP_\w+)\s+(0x[0-9a-fA-F]+|\d+)(?:ULL|u)?\b', uh)}
+            MV_STEP, MV_GROUPS, MV_LIMIT = 8, mcp['FSR_CP_MVGROUPS'], 4000.0
+            MV_GW, MV_GH = RW // MV_STEP, RH // MV_STEP   # 288 x 162 at 2304 x 1296: the cells' centres all inside the image
+            MV_SAMPLES = MV_GW * MV_GH
+            # ps5-mvfg's threshold, 64 of the 320 x 180 cells fi_mv_prep.comp counts, as the same part of the screen here
+            MV_MIN = round(64 * MV_SAMPLES / (320 * 180))
+            assert MV_SAMPLES < 1 << 16, 'mv_check.comp: a half of a word holds the count'
+            gsrc = open(os.path.join(os.path.dirname(os.path.abspath(FSRT)), 'gate_copy.comp')).read()
+            gm = re.search(r'const uint MV = (\d+)u, MV_GROUPS = (\d+)u;.*\n.*const uint MV_MIN = (\d+)u;.*\n.*const uint MV_TAG = (0x[0-9a-f]+)u;', gsrc)
+            assert gm and (int(gm.group(1)), int(gm.group(2)), int(gm.group(3)), int(gm.group(4), 16)) == \
+                (mcp['FSR_CP_MVCHECK'] // 4, MV_GROUPS, MV_MIN, mcp['FSR_CP_MVTAG']), \
+                ('gate_copy.comp (GATE_MVCHECK) has other constants than uphook.h and this grid', gm and gm.groups(), MV_MIN)
+            mj = json.load(open(os.path.join(FSR_DIR, 'mv_check.json')))
+            assert not mj['rejected'] and mj['push_bytes'] == 24 and [b['kind'] for b in mj['bindings']] == ['buffer', 'buffer'] and \
+                mj['local_size'] == [256, 1, 1], (mj['rejected'], mj['push_bytes'], mj['local_size'])
+            EXTRA['fsr_mv_check'] = (6, [b['vk'] for b in mj['bindings']])
+            cpi = images[CP_IMG[0]]
+            assert cpi['sw'] == 0 and (cpi['w'], cpi['h']) == (RW, RH) and BPP[cpi['fmt']] == 4, 'copy image 0: linear, one dword a texel'
+            MV_PASS = len(passes)
+            passes.append(dict(k=K('fsr_mv_check'), gx=MV_GROUPS, gy=1, binds=[('B', CP_IMG[0]), ('B', CP_CTL)], mode=2,
+                               push=[MV_GW | MV_GH << 16, cpi['w'], MV_STEP, MV_GROUPS, mcp['FSR_CP_MVCHECK'] // 4,
+                                     struct.unpack('<I', struct.pack('<f', MV_LIMIT * MV_LIMIT))[0]]))
+            MVCHECK_INFO = dict(pass_index=MV_PASS, kernel='mv_check', words=mcp['FSR_CP_MVCHECK'], groups=MV_GROUPS, grid=[MV_GW, MV_GH],
+                                step=MV_STEP, samples=MV_SAMPLES, min=MV_MIN, limit=MV_LIMIT, marker='0xf0e2f0e2, (-10000, -10000): not counted',
+                                word='NaN or Inf | longer than the limit << 16', counters=dict(invalid=3, largest=4, split=5), tag=mcp['FSR_CP_MVTAG'])
         pending, BY_LABEL = [], {}
         for e in rec.passes:
             if e['name'] == 'clear':
@@ -1133,7 +1173,7 @@ else:
             assert not CUT or (cp['FSR_CP_REC'] == 0 and cp['FSR_CP_NREC'] == 32 and re.search(
                 r'struct fsr_cp_rec \{[^}]*uint32_t n, hist;[^}]*uint64_t flips, ctx, up;[^}]*uint32_t at, flags;[^}]*uint64_t pad\[3\];', uh)), \
                 'gate_copy.comp (GATE_CUT) reads record n % 32 at FSR_CP_REC + 64 n, its pad[0] at +40 (uphook.h changed)'
-            GATE_K = 'gate_copy_cut' if CUT else 'gate_copy'
+            GATE_K = ('gate_copy_cut' if CUT else 'gate_copy') + ('_mv' if MVCHECK else '')   # FSR_MVCHECK=1: GATE_MVCHECK too
             gj = json.load(open(os.path.join(FSR_DIR, GATE_K + '.json')))
             assert not gj['rejected'] and gj['push_bytes'] == 24 and [b['kind'] for b in gj['bindings']] == ['texture', 'image', 'buffer'], (gj['rejected'], gj['push_bytes'])
             EXTRA['fsr_' + GATE_K] = (6, [b['vk'] for b in gj['bindings']])
@@ -1145,6 +1185,8 @@ else:
                         '#define FSR_SEQ_GATE 1\n' % GATE_PASS)
                 if CUT: f.write('/* FSR_CUT=1: and so does a list whose newest copy is of a camera cut (gate_copy_cut, the routine\'s record) */\n'
                                 '#define FSR_SEQ_CUT 1\n')
+                if MVCHECK: f.write('/* FSR_MVCHECK=1: and so does a list whose copy holds invalid vectors (mv_check.comp, pass %d; %s) */\n'
+                                    '#define FSR_SEQ_MVCHECK 1\n#define FSR_MV_MIN %du\n#define FSR_MV_SAMPLES %du\n' % (MV_PASS, GATE_K, MV_MIN, MV_SAMPLES))
         # FSR_CAP=pair (stream-measure.md, "Which frames the history variants pair (d1)"): a list number kept on the GPU
         # (tools/fsr/pair_stamp.comp), one pass a history variant after its FSR passes, before the capture section: it
         # stamps PYR[h] with the list's number and records how many lists old the pyramid this list's flow reads as the
@@ -1415,6 +1457,7 @@ else:
         if CLEAR: INFO['copy']['clear_pass'] = len(passes) - 1
         if GATE: INFO['copy']['gate'] = dict(pass_index=GATE_PASS, counters=cp['FSR_CP_GATE'])   # FSR_GATE=1 (absent without it)
         if CUT: INFO['copy']['gate'].update(kernel=GATE_K, cut=True)   # FSR_CUT=1 (absent without it)
+        if MVCHECK: INFO['copy']['gate'].update(kernel=GATE_K, mvcheck=MVCHECK_INFO)   # FSR_MVCHECK=1 (absent without it)
         if COPYINFO: INFO['copy'].update(clear=CLEAR, auto=SELFARM)
         INFO['edge'] = 2 if EDGE else 0
         if SIL: INFO['sil'] = 1                          # FSR_SIL: fi_disocclusion_mask_atlas_dm_sil (absent without it)

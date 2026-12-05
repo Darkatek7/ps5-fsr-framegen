@@ -1,0 +1,65 @@
+#version 450
+// SPDX-License-Identifier: GPL-3.0-or-later
+// FSR_MVCHECK=1 of tools/fsr/sequence.py (with FSR_GATE=1): are the copied game vectors a vector field at all? ps5-mvfg
+// found the game's motion vector texture overwritten: by the 1080p HUD target in every frame with the HUD up at a render size
+// of exactly 1920 x 1080, and at 1116p only with the weapon wheel and hits; FSR's passes would take such garbage for motion.
+// Not seen at this build's 2304 x 1296 so far. The idea, and the rule, are ps5-mvfg's (GPL-3.0-or-later,
+// github.com/Swordpdf/ps5-mvfg: native/m3b3/fsr3/fi_mv_prep.comp and native/m3b3/mvfg.comp pass 0, docs/fsr3.md "What counts
+// as an overwritten motion-vector texture"; arctco's PR #153, then commit 6855168), reimplemented here on the copy FSR reads:
+// a sample is invalid where either half is NaN or Inf, or where the vector is longer than 4000 render pixels (the vectors are
+// in render pixels, motionVectorScale (1, 1)), except exactly (-10000, -10000), the game's own no-motion marker (ps5-mvfg:
+// cinematic letterbox bars; 0 to 47 texels, in sky, in this repository's captures). Legit motion reaches 400 to 700 px a
+// frame (ps5-mvfg, on a motorbike; up to 929 in this repository's HDR captures), so there is no lower bound. Unlike
+// fi_mv_prep since 6855168 NaN and Inf count: that commit stopped counting them because PSSR on a PS5 Pro writes NaN in
+// normal frames; the base PS5's fallback upscaler wrote none in any of this repository's captures (nine SDR, three HDR),
+// and an opaque RGBA8 target read as two halves is NaN in y.
+// This pass runs every list, before fi_reconstruct_and_dilate reads the copy, on the copy image itself (copy image 0, bound
+// raw as a storage buffer: the RG16F texels' bits, which rawmvf wrote into an RGBA8 linear image), on a grid of one texel in
+// pc.step x pc.step (the cell's centre). It writes nothing but its counts: each group one word in the copy's control area
+// (uphook.h: FSR_CP_MVCHECK + 4 g, FSR_CP_MVGROUPS of them), the invalid samples it saw, NaN or Inf in the low half and the
+// long ones in the high half (a grid of fewer than 65536 samples, sequence.py asserts it, so the halves of the groups' sum do
+// not carry into each other). gate_copy.comp (GATE_MVCHECK) adds the words up after FSR's passes and shows the current frame
+// where the sum reaches its threshold. No atomics and no clear: every group overwrites its own word in every list.
+// Each thread fetches B samples, pc.groups * 256 apart, before it tests any (independent loads in flight), then the group's
+// 256 counts are summed in LDS. Six push dwords, every one used (hud_window.comp says why): the grid (columns | rows << 16),
+// the copy image's row pitch in dwords, the grid step in texels, the number of groups the pass is started with (the
+// injector does not pass gl_NumWorkGroups), the dword of group 0's word in the control area, and the squared length bound
+// as float bits. Built by tools/fsr/build.py (group "hc") into out/fsr/mv_check.*.
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer Copy { uint w[]; } cp;
+layout(std430, binding = 1) writeonly buffer Control { uint w[]; } ctl;
+layout(push_constant) uniform Params { uint grid, pitch, step, groups, dst, limit2; } pc;
+
+const uint MARKER = 0xf0e2f0e2u;          // (-10000, -10000): two halves 0xf0e2 (sign, exponent 28, mantissa 226)
+const uint B = 4u;                        // samples a thread fetches before it tests them
+
+shared uint part[256];
+
+uint judge(uint v) {                      // 1: NaN or Inf in either half; 0x10000: longer than the bound; 0: a vector
+	if (v == MARKER) return 0u;
+	if ((v & 0x7c00u) == 0x7c00u || (v & 0x7c000000u) == 0x7c000000u) return 1u;
+	vec2 m = unpackHalf2x16(v);
+	return dot(m, m) > uintBitsToFloat(pc.limit2) ? 0x10000u : 0u;
+}
+
+void main() {
+	uint l = gl_LocalInvocationID.x;
+	uint gw = pc.grid & 0xffffu, n = gw * (pc.grid >> 16), stride = pc.groups * 256u, h = pc.step >> 1;
+	uint c = 0u;
+	for (uint i = gl_WorkGroupID.x * 256u + l; i < n; i += stride * B) {
+		uint v[B];
+		for (uint k = 0u; k < B; k++) {
+			uint j = min(i + k * stride, n - 1u), y = j / gw, x = j - y * gw;
+			uint w = cp.w[(y * pc.step + h) * pc.pitch + x * pc.step + h];
+			v[k] = i + k * stride < n ? w : 0u;
+		}
+		for (uint k = 0u; k < B; k++) c += judge(v[k]);
+	}
+	part[l] = c;
+	barrier();
+	for (uint s = 128u; s > 0u; s >>= 1) {
+		if (l < s) part[l] += part[l + s];
+		barrier();
+	}
+	if (l == 0u) ctl.w[pc.dst + gl_WorkGroupID.x] = part[0];
+}
