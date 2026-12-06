@@ -274,6 +274,16 @@ case "${FSR_LPZ13:-}" in
   '') ;;
   *) echo "FSR_LPZ13: 1 or nothing" >&2; exit 1 ;;
 esac
+# FSR_PADFIX=1 or 2 (int31, issue #1: the menu that never opens; lpz/source/mihawk/padfix.h): 1 a read-only controller line
+# in mihawk.txt and upstream's second shortcuts (L3+R3+Right the menu, L3+R3+Left on/off), 2 that and a hold that survives
+# single reads (pad_or taken and cleared at every read). All three payloads, as FSR_LPZ13; the injector only uses it.
+PADFIX_DEF=
+case "${FSR_PADFIX:-}" in
+  1|2) PADFIX_DEF=-DFSR_PADFIX=$FSR_PADFIX
+       test "${FSR_LPZ13:-}" = 1 || { echo "FSR_PADFIX needs FSR_LPZ13=1" >&2; exit 1; } ;;
+  '') ;;
+  *) echo "FSR_PADFIX: 1, 2 or nothing" >&2; exit 1 ;;
+esac
 rm -f "$ROOT/out/fsr/uphook.o" "$ROOT/out/fsr/uphook.elf" "$ROOT/out/fsr/uphook.bin" "$ROOT/out/fsr/uphook_bin.h" "$ROOT/out/fsr/fsr_copy.h"
 HUD_DEF=
 case "${FSR_HUD:-}" in
@@ -607,7 +617,7 @@ assert 0 < len(b) <= int(sys.argv[3], 16), 'uphook.bin: %d bytes, more than its 
 open(sys.argv[2], 'w').write('/* written by tools/fsr/build-test.sh from tools/fsr/uphook.c */\nstatic const unsigned char UPHOOK[%d] = {%s};\n' % (len(b), ','.join(map(str, b))))
 print('upscaler hook %d bytes' % len(b))
 " "$ROOT/out/fsr/uphook.bin" "$ROOT/out/fsr/uphook_bin.h" "$HOOK_MAX"
-EXTRA_CFLAGS="-DLPZ_FSR ${HOOK_DEF:+$HOOK_DEF }${CUT_DEF:+$CUT_DEF }${HUD_DEF:+$HUD_DEF }${PROF_DEF:+$PROF_DEF }${WAIT_DEF:+$WAIT_DEF }${BAR_DEF:+$BAR_DEF }${RES_DEF:+$RES_DEF }${RES_TOGGLE:+$RES_TOGGLE }${DEPTH_DEF:+$DEPTH_DEF }${LPZ13_DEF:+$LPZ13_DEF }-I$ROOT/out/fsr -I$ROOT/lpz/source/lsfg -I$ROOT/tools/fsr" "$ROOT/tools/docker-build.sh" > /dev/null
+EXTRA_CFLAGS="-DLPZ_FSR ${HOOK_DEF:+$HOOK_DEF }${CUT_DEF:+$CUT_DEF }${HUD_DEF:+$HUD_DEF }${PROF_DEF:+$PROF_DEF }${WAIT_DEF:+$WAIT_DEF }${BAR_DEF:+$BAR_DEF }${RES_DEF:+$RES_DEF }${RES_TOGGLE:+$RES_TOGGLE }${DEPTH_DEF:+$DEPTH_DEF }${LPZ13_DEF:+$LPZ13_DEF }${PADFIX_DEF:+$PADFIX_DEF }-I$ROOT/out/fsr -I$ROOT/lpz/source/lsfg -I$ROOT/tools/fsr" "$ROOT/tools/docker-build.sh" > /dev/null
 mv "$ROOT/out/lpz_framegen.elf" "$ROOT/out/lpz_framegen_fsrtest.elf"
 "$ROOT/tools/docker-build.sh" > /dev/null             # the normal build again, so out/lpz_*.elf are what they always are
 grep -q fsrteste "$ROOT/out/lpz_framegen_fsrtest.elf"

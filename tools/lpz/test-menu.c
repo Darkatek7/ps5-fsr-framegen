@@ -13,6 +13,13 @@
  * (FSR_LPZ13=1, int30: quick taps through the pad hook's pad_or, read and cleared only with the menu open, what was
  * pressed before it opened never a tap, a held button one press, a refused read or clear no taps; VI-Patch's 1080p in
  * the render resolution row, its message and its toast; and everything above as before)
+ *   cc -O2 -Wall -Wextra -Werror -DLPZ_FSR -DFSR_RES_TOGGLE -DFSR_LPZ13 -DFSR_PADFIX=1 tools/lpz/test-menu.c -lm -o /tmp/test-menu-pf1 && /tmp/test-menu-pf1
+ *   cc -O2 -Wall -Wextra -Werror -DLPZ_FSR -DFSR_RES_TOGGLE -DFSR_LPZ13 -DFSR_PADFIX=2 tools/lpz/test-menu.c -lm -o /tmp/test-menu-pf2 && /tmp/test-menu-pf2
+ * (FSR_PADFIX, int31, lpz/source/mihawk/padfix.h: the game's pad modelled read by read, one controller or a second, idle
+ * one read after it, before it or half a frame later, single reads without the buttons, presses one after another, loop
+ * stalls, the clear's race; upstream's second shortcuts, the family rule over all 81 config pairs and v1.1.0's values,
+ * the toasts' and the hint row's length, the masks, and the diagnostic line. With 1 the robust hold's cases are the
+ * failures it is there for, checked as such; with 2 they open once. The taps of FSR_LPZ13 as before.)
  * (/tmp/test-menu-fsr --ui <dir> writes the menu's text instead, for tools/lpz/menu-preview.py)
  * FSR build: crafted config files (the owner's res_pct=67 among them) come out as FSR 3 at 60% with lista_ib=0 and the
  * other keys kept, each correction logged once and the file written again; random button sequences (combinations,
@@ -38,16 +45,38 @@ static struct mh_state g_game_state;
 #ifdef FSR_LPZ13
 static int g_in_fail; static unsigned g_pad_writes;
 #endif
+#ifdef FSR_PADFIX
+static void hook(uint32_t st);   /* the pad hook's read (blob.c, mh_pad), below */
+static int g_race; static uint32_t g_race_st;   /* the next clear of pad_or lands inside a read of the hook: its store comes after */
+#endif
+#ifdef FSR_PADFIX
+static unsigned g_copyins;                      /* every write into the game */
+#endif
 static int kernel_proc_copyin(pid_t pid, const void *src, uint64_t addr, size_t len) {
   (void)pid;
+#ifdef FSR_PADFIX
+  g_copyins++;
+#endif
   if (addr < MH_STATE_ADDR || addr + len > MH_STATE_ADDR + sizeof g_game_state) { fprintf(stderr, "copyin outside the state\n"); exit(2); }
 #ifdef FSR_LPZ13
-  if (addr == MH_STATE_ADDR + __builtin_offsetof(struct mh_state, pad_or)) { if (g_in_fail) return -1; g_pad_writes++; }
+  if (addr == MH_STATE_ADDR + __builtin_offsetof(struct mh_state, pad_or)) { if (g_in_fail) return -1; g_pad_writes++;
+#ifdef FSR_PADFIX
+    if (g_race) { g_race = 0; hook(g_race_st); return 0; }   /* the hook loaded pad_or before the clear and stores after it */
+#endif
+  }
 #endif
   memcpy((uint8_t *)&g_game_state + (addr - MH_STATE_ADDR), src, len);
   return 0;
 }
 
+#ifdef FSR_PADFIX
+/* the game's import slot of scePadReadState, as the diagnostic reads it */
+static uint64_t g_slot;
+static uint64_t kernel_proc_getlong(pid_t pid, uint64_t addr) {
+  (void)pid; if (addr != MH_PAD_GOT) { fprintf(stderr, "getlong outside the pad slot\n"); exit(2); }
+  return g_slot;
+}
+#endif
 #ifdef FSR_LPZ13
 /* the pad words lpz_pad_read takes (pad_buttons, pad_seq, pad_or), read from the same struct; a refusal on request */
 static int g_out_fail;
@@ -90,6 +119,12 @@ static void reset(void) {   /* the injector's state at its start */
   g_hold_menu_ms = g_hold_fg_ms = g_repeat_ms = 0; g_combo_fired = 0;
 #ifdef LPZ_FSR
   memset(&g_fsr_cfg, 0, sizeof g_fsr_cfg); g_fsr_cfg_notes = 0; g_menu_defer = 0; g_menu_owed = 0;
+#endif
+#ifdef FSR_PADFIX   /* a fresh injector */
+  memset(&g_pf_rd, 0, sizeof g_pf_rd); memset(&g_pf, 0, sizeof g_pf);
+#if FSR_PADFIX >= 2
+  g_pf_seq = g_pf_word = 0; g_pf_init = g_pf_untrusted = g_pf_stale = 0; g_pf_seen_menu = g_pf_seen_fg = g_pf_seen_any = 0; g_pf_mute = 0; g_pf_prev_ms = 0;
+#endif
 #endif
 }
 /* loads a config as the injector does at its start: the log lines it writes, and whether the file was written again */
@@ -222,13 +257,15 @@ static void test_toggle(void) {
 #endif
 #endif
 
+static uint32_t rnd(void) { static uint64_t x = 0x9e3779b97f4a7c15ull; x ^= x << 13; x ^= x >> 7; x ^= x << 17; return (uint32_t)x; }
 #if defined(LPZ_FSR) && defined(FSR_LPZ13)
 /* ---- quick taps: one second of the injector's loop is 100 of these */
-static void pad(uint32_t down, uint32_t seen) { g_game_state.pad_buttons = down; g_game_state.pad_or |= down | seen; g_game_state.pad_seq++; }
+__attribute__((unused)) static void pad(uint32_t down, uint32_t seen) { g_game_state.pad_buttons = down; g_game_state.pad_or |= down | seen; g_game_state.pad_seq++; }
 static uint64_t g_ms = 10000;
-static uint32_t tick(void) {   /* as the main loop: read (and clear), then menu_tick */
+__attribute__((unused)) static uint32_t tick(void) {   /* as the main loop: read (and clear), then menu_tick */
   uint32_t b = 0; lpz_pad_read(1, &b); menu_tick(1, b, g_ms += 10, NULL); return b;
 }
+#if !defined(FSR_PADFIX) || FSR_PADFIX < 2   /* FSR_PADFIX=2 takes pad_or in play too: test_pf_menu has its taps */
 static void test_taps(void) {
   load("res_pct=60\n"); memset(&g_game_state, 0, sizeof g_game_state); g_taps = 0; g_taps_fresh = 0; g_out_fail = g_in_fail = 0;
   /* in play (menu closed): pad_or is neither taken nor written, whatever the player presses */
@@ -269,6 +306,7 @@ static void test_taps(void) {
   CHECK(g_pad_writes == w2 && g_taps == 0 && !g_taps_fresh);
   g_menu_open = 1; g_sel = 0; g_page = 0; tick(); CHECK(g_sel == 0 && g_page == 0 && g_game_state.pad_or == 0);
 }
+#endif
 #ifdef FSR_RES_TOGGLE
 static void test_vi_row(void) {
   /* the game renders at 50% by VI-Patch's 1080p (resinject.h sets g_res_boot and g_res_vi) and the config says 50 */
@@ -297,8 +335,334 @@ static void test_vi_row(void) {
 #endif
 #endif
 
+#if defined(LPZ_FSR) && defined(FSR_PADFIX)
+/* ---- FSR_PADFIX (padfix.h): the game's pad read by read */
+#define PF2 (FSR_PADFIX >= 2)
+#define MR (BT_L1 | BT_R1 | BT_RIGHT)
+#define FL (BT_L1 | BT_R1 | BT_LEFT)
+#define M3 (BT_L3 | BT_R3 | BT_RIGHT)
+#define F3 (BT_L3 | BT_R3 | BT_LEFT)
+#define PAD_ORIG 0x8009fb080ull                 /* the system's scePadReadState (run 103's log and the issue's) */
+#define PAD_MINE (MH_BLOB_ADDR + 0x1200)
+static void hook(uint32_t st) {                 /* blob.c's mh_pad, a read that succeeded */
+  struct mh_state *g = &g_game_state;
+  g->pad_rc = 0; g->pad_buttons = st; g->pad_or |= st; g->pad_seq++;
+  if (g->menu_open || (g->mask_c1 && (st & g->mask_c1) == g->mask_c1) || (g->mask_c2 && (st & g->mask_c2) == g->mask_c2)) g->pad_masked++;
+}
+static uint64_t g_t = 100000;                   /* the test's clock, ms */
+static int g_opens, g_fgs, g_steps;             /* the menu opened or closed, frame generation switched, the cursor moved */
+static char g_dl[1 << 16]; static size_t g_dln; /* the diagnostic's lines */
+static void ltick(void) {                       /* the injector's loop: a read, then the menu's tick */
+  int mo = g_menu_open, fg = g_set.fg, sel = g_sel;
+  uint32_t b = 0; lpz_pad_read(1, &b); menu_tick(1, b, g_t, NULL);
+  g_opens += mo != g_menu_open; g_fgs += fg != g_set.fg; g_steps += mo == g_menu_open && sel != g_sel;
+}
+static void dtick(void) {                       /* the main loop's once a second: the line when it is due */
+  char l[1024] = ""; FILE *f = fmemopen(l, sizeof l, "w"); lpz_pad_diag_tick(1, f, (int)(g_t / 1000), g_game_state.calls, g_t);
+  long w = ftell(f); fclose(f); l[w > 0 && w < (long)sizeof l ? w : 0] = 0;
+  size_t n = strlen(l); if (g_dln + n < sizeof g_dl) { memcpy(g_dl + g_dln, l, n + 1); g_dln += n; }
+}
+/* the game: a frame every `period` ms reads the real pad (`drop`: every drop-th of those reads nothing pressed), and with
+ * `second` 1 an idle pad right after it, 2 right before it, 3 half a frame later; the loop reads every 10 ms, except in
+ * the first `sect` ms of every second (its own work once a second) */
+static struct { uint32_t real; int second, drop, period, diag, sect; unsigned n; } G;
+static void ms(uint32_t n) {
+  while (n--) {
+    g_t++;
+    if (g_t % G.period == 0) {
+      g_game_state.calls++;
+      if (G.second == 2) hook(0);
+      hook(G.drop && ++G.n % G.drop == 0 ? 0 : G.real);
+      if (G.second == 1) hook(0);
+    }
+    if (G.second == 3 && g_t % G.period == (uint64_t)G.period / 2) hook(0);
+    if (g_t % 10 == 0 && !(G.sect && g_t % 1000 < (uint64_t)G.sect)) ltick();
+    if (G.diag && g_t % 1000 == 500) dtick();
+  }
+}
+static void hold(uint32_t st, uint32_t dur) { G.real = st; ms(dur); G.real = 0; ms(300); }
+static void pf_start(const char *cfg) {         /* a fresh injector over a game whose pad nobody touches, the menu closed */
+  load(cfg ? cfg : "res_pct=60\n"); memset(&g_game_state, 0, sizeof g_game_state);
+  g_game_state.mask_c1 = COMBOS[g_set.c_menu].mask; g_game_state.mask_c2 = COMBOS[g_set.c_fg].mask;   /* as main.c sets them */
+  g_taps = 0; g_taps_fresh = 0; g_out_fail = g_in_fail = 0; g_race = 0; g_slot = PAD_MINE;
+  memset(&G, 0, sizeof G); G.period = 33; g_dln = 0; g_dl[0] = 0;
+  g_t = (g_t / 1000 + 10) * 1000;
+  lpz_pad_diag_start(PAD_ORIG, PAD_MINE, 0, g_t);
+  ms(300); g_opens = g_fgs = g_steps = 0;
+}
+static long num_before(const char *l, const char *ph) {   /* the number right before the phrase in a line, or -1 */
+  const char *p = l ? strstr(l, ph) : NULL; if (!p) return -1;
+  while (p > l && p[-1] == ' ') p--;
+  const char *q = p; while (q > l && q[-1] >= '0' && q[-1] <= '9') q--;
+  return q < p ? atol(q) : -1;
+}
+static long num_after(const char *l, const char *ph) { const char *p = l ? strstr(l, ph) : NULL; return p ? atol(p + strlen(ph)) : -1; }
+static const char *line_with(const char *ph) {   /* the last diagnostic line holding the phrase */
+  static char l[1024]; const char *hit = NULL;
+  for (const char *p = g_dl; (p = strstr(p, ph)); p++) hit = p;
+  if (!hit) return NULL;
+  while (hit > g_dl && hit[-1] != '\n') hit--;
+  size_t n = strcspn(hit, "\n"); if (n >= sizeof l) n = sizeof l - 1; memcpy(l, hit, n); l[n] = 0; return l;
+}
+static int count_lines(const char *ph) { int n = 0; for (const char *p = g_dl; (p = strstr(p, ph)); p++) n++; return n; }
+
+/* upstream's second shortcuts, the family rule, the config, the texts, the masks */
+static void test_pf_combos(void) {
+  CHECK(NCOMBOS == 9 && COMBOS[7].mask == M3 && COMBOS[8].mask == F3 && !strcmp(COMBOS[7].name, "L3+R3+Right") && !strcmp(COMBOS[8].name, "L3+R3+Left"));
+  for (int i = 0; i < 7; i++) CHECK(COMBOS[i].mask & BT_L1 && pf_menu2(i) == M3 && pf_fg2(i) == F3);   /* v1.1.0's seven, in their places */
+  /* every pair a config can name: v1.1.0's own values (0 to 6) load as v1.1.0 loads them, the others by the family rule;
+   * the four shortcuts then never collide, and the file written holds what was loaded */
+  for (int m = -1; m <= 9; m++) for (int g = -1; g <= 9; g++) {
+    char t[96]; snprintf(t, sizeof t, "atalho_menu=%d\natalho_fg=%d\n", m, g); load(t);
+    int em = m >= 0 && m < 9 ? m : 0, eg = g >= 0 && g < 9 ? g : 1;   /* what the parser keeps (the defaults 0 and 1) */
+    CHECK(g_set.c_menu == em && pf_ok(g_set.c_menu, g_set.c_fg));
+    if (em < 7 && eg < 7) CHECK(g_set.c_fg == (eg == em ? (em + 1) % 7 : eg));   /* v1.1.0's rule, NCOMBOS 7 there */
+    else if (pf_ok(em, eg)) CHECK(g_set.c_fg == eg);
+    uint32_t k[4] = {COMBOS[g_set.c_menu].mask, pf_menu2(g_set.c_menu), COMBOS[g_set.c_fg].mask, pf_fg2(g_set.c_fg)};
+    for (int i = 0; i < 4; i++) for (int j = i + 1; j < 4; j++) if (k[i] && k[j]) CHECK(k[i] != k[j]);
+    settings_save(); int c1 = g_set.c_menu, c2 = g_set.c_fg; load(cfg_read()); CHECK(g_set.c_menu == c1 && g_set.c_fg == c2);
+    if (m >= 0 && m < 7 && g >= 0 && g < 7 && m != g) {   /* v1.1.0's own pair: the file names it as before */
+      char a[32], b[32]; snprintf(a, sizeof a, "atalho_menu=%d", m); snprintf(b, sizeof b, "atalho_fg=%d", g);
+      CHECK(has_line(cfg_read(), a) && has_line(cfg_read(), b));
+    }
+  }
+  /* v1.1.0's file, as it writes one: read and written again unchanged in its shortcut lines */
+  load("frame_gen=1\npreset=4\nmodo=fsrteste\nres_pct=60\ngraficos_nativos=0\nnitidez=4\nfila_max=3\nfps_na_tela=0\natalho_menu=3\natalho_fg=5\n"
+       "fluxo=0\nlista_ib=0\nvg_etapa=2\nhdr=1\n");
+  settings_save(); CHECK(has_line(cfg_read(), "atalho_menu=3") && has_line(cfg_read(), "atalho_fg=5") && g_log[0] == 0);
+  /* the rows: the menu's shortcut through all nine, the on/off one within its family, the rule after every step */
+  load(NULL); g_menu_open = 1; g_page = 1; int seen_m[9] = {0};
+  for (int i = 0; i < 2000; i++) {
+    int d = rnd() % 3 ? 1 : -1, menu = rnd() & 1, om = g_set.c_menu, og = g_set.c_fg;
+    g_sel = menu ? AV_CMENU : AV_CFG; fsr_menu_change(d, d > 0 ? BT_RIGHT : BT_LEFT);
+    CHECK(pf_ok(g_set.c_menu, g_set.c_fg));
+    if (!menu) CHECK(g_set.c_menu == om && pf_l3(g_set.c_fg) == pf_l3(og));
+    seen_m[g_set.c_menu] = 1;
+  }
+  for (int i = 0; i < 9; i++) CHECK(seen_m[i]);
+  load("atalho_menu=0\natalho_fg=1\n"); g_page = 1; g_sel = AV_CFG; int seen_g[9] = {0};
+  for (int i = 0; i < 20; i++) { fsr_menu_change(1, BT_RIGHT); seen_g[g_set.c_fg] = 1; }
+  CHECK(!seen_g[0] && !seen_g[7] && !seen_g[8]); for (int i = 1; i < 7; i++) CHECK(seen_g[i]);
+  load("atalho_menu=6\natalho_fg=1\n"); g_page = 1; g_sel = AV_CMENU; fsr_menu_change(1, BT_RIGHT);
+  CHECK(g_set.c_menu == 7 && g_set.c_fg == 8);                          /* upstream: the menu's family takes the other */
+  g_sel = AV_CFG; fsr_menu_change(1, BT_RIGHT); CHECK(g_set.c_fg == 8); fsr_menu_change(-1, BT_LEFT); CHECK(g_set.c_fg == 8);
+  g_sel = AV_CMENU; fsr_menu_change(1, BT_RIGHT); CHECK(g_set.c_menu == 8 && g_set.c_fg == 7);
+  fsr_menu_change(1, BT_RIGHT); CHECK(g_set.c_menu == 0 && g_set.c_fg == 1);   /* back to L1+R1's: upstream's 1 */
+  fsr_menu_change(-1, BT_LEFT); CHECK(g_set.c_menu == 8 && g_set.c_fg == 7);
+  /* the hint row (44 columns) and the toasts (116 characters with the name) for every pair the rule allows */
+  for (int m = 0; m < 9; m++) for (int g = 0; g < 9; g++) {
+    if (!pf_ok(m, g)) continue;
+    g_set.c_menu = m; g_set.c_fg = g; g_menu_open = 1;
+    for (int pg = 0; pg < 2; pg++) {
+      g_page = pg; g_sel = pg ? AV_GFX : IT_FG; ui_build();
+      char want[96];
+      if (pg && pf_menu2(m)) snprintf(want, sizeof want, "  Also: L3+R3+Right menu, L3+R3+Left on/off");
+      else snprintf(want, sizeof want, "  Quick on/off: %s%s", COMBOS[g].name, pf_fg2(g) ? " or L3+R3+Left" : "");
+      CHECK(strlen(want) <= MH_UI_COLS && !strncmp(row(13), want, strlen(want)));
+    }
+    const char *a = pf_toast("frame generation ON (60 fps)");
+    CHECK(strlen(a) <= 116 && !!strstr(a, " or L3+R3+Right") == !!pf_menu2(m) && strstr(a, COMBOS[m].name));
+    a = pf_toast("motion vectors ready - frame generation ON");
+    CHECK(strlen(a) <= 116 && !strncmp(a, FG_NAME ": motion vectors ready - frame generation ON. Menu: hold ", 69));
+    /* the masks: the chosen two, not the second shortcuts (upstream 624b7f0 does the same) */
+    g_menu_open = 0; memset(&g_game_state, 0, sizeof g_game_state); apply_live(1);
+    CHECK(g_game_state.mask_c1 == COMBOS[m].mask && g_game_state.mask_c2 == COMBOS[g].mask);
+  }
+  load(NULL); g_set.c_menu = 0; g_set.c_fg = 1;
+  CHECK(!strcmp(pf_toast("frame generation ON (60 fps)"), FG_NAME ": frame generation ON (60 fps). Menu: hold L1+R1+Right or L3+R3+Right"));
+}
+
+/* the shortcuts held, read by read */
+static void test_pf_hold(void) {
+  static const uint32_t SEQ[3] = {BT_L1, BT_R1, BT_RIGHT};
+  /* one controller: L1+R1+Right 800 ms opens, again closes; L3+R3+Right likewise; L3+R3+Left and L1+R1+Left switch */
+  pf_start(NULL); hold(MR, 800); CHECK(g_menu_open && g_opens == 1 && g_fgs == 0);
+  hold(MR, 800); CHECK(!g_menu_open && g_opens == 2);
+  hold(M3, 800); CHECK(g_menu_open && g_opens == 3); hold(M3, 800); CHECK(!g_menu_open && g_opens == 4);
+  int fg0 = g_set.fg; hold(F3, 800); CHECK(g_set.fg == !fg0 && g_fgs == 1); hold(FL, 800); CHECK(g_set.fg == fg0 && g_fgs == 2 && g_opens == 4);
+  /* 350 ms is not 400 */
+  pf_start(NULL); hold(MR, 350); hold(M3, 350); hold(F3, 350); hold(FL, 350); CHECK(g_opens == 0 && g_fgs == 0);
+  /* two holds of 300 ms 150 ms apart are not one */
+  pf_start(NULL); G.real = MR; ms(300); G.real = 0; ms(150); G.real = MR; ms(300); G.real = 0; ms(300); CHECK(g_opens == 0);
+  /* shortcuts of the L3 family chosen: L1+R1 does nothing, and no second shortcut */
+  pf_start("atalho_menu=7\natalho_fg=8\n"); CHECK(g_set.c_menu == 7 && g_set.c_fg == 8);
+  hold(MR, 800); hold(FL, 800); CHECK(g_opens == 0 && g_fgs == 0);
+  hold(F3, 800); CHECK(g_fgs == 1); hold(M3, 800); CHECK(g_opens == 1 && g_menu_open);
+  /* a second, idle pad: right after the real one (the loop's word is nearly always the idle one), right before it, or half
+   * a frame later (the word alternates). 1: as v1.1.0, only "before" opens. 2: all open, once, and a 3 s hold is one fire */
+  for (int sec = 1; sec <= 3; sec++) {
+    pf_start(NULL); G.second = sec; hold(MR, 800);
+    if (sec == 2 || PF2) CHECK(g_menu_open && g_opens == 1); else CHECK(!g_menu_open && g_opens == 0);
+    pf_start(NULL); G.second = sec; hold(M3, 800);
+    if (sec == 2 || PF2) CHECK(g_menu_open && g_opens == 1); else CHECK(!g_menu_open && g_opens == 0);
+    pf_start(NULL); G.second = sec; hold(F3, 800);
+    if (sec == 2 || PF2) CHECK(g_fgs == 1); else CHECK(g_fgs == 0);
+    if (PF2) {
+      pf_start(NULL); G.second = sec; hold(MR, 3000); CHECK(g_menu_open && g_opens == 1);
+      hold(MR, 3000); CHECK(!g_menu_open && g_opens == 2);
+      pf_start(NULL); G.second = sec; hold(FL, 3000); CHECK(g_fgs == 1 && g_opens == 0);
+    }
+  }
+  /* single reads without the buttons: every 5th, every 2nd frame (one controller). 1: never opens. 2: once */
+  for (int dr = 2; dr <= 5; dr += 3) {
+    pf_start(NULL); G.drop = dr; hold(MR, 800);
+    CHECK(PF2 ? g_opens == 1 && g_menu_open : g_opens == 0);
+    if (PF2) { hold(MR, 3000); CHECK(g_opens == 2 && !g_menu_open); hold(F3, 3000); CHECK(g_fgs == 1); }
+  }
+  /* presses one after another: L1, R1 and Right each alone, read within one interval of the loop, then nothing */
+  pf_start(NULL);
+  for (int k = 0; k < 10; k++) { ms(10 - g_t % 10 + 2); hook(BT_L1); hook(BT_R1); hook(BT_RIGHT); ms(500); }
+  CHECK(g_opens == 0 && g_fgs == 0);
+  /* ... and the game stops reading its pad right after such a sequence (a load): not held for want of new reads */
+  pf_start(NULL); G.period = 1 << 30; ms(10 - g_t % 10 + 2); hook(BT_L1); hook(BT_R1); hook(BT_RIGHT); ms(2000);
+  CHECK(g_opens == 0 && g_fgs == 0);
+  /* ... the same buttons at the game's own rate, one a frame, for 2 s */
+  pf_start(NULL); for (int k = 0; k < 2000; k++) { G.real = SEQ[(g_t / 33) % 3]; ms(1); } G.real = 0; ms(300);
+  CHECK(g_opens == 0 && g_fgs == 0);
+  /* ... and two stalls of the loop back to back (a texture scan, a flush), in each L1, R1 and Right pressed in turn */
+  pf_start(NULL);
+  for (int k = 0; k < 2; k++) {
+    for (int i = 0; i < 500; i++) { g_t++; if (g_t % 33 == 0) { g_game_state.calls++; hook(SEQ[(g_t / 33) % 3]); } }
+    ltick();
+  }
+  ms(400); CHECK(g_opens == 0 && g_fgs == 0);
+  /* a real hold across a stall still opens, 400 ms after the stall */
+  pf_start(NULL); G.real = MR; ms(200);
+  for (int i = 0; i < 700; i++) { g_t++; if (g_t % 33 == 0) { g_game_state.calls++; hook(MR); } }
+  if (PF2) { ms(300); CHECK(g_opens == 0); ms(200); CHECK(g_opens == 1); }   /* 2: the hold starts again after the stall */
+  else { ms(20); CHECK(g_opens == 1); }                                         /* 1: as v1.1.0, the stall counts as held */
+  G.real = 0; ms(300);
+  /* the main loop's own work once a second: no read for 150 ms (12 depth reads 3 ms apart, a flush, the reports). A hold of
+   * 800 ms opens at every phase of it, and 2's L3+R3 and on/off as well: a read interval under PF_STALL_MS is no stall */
+  for (int ph = 0; ph < 1000; ph += 25) {
+    pf_start(NULL); G.sect = 150; ms(1000 - (uint32_t)(g_t % 1000) + (uint32_t)ph);
+    hold(MR, 800); CHECK(g_opens == 1 && g_menu_open);
+    pf_start(NULL); G.sect = 150; ms(1000 - (uint32_t)(g_t % 1000) + (uint32_t)ph);
+    hold(M3, 800); CHECK(g_opens == 1 && g_menu_open);
+    pf_start(NULL); G.sect = 150; ms(1000 - (uint32_t)(g_t % 1000) + (uint32_t)ph);
+    hold(FL, 800); CHECK(g_fgs == 1 && g_opens == 0);
+  }
+  /* the clear's race (2): a clear inside the hook's own "pad_or |= b" brings the bits of the read before back once. A hold
+   * of 0.45 to 3 s then a release of 150 to 450 ms with that race at its first clear or anywhere in it: one fire each */
+  if (PF2) {
+    static const uint32_t C[4] = {MR, M3, FL, F3};
+    int bad = 0;
+    for (int trial = 0; trial < 400; trial++) {
+      if (trial % 40 == 0) pf_start(NULL);
+      uint32_t c = C[rnd() % 4]; int h = 450 + (int)(rnd() % 2550), r = 150 + (int)(rnd() % 300), at = (int)(rnd() % (unsigned)r);
+      int o0 = g_opens, f0 = g_fgs; G.drop = trial % 3 ? 0 : 4; G.second = trial % 5 == 0 ? 1 : 0;
+      G.real = c; ms((uint32_t)h); G.real = 0;
+      g_race = 1; g_race_st = 0;                       /* the first clear after the release */
+      ms((uint32_t)at); g_race = 1; g_race_st = 0; ms((uint32_t)(r - at));
+      g_race = 0;
+      int want_m = c == MR || c == M3;
+      if ((g_opens - o0) != want_m || (g_fgs - f0) != !want_m) { bad++; if (bad < 4) fprintf(stderr, "race trial %d: combo %#x hold %d release %d at %d drop %d second %d: opens %d fgs %d\n", trial, c, h, r, at, G.drop, G.second, g_opens - o0, g_fgs - f0); }
+      if (g_menu_open) hold(MR, 700);                 /* closed again for the next trial (one more fire, counted out) */
+      if (g_menu_open) { bad++; fprintf(stderr, "race trial %d: the menu did not close\n", trial); }
+    }
+    CHECK(bad == 0);
+  }
+}
+
+/* the menu open: taps, a held button, the shortcut's buttons let go, the writes into the game */
+static void test_pf_menu(void) {
+  /* writes in play: with 1 none at all; with 2 only pad_or, only when it holds something, at most once a game read */
+  pf_start(NULL); unsigned w0 = g_pad_writes, c0 = g_copyins;
+  ms(2000); CHECK(g_pad_writes == w0 && g_copyins == c0);   /* nobody presses: nothing written */
+  G.real = BT_CROSS; ms(1000); G.real = BT_SQUARE | BT_L1; ms(1000); G.real = 0; ms(300);
+  if (PF2) CHECK(g_pad_writes - w0 >= 50 && g_pad_writes - w0 <= 62 && g_copyins - c0 == g_pad_writes - w0);
+  else CHECK(g_pad_writes == w0 && g_copyins == c0);
+  /* opened with L1+R1+Right, the second pad half a frame later (2) or none (1); L1 and R1 let go first, Right 200 ms
+   * later: frame generation stays as it was, the cursor on its row */
+  pf_start(NULL); G.second = PF2 ? 3 : 0; int fg1 = g_set.fg;
+  G.real = MR; ms(600); G.real = BT_RIGHT; ms(200); G.real = 0; ms(300);
+  CHECK(g_menu_open && g_set.fg == fg1 && g_sel == IT_FG && g_opens == 1 && g_fgs == 0);
+  /* a held Down: one step before the repeat (350 ms), with the second pad right after the real one too (2) */
+  for (int sec = 0; sec <= (PF2 ? 1 : 0); sec++) {
+    pf_start(NULL); hold(MR, 600); CHECK(g_menu_open); G.second = sec;
+    g_steps = 0; G.real = BT_DOWN; ms(300); G.real = 0; ms(200); CHECK(g_steps == 1);
+  }
+  /* quick taps (FSR_LPZ13's, run 103): Down for 30 ms every 50 ms, each seen by one read of the game: one step each */
+  pf_start(NULL); hold(MR, 600); CHECK(g_menu_open); G.period = 1 << 30; g_steps = 0;
+  for (int k = 0; k < 4; k++) { hook(BT_DOWN); ms(33); hook(0); ms(17); }
+  ms(100); CHECK(g_steps == 4);
+  /* a tap and the clear's race on it (2): still one step */
+  if (PF2) {
+    /* (the game goes on reading its pad every 33 ms, nothing pressed) */
+    g_steps = 0; ms(10 - g_t % 10 + 2); hook(BT_DOWN); g_race = 1; g_race_st = 0; ms(10); hook(0); ms(33); hook(0); ms(33); hook(0); ms(33);
+    CHECK(g_steps == 1 && !g_race);
+    /* the clear refused (the game stopping): the read after it takes only the newest state; one step, none lost */
+    g_steps = 0; ms(10 - g_t % 10 + 2); hook(BT_DOWN); g_in_fail = 1; ms(10); g_in_fail = 0; hook(0); ms(33); hook(0); ms(33);
+    CHECK(g_steps == 1);
+    g_steps = 0; ms(10 - g_t % 10 + 2); hook(BT_UP); ms(10); hook(0); ms(33); hook(0); ms(33); CHECK(g_steps == 1);
+    /* the read after a refused clear takes the newest state alone: a shortcut let go before it is not seen again there
+     * (pad_or still holds it; taken again, it would stretch a hold of 390 ms over 400) */
+    pf_start(NULL); G.period = 1 << 30; uint32_t b = 0;
+    hook(MR); g_in_fail = 1; lpz_pad_read(1, &b); g_in_fail = 0; CHECK(b == MR && g_game_state.pad_or == MR);
+    hook(0); lpz_pad_read(1, &b); CHECK(b == 0 && g_game_state.pad_or == 0);
+    hook(BT_DOWN); hook(0); lpz_pad_read(1, &b); CHECK(b == BT_DOWN && g_game_state.pad_or == 0);   /* trusted again */
+    menu_tick(1, 0, g_t, NULL); CHECK(!g_menu_open);
+  }
+  /* L3+R3 held with the menu open: no navigation, Right closes it with L3+R3 and changes nothing */
+  pf_start(NULL); hold(MR, 600); CHECK(g_menu_open && g_sel == IT_FG); int fg2 = g_set.fg;
+  G.real = M3; ms(600); G.real = 0; ms(300); CHECK(!g_menu_open && g_set.fg == fg2 && g_fgs == 0);
+}
+
+/* the diagnostic line */
+static void test_pf_diag(void) {
+  pf_start(NULL); G.diag = 1; unsigned w0 = g_pad_writes, c0 = g_copyins;
+  ms(25000);                                               /* nobody presses: one line, 20 s after the hook */
+  CHECK(count_lines("pad (") == 1 && count_lines("pad (20 s after the hook)") == 1);
+  const char *l = line_with("20 s after the hook");
+  CHECK(l && strstr(l, " (ours);") && strstr(l, "(1.00 a flip)") && strstr(l, "the last rc 0,") && num_before(l, " held L1+R1+Right (") == 0 &&
+        num_after(l, "the hook hid a shortcut in ") == 0 && num_after(l, "buttons seen ") == 0);
+  ms(60000); CHECK(count_lines("pad (every 60 s)") == 1);
+  /* L1+R1 together (a 300 ms hold, no fire): a line at the main loop's next second, once, with what it saw so far */
+  ms(1000 - (uint32_t)(g_t % 1000) + 600); hold(MR, 300); ms(1000); CHECK(count_lines("(first L1+R1 together)") == 1);
+  l = line_with("(first L1+R1 together)");
+  CHECK(l && num_before(l, " held L1+R1+Right (") >= 25 && num_after(l, "(longest ") >= 250 && num_after(l, "the hook hid a shortcut in ") >= 8 &&
+        num_before(l, " only in the hook's") == 0 && num_after(l, "L1+R1 together ") >= 25);
+  hold(MR, 300); ms(3000); CHECK(count_lines("first") == 1);
+  /* the second pad right after the real one, a whole window long: two reads a flip; the hook sees the shortcut and hides
+   * it, the loop's word does not hold it (1: nothing opens; 2: the menu opens, and the states since the read before had it) */
+  int n60 = count_lines("every 60 s"); while (count_lines("every 60 s") == n60) ms(1000);
+  G.second = 1; ms(10000); hold(MR, 1500); hold(M3, 600); hold(MR, 1500); n60 = count_lines("every 60 s"); while (count_lines("every 60 s") == n60) ms(1000);
+  l = line_with("every 60 s");
+  CHECK(l && strstr(l, "(2.00 a flip)") && num_before(l, " held L1+R1+Right (") == 0 && num_before(l, " only in the hook's") >= (PF2 ? 1 : 50));
+  if (PF2) CHECK(num_after(l, "only in the states since the read before ") >= 20 && g_opens == 3);   /* fresh reads only, 12 a hold */
+  else CHECK(num_after(l, "the hook hid a shortcut in ") >= 50 && g_opens == 0 && !strstr(l, "states since"));
+  /* L3+R3+Right for 300 ms in another session: "first L3+R3 together", counted as upstream's second shortcut */
+  pf_start(NULL); G.diag = 1; ms(25000); ms(1000 - (uint32_t)(g_t % 1000) + 600); hold(M3, 300); ms(1000);
+  l = line_with("(first L3+R3 together)");
+  CHECK(count_lines("first") == 1 && l && num_before(l, " held L3+R3+Right,") >= 25 && num_after(l, "L3+R3 together ") >= 25 &&
+        num_after(l, "L1+R1 together ") == 0 && num_before(l, " held L1+R1+Right (") == 0 && !g_menu_open);
+  if (PF2) {
+    /* the shortcut only in pad_or (pad_buttons let go before the read), then the game reads nothing for 80 ms: one read
+     * with it only in the states since the read before, not the stale reads after it */
+    pf_start(NULL); G.diag = 1; ms(25000); ms(1000 - (uint32_t)(g_t % 1000) + 600); G.period = 1 << 30;
+    ms(10 - g_t % 10 + 2); hook(MR); hook(0); ms(80); hook(0); ms(1000);
+    l = line_with("(first L1+R1 together)");
+    CHECK(l && num_after(l, "only in the states since the read before ") == 1 && num_before(l, " held L1+R1+Right (") == 0 && !g_menu_open);
+  }
+  /* the slot taken by another routine, and the hook no longer called */
+  pf_start(NULL); G.diag = 1; g_slot = 0x936c000; G.period = 1 << 30; ms(25000);
+  l = line_with("20 s after the hook");
+  CHECK(l && strstr(l, "0x936c000 (another routine: something took the pad after LPZ)") && strstr(l, "read the pad 0 times in"));
+  g_slot = PAD_ORIG; ms(61000); l = line_with("every 60 s");
+  CHECK(l && strstr(l, "(the system's function: our hook is gone)"));
+  /* the reads fail; the system holds the controller (its top bit) */
+  pf_start(NULL); G.diag = 1; G.period = 1 << 30; g_game_state.pad_rc = 0x80920001u; ms(25000);
+  l = line_with("20 s after the hook"); CHECK(l && strstr(l, "the last rc 0x80920001,") && strstr(l, "read the pad 0 times"));
+  pf_start(NULL); G.diag = 1; G.real = 0x80000000u; ms(25000);
+  l = line_with("20 s after the hook"); CHECK(l && num_after(l, "the system's top bit ") >= 1000 && strstr(l, "; buttons seen 0x80000000\n") == NULL && strstr(l, "; buttons seen 0x80000000"));
+  if (!PF2) CHECK(g_pad_writes == w0 && g_copyins == c0);   /* with 1 nothing at all is written into the game with the menu closed */
+  /* the menu open: its reads are not counted (the hook hides every state then) */
+  pf_start(NULL); G.diag = 1; hold(MR, 600); CHECK(g_menu_open); ms(30000);
+  l = line_with("20 s after the hook"); CHECK(l && num_after(l, "of the loop's ") < 100);
+}
+#endif
+
 /* ---- random button sequences on an open menu */
-static uint32_t rnd(void) { static uint64_t x = 0x9e3779b97f4a7c15ull; x ^= x << 13; x ^= x >> 7; x ^= x << 17; return (uint32_t)x; }
 static void test_buttons(void) {
   load(NULL);
   static const uint32_t PRESS[] = {BT_UP, BT_DOWN, BT_LEFT, BT_RIGHT, BT_CROSS, BT_CIRCLE, BT_UP, BT_DOWN, BT_CROSS, BT_RIGHT, 0};
@@ -389,7 +753,12 @@ int main(int argc, char **argv) {
   test_toggle();
 #endif
 #ifdef FSR_LPZ13
+#if !defined(FSR_PADFIX) || FSR_PADFIX < 2
   test_taps();
+#endif
+#ifdef FSR_PADFIX
+  test_pf_combos(); test_pf_hold(); test_pf_menu(); test_pf_diag();
+#endif
 #ifdef FSR_RES_TOGGLE
   test_vi_row();
 #endif
@@ -409,7 +778,11 @@ int main(int argc, char **argv) {
 #endif
   unlink(g_cfg_tmp);
   printf("%s: %d checks, %d failed\n",
-#if defined(LPZ_FSR) && defined(FSR_RES_TOGGLE) && defined(FSR_LPZ13)
+#if defined(LPZ_FSR) && defined(FSR_RES_TOGGLE) && defined(FSR_LPZ13) && defined(FSR_PADFIX) && FSR_PADFIX == 1
+         "menu (FSR build, FSR_RES_PCT=toggle, FSR_LPZ13=1, FSR_PADFIX=1)",
+#elif defined(LPZ_FSR) && defined(FSR_RES_TOGGLE) && defined(FSR_LPZ13) && defined(FSR_PADFIX)
+         "menu (FSR build, FSR_RES_PCT=toggle, FSR_LPZ13=1, FSR_PADFIX=2)",
+#elif defined(LPZ_FSR) && defined(FSR_RES_TOGGLE) && defined(FSR_LPZ13)
          "menu (FSR build, FSR_RES_PCT=toggle, FSR_LPZ13=1)",
 #elif defined(LPZ_FSR) && defined(FSR_LPZ13)
          "menu (FSR build, FSR_LPZ13=1)",

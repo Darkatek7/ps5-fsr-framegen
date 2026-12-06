@@ -365,6 +365,19 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   and PS Patch System's own 120 Hz output (`apply_120hz_videoout` in `/data/user/patches/!_settings.xml`) is read too and
   named (`lpz_pps_120`). That rebuild (afd19838) is v1.1.0; only the toast's and the log line's text changed against the
   build that ran (2b463877).
+  `FSR_PADFIX=1` or `2` (int31a / int31b = int30 + it; 2026-12-07; with `FSR_LPZ13=1`; issue #1, the menu that never
+  opens on a Fat 13.60 with OnionHEN, like LPZ-Framegen's #7 and #56): 1 a read-only line `t=.. pad (...)` in mihawk.txt 20 s
+  after the pad hook and every 60 s (the import slot, the hook's reads a flip, the last rc, reads the hook hid against reads
+  the loop saw, the longest hold, L1+R1 / L3+R3 together, the system's top bit, the buttons seen) and upstream's second
+  shortcuts (L3+R3+Right the menu, L3+R3+Left on/off, COMBOS 7 and 8, the family rule; not masked, as upstream 624b7f0); 2
+  also a hold that survives single reads (`pad_or` taken and cleared at every read where `pad_seq` advanced, a 100 ms gap,
+  a stall of 250 ms restarts it). `lpz/source/mihawk/padfix.h`; test-menu.c's -DFSR_PADFIX builds (27 faults injected, each
+  caught). Without it int30 byte for byte. **On the console** (run 104, 2026-12-07, HDR, int31b 7b16daa5, the virtual
+  controller only): one controller read 1.00 a flip, the slot ours, rc 0; both shortcuts open and close the menu (the
+  longest hold seen 404 ms), 300 ms does not, both on/off shortcuts toggle; the game itself reacts to L3+R3 (a grey view
+  with a person marked red); two 30 ms taps of Down gave one step in one try of four. Not met: a second controller, the
+  reporter's setup. Released as the prerelease v1.1.1-test.1 for the reporter. Seen, not changed: main.c's exit path writes
+  `pad_orig` back into the slot without checking that it still holds LPZ's routine.
   `FSR_PLACE=1` (with `FSR_SEQ=fg`, with `FSR_HUD=layer` also
   `FSR_HUDPREV=1`; int19 is int18 plus it, built 2026-12-03, not run on the console): `pxl_place.comp` after `pxl_apply`.
   `pxl_place_mean` keeps the surface layer's light (a still vehicle's or character's own pixels left out) of the previous,

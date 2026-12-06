@@ -80,7 +80,11 @@ static void fsr_fg_hold_tick(pid_t pid, FILE *f, int t) {
                              g_ca_manual ? "the copy by trigger files only (fsr_copy_noauto), not waited for" : "the copy is armed");
   if (fsr && g_set.fg && !g_ca_manual && (h || was >= 0))
     notify(h == 1 ? FG_NAME ": waiting for the game's motion vectors" : h == 2 ? FG_NAME ": the copy of the motion vectors is off - frame generation stays off"
+#ifdef FSR_PADFIX   /* with the menu's shortcuts (lpz/source/mihawk/padfix.h) */
+                  : pf_toast("motion vectors ready - frame generation ON"));
+#else
                   : FG_NAME ": motion vectors ready - frame generation ON");
+#endif
 }
 #endif
 

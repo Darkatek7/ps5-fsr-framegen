@@ -21,6 +21,10 @@
 #define BT_SQUARE 0x8000u
 #define BT_OPTIONS 0x8u
 #define BT_TOUCH 0x100000u
+#if defined(LPZ_FSR) && defined(FSR_PADFIX)   /* FSR_PADFIX (padfix.h): the sticks' buttons, for upstream's second shortcut */
+#define BT_L3 0x2u
+#define BT_R3 0x4u
+#endif
 
 struct combo { uint32_t mask; const char *name; };
 static const struct combo COMBOS[] = {
@@ -31,6 +35,11 @@ static const struct combo COMBOS[] = {
   {BT_L1 | BT_R1 | BT_SQUARE, "L1+R1+Square"},
   {BT_L1 | BT_R1 | BT_TOUCH, "L1+R1+Touchpad"},
   {BT_L1 | BT_R1 | BT_OPTIONS, "L1+R1+Options"},
+#if defined(LPZ_FSR) && defined(FSR_PADFIX)   /* LPZ-Framegen 4087d8a (v1.2.1): without L1+R1, and behind the old ones, so a
+                                                * v1.1.0 config's atalho_menu and atalho_fg (0 to 6) name the same combos */
+  {BT_L3 | BT_R3 | BT_RIGHT, "L3+R3+Right"},
+  {BT_L3 | BT_R3 | BT_LEFT, "L3+R3+Left"},
+#endif
 };
 #define NCOMBOS ((int)(sizeof COMBOS / sizeof COMBOS[0]))
 
@@ -45,6 +54,23 @@ struct settings {
 };
 static struct settings g_set = {1, 7, 2, 4, 3, 0, 0, 1, 0, 1, 0};   /* default: Balanced (MihawkGen + Guard, queue 3), no FPS on the display */   /* fila = fila_max: 2 less latency, 3 balanced, 0 no limit */
 static const int FLUXO_PCT[] = {50, 65, 75};
+#if defined(LPZ_FSR) && defined(FSR_PADFIX)
+/* FSR_PADFIX: upstream's second shortcuts (LPZ-Framegen 4087d8a, v1.2.1). While the menu's shortcut is one of the L1+R1
+ * family, L3+R3+Right opens the menu as well (upstream's cm2); here, while the on/off shortcut is one of that family,
+ * L3+R3+Left also turns frame generation on or off (upstream offers it only as a shortcut to choose). Upstream's family
+ * rule: both shortcuts are of one family, so with L3+R3 chosen for the menu neither uses L1+R1, and the four never
+ * collide. Not hidden from the game: the pad hook (blob.c, unchanged) has two masks, mask_c1 and mask_c2, and they stay
+ * the chosen two, as upstream's 624b7f0 has them; the game sees L3+R3+Right or Left until the menu opens. */
+#define PF_NL1 7                                       /* COMBOS[0..6]: the L1+R1 family, v1.1.0's */
+static int pf_l3(int i) { return (COMBOS[i].mask & BT_L3) != 0; }
+static uint32_t pf_menu2(int i) { return pf_l3(i) ? 0 : BT_L3 | BT_R3 | BT_RIGHT; }
+static uint32_t pf_fg2(int i) { return pf_l3(i) ? 0 : BT_L3 | BT_R3 | BT_LEFT; }
+static int pf_ok(int m, int g) { return m != g && pf_l3(m) == pf_l3(g); }
+static void pf_fix_fg(void) {   /* settings_load: v1.1.0's rule for v1.1.0's values (both of 0 to 6), the family rule for the rest */
+  if (pf_ok(g_set.c_menu, g_set.c_fg)) return;
+  g_set.c_fg = pf_l3(g_set.c_menu) ? (COMBOS[g_set.c_menu].mask & BT_RIGHT ? PF_NL1 + 1 : PF_NL1) : (g_set.c_menu + 1) % PF_NL1;
+}
+#endif
 #ifdef LPZ_FSR      /* FSR build: mode 8 is the FSR sequence ("modo=fsrteste" in the config); in the menu it is the preset
                      * "FSR 3" and the last entry of the modes, so a player who tries another mode finds the way back */
 #define MODO_IS_FSR(m) ((m) == 8)
@@ -204,7 +230,11 @@ static void settings_load(void) {
   if (g_set.preset != PRESET_CUSTOM) preset_apply(g_set.preset);
 #endif
   g_res_boot = g_set.res; g_gfx_boot = g_set.gfx; g_modo_saved = g_set.modo; g_fluxo_saved = g_set.fluxo;
+#if defined(LPZ_FSR) && defined(FSR_PADFIX)
+  pf_fix_fg();
+#else
   if (g_set.c_fg == g_set.c_menu) g_set.c_fg = (g_set.c_menu + 1) % NCOMBOS;
+#endif
 }
 static void settings_save(void) {
   FILE *c = fopen(CFG_PATH, "w");
@@ -322,7 +352,12 @@ static void ui_build(void) {
     ui_action(r + 1 <= 12 ? r + 1 : r, g_sel == AV_BACK, "<  Back");   /* row 13 onwards: footer */
 #endif
   }
+#if defined(LPZ_FSR) && defined(FSR_PADFIX)   /* the second shortcuts, while the chosen ones are L1+R1's (44 columns at most) */
+  if (g_page && pf_menu2(g_set.c_menu)) snprintf(v, sizeof v, "  Also: L3+R3+Right menu, L3+R3+Left on/off");
+  else snprintf(v, sizeof v, "  Quick on/off: %s%s", COMBOS[g_set.c_fg].name, pf_fg2(g_set.c_fg) ? " or L3+R3+Left" : "");
+#else
   snprintf(v, sizeof v, "  Quick on/off: %s", COMBOS[g_set.c_fg].name);
+#endif
   ui_line(13, 3, v);
   ui_line(14, 3, "  D-pad: select and change  ·  O: close");
   ui_line(15, 4, g_msg[0] ? g_msg : "");
@@ -421,8 +456,16 @@ static void fsr_menu_change(int d, uint32_t pressed) {   /* left, right or X on 
     if (g_set.gfx != g_gfx_boot) snprintf(g_msg, sizeof g_msg, "  Graphics apply after game restart");
     break;
   case AV_FILA: g_set.fila = d > 0 ? (g_set.fila == 2 ? 3 : g_set.fila == 3 ? 0 : 2) : (g_set.fila == 3 ? 2 : g_set.fila == 2 ? 0 : 3); break;
+#ifdef FSR_PADFIX   /* upstream's family rule (4087d8a): the on/off shortcut follows the menu's family; it moves within it */
+  case AV_CMENU: g_set.c_menu = (g_set.c_menu + NCOMBOS + d) % NCOMBOS;
+    if (pf_l3(g_set.c_menu)) g_set.c_fg = (COMBOS[g_set.c_menu].mask & BT_RIGHT) ? PF_NL1 + 1 : PF_NL1;
+    else if (pf_l3(g_set.c_fg) || g_set.c_fg == g_set.c_menu) g_set.c_fg = g_set.c_menu == 1 ? 0 : 1;
+    break;
+  case AV_CFG: do g_set.c_fg = (g_set.c_fg + NCOMBOS + d) % NCOMBOS; while (!pf_ok(g_set.c_menu, g_set.c_fg)); break;
+#else
   case AV_CMENU: do g_set.c_menu = (g_set.c_menu + NCOMBOS + d) % NCOMBOS; while (g_set.c_menu == g_set.c_fg); break;
   case AV_CFG: do g_set.c_fg = (g_set.c_fg + NCOMBOS + d) % NCOMBOS; while (g_set.c_fg == g_set.c_menu); break;
+#endif
   case AV_BACK: if (pressed & (BT_CROSS | BT_LEFT)) { g_page = 0; g_sel = IT_ADV; } break;
   }
 }
@@ -440,12 +483,40 @@ static void fsr_menu_change(int d, uint32_t pressed) {   /* left, right or X on 
  * No atomic exchange reaches the game's memory from here. */
 static uint32_t g_taps;      /* buttons seen by the pad hook since the read before, not yet given to menu_tick */
 static int g_taps_fresh;     /* pad_or was cleared at a read with the menu open: what it holds now came since */
+#ifdef FSR_PADFIX
+#include "padfix.h"          /* FSR_PADFIX: the diagnostic line, upstream's second shortcuts, and with 2 a hold that survives single reads */
+#endif
 static int lpz_pad_read(pid_t pid, uint32_t *b) {
   _Static_assert(__builtin_offsetof(struct mh_state, pad_seq) == __builtin_offsetof(struct mh_state, pad_buttons) + 4 &&
                  __builtin_offsetof(struct mh_state, pad_or) == __builtin_offsetof(struct mh_state, pad_buttons) + 8, "pad words");
+#ifdef FSR_PADFIX
+  _Static_assert(__builtin_offsetof(struct mh_state, menu_open) == __builtin_offsetof(struct mh_state, pad_buttons) + 12 &&
+                 __builtin_offsetof(struct mh_state, pad_masked) == __builtin_offsetof(struct mh_state, pad_buttons) + 16 &&
+                 __builtin_offsetof(struct mh_state, pad_rc) == __builtin_offsetof(struct mh_state, pad_buttons) + 20, "pad words");
+  uint32_t a[6];   /* pad_buttons, pad_seq, pad_or, menu_open, pad_masked, pad_rc: read only, for the diagnostic */
+#else
   uint32_t a[3];   /* pad_buttons, pad_seq, pad_or */
+#endif
   if (kernel_proc_copyout(pid, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, pad_buttons), a, sizeof a)) return -1;
   *b = a[0];
+#ifdef FSR_PADFIX
+  memcpy(g_pf_rd.a, a, sizeof a); g_pf_rd.word = a[0]; g_pf_rd.fresh = 0; g_pf_rd.valid = 1;   /* menu_tick counts it */
+#if FSR_PADFIX >= 2
+  /* the word: what the hook saw since the read before when pad_seq advanced (padfix.h); the menu's taps are in it */
+  int first = !g_pf_init || g_pf_untrusted, fresh = !first && a[1] != g_pf_seq;
+  g_pf_stale = fresh || first ? 0 : g_pf_stale + 1;
+  uint32_t word = first || g_pf_stale > PF_STALE_READS ? a[0] : fresh ? a[0] | a[2] : g_pf_word;
+  g_pf_untrusted = 0;
+  if (a[2] && (first || fresh)) {
+    uint32_t zero = 0;
+    g_pf_untrusted = kernel_proc_copyin(pid, &zero, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, pad_or), 4) != 0;
+  }
+  g_pf_init = 1; g_pf_seq = a[1]; g_pf_word = word;
+  *b = word; g_pf_rd.word = word; g_pf_rd.fresh = fresh;
+  g_taps = 0; g_taps_fresh = 0;
+  return 0;
+#endif
+#endif
   if (!g_menu_open) { g_taps_fresh = 0; g_taps = 0; return 0; }
   if (a[2]) {
     uint32_t zero = 0;
@@ -465,6 +536,31 @@ static void menu_tick(pid_t pid, uint32_t b, uint64_t now_ms, FILE *log) {
   uint32_t pressed = b & ~g_prev_b;
 #endif
   int changed = 0, live = 0;
+#if defined(LPZ_FSR) && defined(FSR_PADFIX)
+  if (g_pf_rd.valid) { pf_diag_read(g_pf_rd.a, g_pf_rd.word, g_pf_rd.fresh, now_ms); g_pf_rd.valid = 0; }   /* padfix.h */
+  uint32_t cm2 = pf_menu2(g_set.c_menu), cf2 = pf_fg2(g_set.c_fg);   /* upstream's second shortcuts, or 0 */
+  int pm = (b & cm) == cm || (cm2 && (b & cm2) == cm2), pg = (b & cf) == cf || (cf2 && (b & cf2) == cf2);
+#if FSR_PADFIX >= 2   /* the hold that survives single reads without the combination, and no second fire from one press */
+  pf_hold(&g_hold_menu_ms, &g_pf_seen_menu, pm, now_ms, g_pf_prev_ms);
+  pf_hold(&g_hold_fg_ms, &g_pf_seen_fg, pg, now_ms, g_pf_prev_ms);
+  g_pf_prev_ms = now_ms;
+  if (b & (cm | cf | cm2 | cf2)) g_pf_seen_any = now_ms;
+  else if (now_ms - g_pf_seen_any > PF_GAP_MS) { g_combo_fired = 0; g_pf_mute = 0; }
+  pressed &= ~g_pf_mute;
+#define PF_FIRE(p, h) (p && h && now_ms - h >= PF_HOLD_MS)
+#else
+  if (pm) { if (!g_hold_menu_ms) g_hold_menu_ms = now_ms; }
+  else g_hold_menu_ms = 0;
+  if (pg) { if (!g_hold_fg_ms) g_hold_fg_ms = now_ms; }
+  else g_hold_fg_ms = 0;
+  if (!(b & (cm | cf | cm2 | cf2))) g_combo_fired = 0;
+#define PF_FIRE(p, h) (h && now_ms - h >= 400)
+#endif
+  if (!g_combo_fired && PF_FIRE(pm, g_hold_menu_ms)) {
+#if FSR_PADFIX >= 2
+    g_pf_mute = b;
+#endif
+#else
   /* combinations: hold for 400 ms */
   if ((b & cm) == cm) { if (!g_hold_menu_ms) g_hold_menu_ms = now_ms; }
   else g_hold_menu_ms = 0;
@@ -472,16 +568,28 @@ static void menu_tick(pid_t pid, uint32_t b, uint64_t now_ms, FILE *log) {
   else g_hold_fg_ms = 0;
   if (!(b & (cm | cf))) g_combo_fired = 0;
   if (!g_combo_fired && g_hold_menu_ms && now_ms - g_hold_menu_ms >= 400) {
+#endif
     g_combo_fired = 1; g_menu_open = !g_menu_open; g_msg[0] = 0; g_page = 0; g_sel = 0;
     if (!g_menu_open) settings_save();
     changed = live = 1;
     if (log) fprintf(log, "menu %s\n", g_menu_open ? "opened" : "closed");
+#if defined(LPZ_FSR) && defined(FSR_PADFIX)
+  } else if (!g_combo_fired && PF_FIRE(pg, g_hold_fg_ms)) {
+#if FSR_PADFIX >= 2
+    g_pf_mute = b;
+#endif
+#else
   } else if (!g_combo_fired && g_hold_fg_ms && now_ms - g_hold_fg_ms >= 400) {
+#endif
     g_combo_fired = 1; g_set.fg = !g_set.fg; settings_save();
     changed = live = 1;
     notify(g_set.fg ? FG_NAME ": frame generation ON" : FG_NAME ": frame generation OFF");
     if (log) fprintf(log, "shortcut: frame gen %d\n", g_set.fg);
+#if defined(LPZ_FSR) && defined(FSR_PADFIX)
+  } else if (g_menu_open && !(b & (BT_L1 | BT_R1 | BT_L3 | BT_R3))) {   /* (upstream: no navigation with a shortcut's buttons held) */
+#else
   } else if (g_menu_open && !(b & (BT_L1 | BT_R1))) {
+#endif
     /* navigation (with repeat while holding up/down) */
     uint32_t nav = pressed;
     if (b & (BT_UP | BT_DOWN)) {
@@ -546,4 +654,7 @@ static void menu_tick(pid_t pid, uint32_t b, uint64_t now_ms, FILE *log) {
 #ifdef LPZ_FSR
 #undef settings_save
 #undef notify
+#endif
+#ifdef PF_FIRE
+#undef PF_FIRE
 #endif

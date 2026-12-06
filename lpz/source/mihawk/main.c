@@ -1124,6 +1124,11 @@ int main(void) {
 #ifdef FSR_LPZ13                                       /* named only when set, as FSR_DM */
           ", FSR_LPZ13=1"
 #endif
+#if defined(FSR_PADFIX) && FSR_PADFIX == 1             /* named only when set, as FSR_DM */
+          ", FSR_PADFIX=1"
+#elif defined(FSR_PADFIX)
+          ", FSR_PADFIX=2"
+#endif
 #if defined(FSR_PAIR_SLOT) && !defined(FSR_SEQ_PREVZ)  /* named only when set, as FSR_DM */
           ", FSR_CAP=pair"
 #elif defined(FSR_PAIR_SLOT)                           /* FSR_PREVZ=1 runs the list stamp too */
@@ -1257,6 +1262,10 @@ int main(void) {
     pad_rc = write_code(pid, MH_PAD_GOT, &pad_mine, 8);
   }
   fprintf(f, "controller: scePadReadState=%#lx hook rc=%d\n", pad_orig, pad_rc);
+#if defined(LPZ_FSR) && defined(FSR_PADFIX)
+  { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);   /* the controller's diagnostic line counts from here (padfix.h) */
+    lpz_pad_diag_start(pad_orig, pad_mine, pad_rc, (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000); }
+#endif
 #if defined(LPZ_FSR) && defined(AUTO)
   lpz_rate_install(pid, f, s.fn_fliprate);   /* the game's 30 Hz requests held while frame generation runs at 60 Hz */
 #endif
@@ -1325,7 +1334,11 @@ int main(void) {
     }
   } else if (ok && MODE == 2) {
 #ifdef AUTO
+#if defined(LPZ_FSR) && defined(FSR_PADFIX)
+    notify(pf_toast("frame generation ON (60 fps)"));   /* with the menu's shortcuts (padfix.h) */
+#else
     notify(FG_NAME ": frame generation ON (60 fps)");
+#endif
 #else
     notify(FG_NAME ": MihawkGen ON for 30 s");
 #endif
@@ -1513,6 +1526,10 @@ int main(void) {
 #if defined(LPZ_FSR) && defined(FSR_LPZ13)
       if (s.stage == 5) lpz_hz_tick(f, &s, t);       /* 120 Hz: a notice (hz120.h) */
       if (t % 2 == 1) lpz_aux_tick(pid, f, t, (uint32_t)s.gen_idx, g_gen);   /* the second video output, on a change */
+#ifdef FSR_PADFIX
+      { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);   /* the controller's diagnostic line, when due (padfix.h) */
+        lpz_pad_diag_tick(pid, f, t, s.calls, (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000); }
+#endif
 #endif
       if (t % 30 == 0) trip_report(f, t, &s);
       if (t % 30 == 5 && s.pipe_kind >= 1 && g_lp->scr_wave) {    /* the game's scratch register (saved by the list) */
