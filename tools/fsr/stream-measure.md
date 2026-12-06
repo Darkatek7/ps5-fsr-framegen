@@ -6764,3 +6764,110 @@ patches off.
 
 **Not shown:** int27's 60% half and a switch in the menu on the console; the depth at 50% at the flip; the owner's verdict
 on the shadow at 50%; check-hud's selftest and check-copy at 1080p; the render-pixel thresholds at 50%.
+
+## Floating markers (FSR_UIMOTION=1, int28b, v1.0.0; run 101)
+
+2026-12-05 and 06. With `FSR_HUD=layer` every pixel the game's HUD layer covers is the current frame's pixel, so a marker
+the game draws over a place in the world (a shop, a vehicle) stood at the current frame's place in every generated frame
+and moved in steps at 30 Hz over a world that moves at 60 Hz. run56-fadeout2's console output also showed a grey patch
+where the marker had been in the previous frame. The idea and the classifier are ps5-mvfg's UI motion (PR #163 by
+VibePorter, Swordpdf/ps5-mvfg f590735, GPL-3.0-or-later), reimplemented here on the current HUD layer (reference -22), the
+previous frame's coverage `hud_keep.comp` keeps (R8, half the display's size) and the copy of the game's vectors FSR reads.
+Design: `out/keep/run100/uimotion/DESIGN.md`; implementation and proofs: `out/keep/run101/uimotion/REPORT.txt` (int28, v1)
+and `out/keep/run101/uimotion-b/REPORT.txt` (int28b); the builds: `out/fsrtest_int28b_READY.txt`.
+
+**What the console's captures held** (the design's prototype on run 56, 58, 59, 60 and 63's captures, 34 of them, 25 with
+HUD): every screen-fixed tile (the minimap, the bars, the money, the weapon wheel, a static marker) is STILL; 280 to 324 of
+about 330 UI tiles a capture end at a zero misfit of 0 (the weapon wheel's 1265 all), the rest are minimap tiles, whose
+inside turns, STILL by the PR's minimap box. 7 moving markers, each one icon of 60 to 100 display px. In both fast turns the marker moved 27 to 35% less
+than the world under it (uniform vectors there, so not parallax; a smoothed camera for the markers would fit, not shown),
+which the world's candidates alone cannot bridge: the PR's element motion (the element's own centroid shift) and a local
+search find 5 of the 7. The other two (run63-sdr-1 and -3) move against every surface near them and stay held.
+
+**The passes** (`tools/fsr/ui_motion.comp`, one source, four defines; manifest indices of int28b's 60% sequence):
+
+| pass | index | what |
+|---|---|---|
+| `ui_pack` | 76 | B (the layer's coverage, `hud_keep`'s rule) and A (the kept coverage above 0.9, the game's HUD only) as bit planes at half resolution, only in the 8 x 8 cells `hud_coarse` marks; a flag a tile where `ov_mark` marked the kept image |
+| `ui_tiles` | 77 | every 32 x 32 display tile (16 x 16 half-size texels) with UI: STILL where its misfit at zero is 0, in the PR's minimap box, with a mark in its 3 x 3 tiles, or where zero fits within max(4, pop / 8) (new against the PR: a screen-fixed element that changes a little can be matched along its own edges by a shift of the world); else five world candidates from the vectors, then (nothing fitting) the element motion and a 2- and 1-texel search (within pop / 10): MOVING with a motion d (1/16 display px), UNSURE, or HELD by the hold test. 64-thread groups, sums through LDS, no subgroup operations (lavapipe runs it exactly) |
+| `ui_vote` | 78, 79 | two rounds, each reading the states the last left (deterministic, unlike the PR's one pass): an UNSURE tile takes a MOVING neighbour's motion where it fits within max(4, pop / 4) and beats zero, or is HELD where the hold test fails at that motion |
+| `ui_vote` as `ui_hold` | 80 | the element's hold, then the destination lists (up to 2 x 2 tiles a MOVING tile's pixels land on at t = 1/2) and a MOVING bit a tile behind `FSR_STRADDLE`'s plane in F2[0] |
+| `fi_interpolate_..._uim` | 85 | `ffx-uimotion.patch`: a layer pixel of a MOVING tile is no longer held; FSR interpolates the scene there with every tap test as before, without `FSR_LIGHT`'s and `FSR_HUDFALL`'s fills from the pixel itself (it is the icon) |
+| `ui_draw` | 93 | after the `pxl_*` passes, before the gate: output(P) = current(P + d/2), the nearest texel, where the layer covers it and P + d/2 lies in a MOVING tile; the twelve counters added to the copy's control area + 0x6280 |
+
+`ui_motion` is a linear R32UI image of 309248 words (1.18 MiB): the planes, the flags, three record arrays (round 1,
+round 2, the final states), the lists and the counters, written and read inside one list. Images 205.4 / 171.6 MiB at
+60 / 50% (int27 204.2 / 170.4), lists 2869 words (int28 2830), 127 passes, 46 lean barriers. Both of the toggle's sequences get their own push words (the candidates are scaled render -> display per
+axis). Without the define every build is what it was: int27 (v0.4.0), int26 and the normal LPZ build rebuild byte for byte.
+
+**The owner's rules** (2026-12-05): a fading icon travels with the world; about 0.1 ms a list is acceptable; anything the
+classifier cannot explain stays held ("rather held than wrong"); the minimap's edge icons stay held. v1 (int28) broke the
+third in a self-test case ("shared": an icon moving with the world that shares a tile with a still 20 x 20 label moved the
+label with it, the label being within the misfit budget pop / 8). int28b adds two rules:
+- **The hold test.** A tile that would be MOVING with d is HELD when its 48 x 48-texel misfit window (the tile and 32
+  display px around it) holds any texel of UI that d does not explain: still UI (a texel of B that A has at the same place
+  and that lies farther than 1 texel from A moved by d/2) or unexplained UI (a texel of B farther than 2 texels from A
+  moved by d/2: UI popping in, another element beside it). Applied in `ui_tiles` and wherever the vote adopts a motion, so
+  a label-only tile is never taken by the vote. The dilations, not a count, are the tolerance: on the 34 captures every
+  MOVING tile of the 5 moved markers has 0 of either (without dilation up to 17 unexplained texels, all within 1), and so has
+  every MOVING tile of the synthetic pass cases (the fast-fading icon needs the 2). A count of 4 let a still 4 x 4 px speck
+  beside a moving icon move with it and be drawn 75 px away (case "speck").
+- **The element's hold.** A MOVING tile is HELD where a HELD tile reaches it through 8-adjacent MOVING tiles whose motions
+  differ by at most 16 display px per axis, within 7 tiles (14 steps in LDS over a box of 15 x 15 tiles), so an element is
+  moved whole or held whole, never torn. 16 px: the largest difference between adjacent tiles of one element seen is 6 px
+  (a slowly lagging icon), 2.6 px on the console; two different elements differ by 170 px and more. 7 tiles: the largest
+  moving element on the console spans 4 tiles, the synthetic seam case 8.
+A held element is int27's picture bit for bit. On the 34 captures int28b moves the same 5 markers with the same tiles and
+motions as int28; none of them has other UI within 32 px.
+
+**The proofs on the PC** (the build's own kernels, `out/fsr-int28b`):
+- `tools/fsr/uimotion.py` models the passes in integers, bit for bit. `check-ui.py --lavapipe` on the 34 captures (59 runs,
+  25 also with marks, other rules, a count of 2 and garbage in the light buffer) and `--fuzz` (12 scenes at 2304 x 1296, 6
+  at 1920 x 1080, with still and popping-in UI beside moving elements and long bars held at one end): every plane bit,
+  record of all three arrays, list, MOVING bit, counter and drawn pixel equal.
+- `check-ui.py --selftest` (`uiselftest.py`: synthetic scenes with a true mid frame through fichain's whole chain, int26's
+  chain against it with the option): 18 cases, 0 failed, 2 failed as known limits; 12 of 13 faults caught, so it exits 1.
+  A world-anchored icon at mid: its core 0.00 codes off the truth against int27's 51.95, its old place 0.00 against 67.30
+  (SDR; in HDR 0.00 against 208.03 and 270.14; lagging the world by 30%: 1.08 against 88.82). Held whole as they must, each int27's output byte for
+  byte: shared, speck, popin-beside, slow-lag, subtitle, minimap-blip, pop-in, ov-mark, A from another frame, A one texel
+  off. The fault not caught is `ui_draw` without its own-tile test: with the hold test no picture can separate it (a pixel
+  an entry reaches outside its tile lies in that tile's misfit window), so only the model catches it.
+- `check-ui.py --fg-selftest` through int28bm's manifest: `check-fg.py`'s stage `ui` (FSR_CAP=ui: the `ui_motion` words,
+  the vectors, the layer and both frames in a window of 672 x 336 render texels at the centre) passes the clean captures,
+  reads "inconclusive" where nothing in the window is MOVING, and fails all 12 injected faults.
+- `check-same.py uimotion`: with screen-fixed HUD only (synthetic pan and turns in SDR and HDR, LPZ's counter on and off,
+  five lab scenes), int27's chain and int28b's give the same picture bit for bit on 14 scenes; the control with a moving
+  icon differs only at the icon's two places.
+- listlint and its 20 faults on both sequences of int28b, int28bp and int28bm; host tests (test-menu, test-res,
+  test-cphook on int28b's copy routine, which is int26's byte for byte).
+
+**On the console** (run 101, 2026-12-06, HDR, 60%, int28bp = int28b + `FSR_PROF=1`, the same picture; the owner on foot in
+town; `out/keep/run101/console/`): the variant line names `FSR_UIMOTION=1`, lists 3389 words (the clocks included), `fsr:
+res:` the 2304x1296 sequence, 208 MiB. The copy armed at t=57, not t=36: the ladder's r1 stage came back incomplete because
+the game made no upscaler calls for about a second at a load (a camera cut, the field of view 0.865 -> 0.466), and it was
+asked again after 3 s of steady calls; `fsr_copy_em_teste` went after 20 s healthy. No failed check, `fsr: mvcheck:` 0
+lists. `fsr: ui:` while playing: up to 96% of a ten-second window's lists with moving UI (314 of 327, 6.35 moving tiles a
+list, 0.20 held of which 0.04 by the hold test), 1 to 54% in the other windows that had any, none with no marker in
+view; windows with UI on up to all 8160 tiles (full-screen UI) had none moving. The owner: "the markers look
+good". The GPU time by `check-prof.py`:
+
+| profile | where | UI motion passes | of that | the list (FSR_PROF's clocks) |
+|---|---|---|---|---|
+| 1 (208 lists) | no moving marker | 0.071 ms | ui_pack 0.017, ui_tiles 0.020, ui_vote 0.010 / 0.009 / 0.008, ui_draw 0.0065 | 7.89 ms |
+| 2 (232 lists) | standing and turning at a marker | 0.112 ms | ui_tiles 0.028, ui_hold 0.020, ui_draw 0.028 | 7.39 ms |
+
+The estimate was 0.08 to 0.19 ms. `fi_interpolate`'s `_uim` kernel took 1.89 and 1.82 ms. The "GPU our list" lines of the
+session (ten-second means once armed): 5.7 to 8.1 ms. The game at 60% with frame generation on: 34.1 to 36.7 ms a frame,
+17 to 79% late (on foot in town; v0.4.0's release config renders at 50%).
+
+**Known limits:** a fast-fading icon (150 px a frame) tears by about 2 px for one generated frame (the kept coverage of a
+half-transparent element is 2 texels narrower than this frame's; a slowly fading one, 13 px a frame, is held whole); a long
+element over a zoom stretches by about 1 px (its tiles take the world's motion under them, 0.6 px apart); a marker with
+any other UI within 32 display px (a label, a prompt, the minimap's edge) is held for those frames, and the minimap's edge
+icons stay held; an element longer than 8 tiles held at one end only is moved beyond the reach (not met); a translucent
+icon carries the current frame's background with it. `check-hud.py`, `check-screen.py` and `check-fg.py`'s `interp` and
+`hud` stages do not know MOVING tiles.
+
+**Not shown:** int28b itself on the console; int28bm, so stage `ui` has never compared the console's kernels with the PC
+on a console capture; anything at 50% on the console (the release config's size); driving, subtitles and prompts in
+motion; how often a real marker passes other UI and is held.

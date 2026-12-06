@@ -30,7 +30,10 @@ foliage). Not there: scene change detection, per-frame constants (near, field of
 the upscaler, and a cure for what stock FSR leaves at very fast turns (a step where the previous frame's sample
 leaves the screen, dashes beside near silhouettes, blocky patches at the edge the picture leaves through). In heavy
 scenes the game still falls below 30 frames a second at 60% (up to 37.5 ms a frame while driving); rendered at 50%
-(1920 x 1080, v0.4.0's config) it held 33.3 to 33.7 ms on one drive (run 100).
+(1920 x 1080, v0.4.0's config) it held 33.3 to 33.7 ms on one drive (run 100). **v1.0.0 (int28b) moves the markers the
+game anchors in the world with the world** (`FSR_UIMOTION=1`, ps5-mvfg's UI motion reimplemented): the HUD layer held
+them at the current frame's place, so they moved at 30 Hz; whatever its classifier cannot explain stays held. Its passes
+took 0.07 to 0.11 ms a list in run 101 (int28bp at 60%; the owner: the markers look good).
 
 The owner writes German: answer in German. Code, comments, commit messages and docs are English. That includes
 `lpz/`: its comments and its log, toast and generator strings were translated from upstream's Portuguese on
@@ -300,7 +303,42 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   captured. The console went down twice with int27 loaded, both times while the owner streamed the picture to Moonlight
   (ProsperoSunshine on the console): at the game's logo on its first start and right after a close; the starts and
   closes without a stream ran (below, "The console went down"). "The notch, integrated", "Invalid game vectors" and "The render resolution"
-  at stream-measure.md's end. `FSR_PLACE=1` (with `FSR_SEQ=fg`, with `FSR_HUD=layer` also
+  at stream-measure.md's end. `FSR_UIMOTION=1` (int28b, v1.0.0; 2026-12-05; on int26's chain: `FSR_SEQ=fg FSR_HUD=layer
+  FSR_HUDPREV=1 FSR_HUDFALL=1 FSR_LIGHT=1 FSR_STRADDLE=2 FSR_GATE=1`, with the optical flow, not with `FSR_SHADE=1`): UI the
+  game anchors in the world (a marker over a shop, a vehicle's icon), which `FSR_HUD=layer` held at the current frame's
+  place so that it moved at 30 Hz, moves with the world in the generated frame. The idea and the classifier are ps5-mvfg's
+  UI motion (PR #163 by VibePorter, f590735), reimplemented. `tools/fsr/ui_motion.comp`, after `hud_coarse`: `ui_pack` (the
+  layer's coverage B and the kept coverage A above 0.9 as bit planes at half resolution, a flag a tile at `ov_mark`'s
+  marks), `ui_tiles` (every 32 x 32 display tile with UI STILL, MOVING with a motion d, UNSURE or HELD: the misfit at zero,
+  STILL at 0 or within max(4, pop / 8), then five world candidates from the copy's vectors, then the PR's element motion and
+  a local search; the PR's minimap box and a mark in the 3 x 3 tiles keep a tile STILL), `ui_vote` twice (an UNSURE tile
+  takes a MOVING neighbour's motion where it fits within max(4, pop / 4); two rounds, deterministic) and a third time as `ui_hold`, the element's hold (a MOVING tile that a HELD one reaches
+  through 8-adjacent MOVING tiles whose motions differ by at most 16 display px, within 7 tiles, is held too, so an element
+  moves whole or is held whole; then the destination lists and a MOVING bit a tile behind `FSR_STRADDLE`'s plane in F2[0]),
+  `fi_interpolate`'s `_uim` kernel (`ffx-uimotion.patch`: a MOVING tile's layer pixels are no longer held, FSR interpolates
+  the scene there, without `FSR_LIGHT`'s and `FSR_HUDFALL`'s fills from the current pixel, which is the icon) and `ui_draw`
+  after the `pxl_*` passes and before the gate (output(P) = current(P + d/2), the nearest texel, where the layer covers it).
+  The hold test (the owner's rule of 2026-12-05, "rather held than wrong"): a tile that would be MOVING with d is HELD when
+  its 48 x 48-texel window holds any texel of UI that d does not explain (still: in B and A at the same place and farther
+  than 1 texel from A moved by d/2; unexplained: farther than 2 texels from it), in `ui_tiles` and wherever the vote adopts
+  a motion; a held element is int27's picture bit for bit. `ui_motion` is a linear R32UI image of 309248 words (1.18 MiB;
+  images 205.4 / 171.6 MiB at 60 / 50%, lists 2869 words); 12 counters at the copy's control area + 0x6280, `fsr: ui:`
+  every 10 s (lists, lists with moving UI, then a list's tiles: with UI, moving, unsure, held, held by the hold test, ...).
+  `tools/fsr/uimotion.py` models the passes bit for bit; `check-ui.py --lavapipe` (the build's kernels against it on the 34
+  console captures with HUD coverages), `--fuzz` (60% and 50%), `--selftest` (`uiselftest.py`: synthetic scenes with a true
+  mid frame through fichain's whole chain; 18 cases, 2 known limits, 12 of 13 faults caught, so it exits 1: `ui_draw`
+  without its tile test only the model catches) and `--fg-selftest` (`check-fg.py`'s stage `ui`, `FSR_CAP=ui`, int28bm's
+  window 672 x 336 render texels at the centre); `check-same.py uimotion` (screen-fixed HUD only: int27's picture bit for
+  bit on 14 scenes). Known limits: a fast-fading icon tears by about 2 px for one generated frame, a long element over a
+  zoom stretches by about 1 px (tiles 0.6 px apart); a marker with other UI within 32 display px (a label, a prompt, the
+  minimap's edge) and the minimap's edge icons stay held as in int27. On the console (run 101, 2026-12-06, HDR, 60%, int28bp
+  = int28b + `FSR_PROF=1`, the owner on foot in town): armed at t=57 (the ladder's r1 incomplete because the game made no
+  upscaler calls for about a second at a load, asked again after 3 s of steady calls), no failed check, up to 96% of a
+  ten-second window's lists with moving UI (314 of 327) and none without a marker in view; the six passes 0.071 ms a list
+  with no moving marker and 0.112 ms at one (`check-prof.py`); the owner: "the markers look good". Not run: int28b itself,
+  int28bm (stage `ui` on a console capture), anything at 50%. "Floating markers (FSR_UIMOTION=1, int28b, v1.0.0; run 101)"
+  at stream-measure.md's end.
+  `FSR_PLACE=1` (with `FSR_SEQ=fg`, with `FSR_HUD=layer` also
   `FSR_HUDPREV=1`; int19 is int18 plus it, built 2026-12-03, not run on the console): `pxl_place.comp` after `pxl_apply`.
   `pxl_place_mean` keeps the surface layer's light (a still vehicle's or character's own pixels left out) of the previous,
   current and generated frame per 4 x 4 and 16 x 16 block, in `pxl_mean`'s memory; `pxl_place` relights FSR's picture with
@@ -332,7 +370,8 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   `FSR_HUDPREV=1 FSR_HUDFALL=1 FSR_SIL=1`; v0.3.0 (int24) adds `FSR_STILL=1 FSR_EDGEFIELD=1 FSR_LIGHT=1 FSR_LIGHTZ=1
   FSR_SLIDE=1 FSR_STILLFIELD=1 FSR_STILLLAND=3 FSR_WAIT=1 FSR_GATE=1 FSR_CUT=1 FSR_BARRIER=lean FSR_PXLIGHT=1 FSR_PREVZ=6
   FSR_PXBAND=1 FSR_OVCLEAN=1 FSR_PXSPLIT=1 FSR_HUDCOARSE=1 FSR_PLACE=1 FSR_PERF2=1 FSR_PERF3=1 FSR_CAP=pair`; v0.4.0 (int27)
-  adds `FSR_STRADDLE=2 FSR_MVCHECK=1 FSR_RES_PCT=toggle` (and so `FSR_DEPTH=hook`). Every test build ends with `listlint.py`, which rebuilds
+  adds `FSR_STRADDLE=2 FSR_MVCHECK=1 FSR_RES_PCT=toggle` (and so `FSR_DEPTH=hook`); v1.0.0 (int28b) adds `FSR_UIMOTION=1`
+  (without it the build is v0.4.0 byte for byte). Every test build ends with `listlint.py`, which rebuilds
   the per-frame lists with the injector's own builder on the PC and checks packet framing, every address and every
   pass's descriptors against its kernel, and every hazard between two passes against the barriers between them
   (`--selftest`: 14 injected faults, 20 with `FSR_BARRIER=lean`). The default uses the original
