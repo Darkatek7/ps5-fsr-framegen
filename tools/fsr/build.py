@@ -4,7 +4,7 @@
 them LPZ's sequence builder would accept.
 
   tools/fsr/docker-build.sh            every pass
-  tools/fsr/docker-build.sh fi of      only these groups (fi, of, up; fia, fih, fihm, fie, fiae, fihme, fihe, fidm, fiadm, fisil, fiasil, fistill, fiastill, fisilstill, fiasilstill, fihp, fihmp, fihf, fihmf, fis, fihfs, fihmfs, fisilstillh, fiasilstillh, fiho, fihmfh, fihfh, fisilstill2, fiasilstill2, fisilstill2h, fiasilstill2h, fisilpz, fisilpza, fisilpzb, fisilstillpz, fisilstillpza, fisilstillpzb, fiasilpz, fiasilstillpz, fishade, fihfshade, fief, filight, fihflight, fisilstilllz, fiasilstilllz, filightz, fihflightz, filightzs, fihflightzs, fihflightzsc, fihmflightzsc, filightzsnf.., fihmflightzsnf.., fihflightzsnf.., hcnf, filightzsmv, fihmflightzsmv, fihflightzsmv, fihflightzsmvc, fihmflightzsmvc, hcmv, fihflightzscst, fihmflightzscst, filightzsst, fiasilstilllzpzkndst, fisilstilllzpzkst, fisilstilllzst, fihflightzscst2, fihmflightzscst2, filightzsst2, hc only when named)
+  tools/fsr/docker-build.sh fi of      only these groups (fi, of, up; fia, fih, fihm, fie, fiae, fihme, fihe, fidm, fiadm, fisil, fiasil, fistill, fiastill, fisilstill, fiasilstill, fihp, fihmp, fihf, fihmf, fis, fihfs, fihmfs, fisilstillh, fiasilstillh, fiho, fihmfh, fihfh, fisilstill2, fiasilstill2, fisilstill2h, fiasilstill2h, fisilpz, fisilpza, fisilpzb, fisilstillpz, fisilstillpza, fisilstillpzb, fiasilpz, fiasilstillpz, fishade, fihfshade, fief, filight, fihflight, fisilstilllz, fiasilstilllz, filightz, fihflightz, filightzs, fihflightzs, fihflightzsc, fihmflightzsc, filightzsnf.., fihmflightzsnf.., fihflightzsnf.., hcnf, filightzsmv, fihmflightzsmv, fihflightzsmv, fihflightzsmvc, fihmflightzsmvc, hcmv, fihflightzscst, fihmflightzscst, filightzsst, fiasilstilllzpzkndst, fisilstilllzpzkst, fisilstilllzst, fihflightzscst2, fihmflightzscst2, filightzsst2, fihflightzscst2uim, fihmflightzscst2uim, fihmflightzscst2uimk, hcui, hc only when named)
   FSR_SDK_DIR, FSR_OUT_DIR    other directories than out/ffx-sdk, out/fsr (relative: to the repo); docker-build.sh
                               does not pass them on, so give them to its docker run with -e
 
@@ -57,6 +57,8 @@ motion (ffx-lightmv.patch, pxl_apply.comp's PXL_MV; LIGHTMV_RAMP below). "fihfli
 union, STRADDLE_PATCH below): int24's fi_interpolate and mask with the straddle term and its depth gate, <pass>..._straddle.
 "fihflightzscst2", "fihmflightzscst2" and "filightzsst2" are FSR_STRADDLE=2's fi_interpolate, <pass>..._straddle2: the
 moved test on the larger side (FFX_FRAMEINTERPOLATION_STRADDLE_MOVED 3); its mask is FSR_STRADDLE=1's.
+"fihflightzscst2uim", "fihmflightzscst2uim" (and the fault "fihmflightzscst2uimk") are FSR_UIMOTION=1's fi_interpolate on top
+of those (ffx-uimotion.patch), <pass>..._straddle2_uim; "hcui" builds only tools/fsr/ui_motion.comp's kernels.
 
 Output: out/fsr/<pass>.{spv,json,txt,bin,cache} and a table. The exit status is 0 only if every pass is accepted.
 Nothing here runs on the console and nothing under lpz/ is written."""
@@ -355,6 +357,20 @@ GROUPS['fihflightzscst2'] = dict(GROUPS['fihflightzscst'], suffix='_atlas_hudfal
 GROUPS['fihmflightzscst2'] = dict(GROUPS['fihmflightzscst'], suffix='_hudfall_lightz_slide_hc_straddle2',
                                   defs=GROUPS['fihmflightzsc']['defs'] + STRADDLE_FI2)
 GROUPS['filightzsst2'] = dict(GROUPS['filightzsst'], suffix='_lightz_slide_straddle2', defs=GROUPS['filightzs']['defs'] + STRADDLE_FI2)
+# FSR_UIMOTION=1 (with FSR_STRADDLE=2): fi_interpolate leaves the current HUD layer's pixels of a MOVING tile to the scene (a
+# bit a tile in the light buffer's tail, tools/fsr/ui_motion.comp; the idea is ps5-mvfg's PR #163), without FSR_LIGHT's rule
+# and FSR_HUDFALL's fallback there (ffx-uimotion.patch on top of STRADDLE_PATCH): fihflightzscst2uim
+# <pass>_atlas_hudfall_lightz_slide_hc_straddle2_uim (console), fihmflightzscst2uim <pass>_hudfall_lightz_slide_hc_straddle2_uim
+# (PC); fihmflightzscst2uimk <pass>_hudfall_lightz_slide_hc_straddle2_uimk keeps both rules at those pixels, a fault for
+# tools/fsr/check-ui.py's self-test (PC only; tools/fsr/build-test.sh builds all three with FSR_UIMOTION=1)
+UIMOTION_PATCH = STRADDLE_PATCH + ('ffx-uimotion.patch',)
+UIMOTION_FI = ['-DFFX_FRAMEINTERPOLATION_UI_MOTION=1']
+GROUPS['fihflightzscst2uim'] = dict(GROUPS['fihflightzscst2'], suffix='_atlas_hudfall_lightz_slide_hc_straddle2_uim', patch=UIMOTION_PATCH,
+                                    defs=GROUPS['fihflightzscst2']['defs'] + UIMOTION_FI)
+GROUPS['fihmflightzscst2uim'] = dict(GROUPS['fihmflightzscst2'], suffix='_hudfall_lightz_slide_hc_straddle2_uim', patch=UIMOTION_PATCH,
+                                     defs=GROUPS['fihmflightzscst2']['defs'] + UIMOTION_FI)
+GROUPS['fihmflightzscst2uimk'] = dict(GROUPS['fihmflightzscst2uim'], suffix='_hudfall_lightz_slide_hc_straddle2_uimk', optional=True,
+                                      defs=GROUPS['fihmflightzscst2uim']['defs'] + ['-DFFX_FRAMEINTERPOLATION_UI_MOTION_KEEP_RULES=1'])
 # FSR_PERF2=1: the optical flow's search with its sums of absolute differences on the masked SAD instruction and an exact
 # correction where a pixel byte is 0 (ffx-msad.patch): ofm, of_compute_optical_flow_advanced_v5_msad (the console). For
 # tools/fsr/check-same.py msad on lavapipe, the stock search and that one with their reductions through LDS (any wave size):
@@ -418,6 +434,12 @@ HC_VARIANTS = {'gate_copy_cut': ('gate_copy.comp', ['-DGATE_CUT=1']),   # FSR_CU
                'pxl_place_hud_gate': ('pxl_place.comp', ['-DPLACE_HUD=1', '-DPLACE_FAST=1', '-DPLACE_GATE=1']),
                'pxl_place_mean_gate': ('pxl_place.comp', ['-DPLACE_MEAN=1', '-DPLACE_FAST=1', '-DPLACE_GATE=1']),
                'pxl_place_mean_hud_gate': ('pxl_place.comp', ['-DPLACE_MEAN=1', '-DPLACE_HUD=1', '-DPLACE_FAST=1', '-DPLACE_GATE=1'])}
+# FSR_UIMOTION=1: UI the game anchors in the world moves with it (tools/fsr/ui_motion.comp; the idea is ps5-mvfg's PR #163 by
+# VibePorter): its four passes; the source without a define is ui_tiles again (built as ui_motion, which nothing runs). hcui:
+# only these kernels of tools/fsr/*.comp (they are in hc as well)
+UI_HC = {'ui_pack': ('ui_motion.comp', ['-DUI_PACK=1']), 'ui_tiles': ('ui_motion.comp', ['-DUI_TILES=1']),
+         'ui_vote': ('ui_motion.comp', ['-DUI_VOTE=1']), 'ui_draw': ('ui_motion.comp', ['-DUI_DRAW=1'])}
+HC_VARIANTS.update(UI_HC)
 # FSR_NFILL (PC only so far, tools/fsr/ffx-nfill.patch on top of ffx-slide.patch, and pxl_apply.comp's PXL_NFILL): the fill
 # where neither frame is painted because one sample lies off screen and the mask rejects the other (the band below a vehicle
 # the road leaves the screen through). Fill 1 the current frame's own pixel (int18's), 2 the mean of both frames' own pixels
@@ -471,6 +493,7 @@ PXL_MV = ['-DPXL_MV=1', '-DPXL_MV_NONE=%.1f' % LIGHTMV_RAMP[0], '-DPXL_MV_FULL=%
 MV_HC = dict({'pxl_apply_mv': ('pxl_apply.comp', PXL_MV)},
              **{_k + '_mv': ('pxl_apply.comp', _v[1] + PXL_MV) for _k, _v in HC_VARIANTS.items() if _k.startswith('pxl_apply')})
 GROUPS['hcmv'] = dict(glsl=True, optional=True, variants=MV_HC)     # only these kernels of tools/fsr/*.comp
+GROUPS['hcui'] = dict(glsl=True, optional=True, variants=UI_HC)     # FSR_UIMOTION=1's kernels alone
 RADV_ENV = dict(RADV_PERFTEST='cswave32', RADV_FORCE_FAMILY='navi21')
 
 

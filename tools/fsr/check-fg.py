@@ -1208,6 +1208,138 @@ def judged_stages(M):
     return stages
 
 
+def ui_stage(folder, M, log):
+    """FSR_UIMOTION=1's capture (FSR_CAP=ui, tools/fsr/sequence.py): the ui_motion buffer whole, the copy's vectors in a
+    render window, the previous, current and generated frame and the HUD layer in the display window over it, and
+    hud_previous_pairs. Judged against tools/fsr/uimotion.py, which equals the four kernels bit for bit on lavapipe
+    (tools/fsr/check-ui.py): ui_pack's planes against hud_pair's two coverages (whole: B is this frame's coverage, A the kept
+    one without ov_mark's marks, ov the tiles with a mark); ui_tiles on the tiles whose vector samples lie in the window; both
+    vote rounds, the element's hold and the lists, whole (the hold is a function of round 2's records and round 2 of round
+    1's, which the buffer keeps in arrays 2, 0 and 1; round 1 of the records ui_tiles wrote, which round 1 keeps but where
+    it voted); the counters against the records; ui_draw on the
+    destination pixels of the window whose every candidate source lies in it (each drawn pixel is the current frame's at
+    its source, every other one is not drawn); and the old places (the current layer's pixels of a MOVING tile that nothing
+    draws over) not left as the current frame where the scene changed. -> 'ok', 'FAIL' or 'inconclusive' (no MOVING tile
+    in the window, or a list the gate showed the current frame in)."""
+    import uimotion as um
+    U, C = M['uimotion'], M['uimotion']['capture']
+    W, H = M['width'], M['height']
+    RW, RH = M['render']
+    E = {e['name']: e for e in M['images']}
+    load = lambda n: ref.console(folder, E[n]).levels[0]
+    L = um.lay(W, H)
+    g = um.unpack(load(C['motion']).reshape(-1)[:U['words']], W, H)
+    B, A, ov, rec0, rec1, recf, lists, ctr = g['B'], g['A'], g['ov'], g['rec0'], g['rec1'], g['recf'], g['lists'], g['ctr']
+    res = []
+    def need(what, good, text=''):
+        res.append(good)
+        log(('   ok    ' if good else '   FAIL  ') + 'ui: ' + what + (': ' + text if text else ''))
+    # ui_pack: hud_pair's bits of the same list (this frame's coverage, the kept one as read: > 1/2)
+    now, read = fichain.unpack_hud_pairs(load(C['kept'])[..., 0], W // 2)
+    h2 = min(now.shape[0], B.shape[0])
+    need('B is hud_pair\'s coverage of this frame', bool((B[:h2] == now[:h2]).all()), '%d of %d texels differ' % (int((B[:h2] != now[:h2]).sum()), B[:h2].size))
+    marks = read[:h2] & ~A[:h2]
+    need('A lies inside the kept coverage hud_pair read', bool(not (A[:h2] & ~read[:h2]).any()), '%d texels of A outside it' % int((A[:h2] & ~read[:h2]).sum()))
+    mp = np.zeros((L['ty'] * 16, L['tx'] * 16), bool); mp[:h2, :marks.shape[1]] = marks
+    ovm = mp.reshape(L['ty'], 16, L['tx'], 16).any(axis=(1, 3)).ravel()
+    need('ov is the tiles where the kept coverage holds what A has not (ov_mark\'s marks)', bool((ov.astype(bool) == ovm).all()),
+         '%d tiles with ov, %d by the marks, %d differ' % (int(ov.astype(bool).sum()), int(ovm.sum()), int((ov.astype(bool) != ovm).sum())))
+    P = um.Planes(B, A)
+    st0, st1, stf = rec0[:, 2] & 15, rec1[:, 2] & 15, recf[:, 2] & 15
+    fl0, fl1, flf = rec0[:, 2] >> 4 & um.FLAGS, rec1[:, 2] >> 4 & um.FLAGS, recf[:, 2] >> 4 & um.FLAGS
+    voted1 = (fl1 & um.F_VOTED1) != 0
+    # round 1's input as ui_tiles wrote it: round 1 keeps every record it does not vote, and a voted one was UNSURE, without
+    # the flags the vote adds (voted, and held by the hold test where it holds what it adopted) and with a best misfit of 0
+    # (the vote writes its own)
+    src = rec1.copy()
+    src[voted1, 0] = 0; src[voted1, 1] = 0
+    src[voted1, 2] = (rec1[voted1, 2] & np.uint32(0xfff0 & ~((um.F_VOTED1 | um.F_HOLD) << 4))) | um.UNSURE
+    c_ = np.zeros(16, np.int64)
+    r1, _, _ = um.vote(src, B, A, W, H, c_, False, True, False, P)
+    bad1 = np.nonzero((r1 != rec1).any(axis=1))[0]
+    need('vote round 1 (whole, from the records it keeps)', len(bad1) == 0, '%d tiles voted, %d differ%s' % (int(voted1.sum()), len(bad1), ' (first %s)' % bad1[:5].tolist() if len(bad1) else ''))
+    r0, _, _ = um.vote(rec1, B, A, W, H, c_, True, True, False, P)
+    bad0 = np.nonzero((r0 != rec0).any(axis=1))[0]
+    need('vote round 2 (whole, from round 1\'s records)', len(bad0) == 0, '%d tiles voted, %d differ' % (int(((fl0 & um.F_VOTED2) != 0).sum()), len(bad0)))
+    rf, lists_m, bits_m = um.vote(rec0, B, A, W, H, c_, False, False, True, P, 0, True)
+    badf = np.nonzero((rf != recf).any(axis=1))[0]
+    need('the element\'s hold (whole, from round 2\'s records)', len(badf) == 0,
+         '%d tiles held with their element, %d by the hold test, %d differ' % (int(((flf & um.F_HELD) != 0).sum()), int(((flf & um.F_HOLD) != 0).sum()), len(badf)))
+    badl = um.compare_lists(lists, lists_m)
+    need('the lists (whole)', not badl, '%d destination tiles with entries, %d differ' % (sum(1 for s_, c in lists_m if c), len(badl)))
+    over = sum(max(c - um.K, 0) for s_, c in lists_m)
+    want = {um.C_UI: int((st1 != um.NONE).sum()), um.C_MOVING: int((stf == um.MOVING).sum()), um.C_UNSURE: int((stf == um.UNSURE).sum()),
+            um.C_VOTED: int(voted1.sum()) + int(((fl0 & um.F_VOTED2) != 0).sum()), um.C_OVER: over,
+            um.C_STEP2: int(((fl1 & um.F_STEP2) != 0).sum()), um.C_SEARCHED: int(((fl1 & um.F_SEARCHED) != 0).sum()),
+            um.C_EARLY: int(((fl1 & um.F_EARLY) != 0).sum()), um.C_HELD: int((stf == um.HELD).sum()),
+            um.C_HOLD: int(((flf & um.F_HOLD) != 0).sum())}
+    got = {k: int(ctr[k]) for k in want}
+    need('the list\'s counters agree with its records', got == want, ', '.join('%s %d%s' % (um.COUNTERS[k], got[k], '' if got[k] == want[k] else ' (records: %d)' % want[k]) for k in sorted(want)))
+    # ui_tiles on the tiles whose vector samples (render texel q * RW // W of q in the tile) lie in the captured window
+    (rx, ry, rw, rh), (dx, dy, dw, dh) = C['render'], C['display']
+    V = np.full((RH, RW, 2), np.nan, np.float16)
+    V[ry:ry + rh, rx:rx + rw] = load(C['vectors']).reshape(rh, rw, 2)
+    win_t = {ty * L['tx'] + tx for ty in range(L['ty']) for tx in range(L['tx'])
+             if rx <= tx * 32 * RW // W and (tx * 32 + 31) * RW // W < rx + rw and ry <= ty * 32 * RH // H and (ty * 32 + 31) * RH // H < ry + rh}
+    rt, _ = um.tiles(B, A, ov, V, W, H, P=P, only=win_t)
+    wt = sorted(t for t in win_t if st1[t] != um.NONE or rt[t, 2] & 15)
+    badt = [t for t in wt if not ((rt[t] == src[t]).all() if not voted1[t] else
+                                  ((rt[t, 2] & 15) == um.UNSURE and (rt[t, 2] & 0xfff0) == (src[t, 2] & 0xfff0) and rt[t, 3] == src[t, 3]))]
+    nmov = int(sum(1 for t in wt if stf[t] == um.MOVING))
+    need('ui_tiles on the %d tiles with UI whose vectors the window holds' % len(wt), not badt,
+         '%d differ%s; %d of them MOVING in the end (%d voted)' % (len(badt), ' (first %s)' % [divmod(t, L['tx'])[::-1] for t in badt[:5]] if badt else '',
+                                                                   nmov, int(sum(1 for t in wt if voted1[t] or fl0[t] & um.F_VOTED2))))
+    # ui_draw in the display window
+    cur, out, prv = (load(C[k]) for k in ('current', 'output', 'previous'))
+    lay_ = load(C['layer'])
+    word = lambda a: a.reshape(a.shape[0], a.shape[1], -1).view(np.uint32)[..., 0] if a.dtype == np.uint8 else a.reshape(a.shape[0], a.shape[1])
+    cw, ow, pw = word(cur), word(out), word(prv)
+    lm = (lay_.max(axis=2).astype(np.float32) / np.float32(255.0)) > np.float32(um.LAYER_T)
+    if (cw == ow).all():
+        log('   NOTE  ui: the generated frame is the current one in the whole window (the gate showed it: no fresh copy in this list)')
+        return 'FAIL' if not all(res) else 'inconclusive'
+    drawn = np.zeros((dh, dw), bool); known = np.zeros((dh, dw), bool); src_y = np.zeros((dh, dw), np.int64); src_x = np.zeros((dh, dw), np.int64)
+    for D in range(L['nt']):
+        es, cnt = lists[D]
+        gy, gx = divmod(D, L['tx'])
+        y0, x0 = gy * 32, gx * 32
+        if not es or y0 < dy or x0 < dx or y0 + 32 > dy + dh or x0 + 32 > dx + dw or cnt > um.K: continue
+        yy, xx = np.mgrid[y0:y0 + 32, x0:x0 + 32]
+        done = np.zeros((32, 32), bool); det = np.ones((32, 32), bool); sy = np.zeros((32, 32), np.int64); sx = np.zeros((32, 32), np.int64)
+        for rnd in (0, 1):
+            for t in sorted(es):
+                d = um.motion(recf[t])
+                px, py = (32 * xx + d[0] + 16) >> 5, (32 * yy + d[1] + 16) >> 5
+                inw = (px >= dx) & (py >= dy) & (px < dx + dw) & (py < dy + dh)
+                ins = (px >= 0) & (py >= 0) & (px < W) & (py < H)
+                tb = (py >> 5) * L['tx'] + (px >> 5)
+                ok_ = ins & ((tb == t) if rnd == 0 else (stf[np.clip(tb, 0, L['nt'] - 1)] == um.MOVING))
+                det &= done | ~ok_ | inw                      # a candidate the window cannot judge, before the pixel is decided
+                hit = np.zeros((32, 32), bool)
+                hit[inw & ok_] = lm[(py - dy)[inw & ok_], (px - dx)[inw & ok_]]
+                new = hit & ~done
+                sy[new], sx[new] = py[new] - dy, px[new] - dx
+                done |= new
+        sl = (slice(y0 - dy, y0 - dy + 32), slice(x0 - dx, x0 - dx + 32))
+        drawn[sl], known[sl], src_y[sl], src_x[sl] = done, det, sy, sx
+    kd = known & drawn
+    eq = ow[kd] == cw[src_y[kd], src_x[kd]]
+    need('ui_draw: every drawn pixel the window determines is the current frame\'s at its source', bool(eq.all()),
+         '%d drawn of %d determined pixels, %d not the source\'s' % (int(kd.sum()), int(known.sum()), int((~eq).sum())))
+    # the old places: the current layer's pixels in a MOVING tile that nothing draws over: FSR's scene, not the current frame
+    # where the scene changed between the frames
+    mt = np.zeros((L['ty'] * 32, L['tx'] * 32), bool)
+    mt[:, :] = np.repeat(np.repeat((stf == um.MOVING).reshape(L['ty'], L['tx']), 32, 0), 32, 1)
+    gone = lm & mt[dy:dy + dh, dx:dx + dw] & known & ~drawn & (pw != cw)
+    surv = float((ow[gone] == cw[gone]).mean()) if gone.any() else 0.0
+    need('the old places: the current frame left in at most 3%% of %d pixels' % int(gone.sum()), surv <= 0.03, '%.2f%%' % (100 * surv))
+    if not all(res): return 'FAIL'
+    if not nmov:
+        log('   NOTE  ui: no MOVING tile in the window: the draw and the old places are not exercised')
+        return 'inconclusive'
+    return 'ok'
+
+
 def check(folder, manifest, log=print, hdr=False):
     global HDR
     HDR = hdr
@@ -1337,6 +1469,13 @@ def check(folder, manifest, log=print, hdr=False):
         log('FSR_PLACEGATE=1: stage placeneed judged as well (a capture of place holds every item it reads and writes)')
     for stage in stages:
         results[stage] = judge(rec, cap, stage, counters, log)
+    if (M.get('uimotion') or {}).get('capture'):               # FSR_UIMOTION=1 with FSR_CAP=ui
+        log('ui: FSR_UIMOTION=1\'s capture, judged against tools/fsr/uimotion.py (window: render %s, display %s; fi_interpolate is %s)'
+            % (M['uimotion']['capture']['render'], M['uimotion']['capture']['display'], M['uimotion']['kernel']))
+        results['ui'] = ui_stage(folder, M, log)
+    elif M.get('uimotion') and 'interp' in stages:
+        log('NOTE  FSR_UIMOTION=1: stage interp runs %s without the MOVING bits (not captured without FSR_CAP=ui): it equals the console '
+            'only where no tile was MOVING' % [p['name'] for p in rec.recorded if p['label'] == 'fi_interpolate'][0])
     v = flow_mode(cap, of, log)
     if v: results['flow'] = v
     log('RESULT: ' + ', '.join('%s %s' % kv for kv in results.items()))

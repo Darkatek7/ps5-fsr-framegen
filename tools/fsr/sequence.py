@@ -336,6 +336,20 @@ assert not CUT or GATE, 'FSR_CUT=1 needs FSR_GATE=1'
 MVCHECK = os.environ.get('FSR_MVCHECK', '') not in ('', '0')
 assert os.environ.get('FSR_MVCHECK', '') in ('', '0', '1'), 'FSR_MVCHECK: 1, 0 or nothing'
 assert not MVCHECK or GATE, 'FSR_MVCHECK=1 needs FSR_GATE=1'
+# FSR_UIMOTION=1 (on int26's chain): UI the game anchors in the world (markers over shops and cars) moves with the world
+# instead of being held at its current place (tools/fsr/ui_motion.comp; the idea is ps5-mvfg's UI motion, PR #163 by
+# VibePorter, f590735). After hud_coarse, ui_pack, ui_tiles and three ui_vote passes (two rounds of the vote, then the
+# element's hold: a tile whose window holds UI its motion does not explain is held, with its whole element) classify the HUD
+# layer's tiles of 32 x 32 display px by the kept coverage and the copy's vectors into the ui_motion image and set a MOVING
+# bit a tile behind FSR_STRADDLE's plane in the light buffer (fichain.ui_motion_base); fi_interpolate runs as *_straddle2_uim
+# (ffx-uimotion.patch: a current-layer pixel of a MOVING tile is the scene's); ui_draw draws the MOVING tiles' UI at
+# t = 1/2 after the place passes and before the gate, and adds the list's counters at uphook.h's FSR_CP_UI
+# (out/keep/run100/uimotion/DESIGN.md)
+UIMOTION = os.environ.get('FSR_UIMOTION', '') not in ('', '0')
+assert os.environ.get('FSR_UIMOTION', '') in ('', '0', '1'), 'FSR_UIMOTION: 1, 0 or nothing'
+assert not UIMOTION or (SEQ == 'fg' and HUD == 'layer' and HUDPREV and HUDFALL and STRADDLE == 2 and FEED and GATE and not SHADE), \
+    'FSR_UIMOTION=1 is built on int26\'s chain: FSR_SEQ=fg FSR_HUD=layer FSR_HUDPREV=1 FSR_HUDFALL=1 FSR_STRADDLE=2 ' \
+    'FSR_MV=copy FSR_GATE=1, not FSR_SHADE=1 (its kernel is fi_interpolate_atlas_hudfall_lightz_slide_hc_straddle2 with ffx-uimotion.patch)'
 PLACE = os.environ.get('FSR_PLACE', '') not in ('', '0')  # FSR_PLACE=1: the light of the place below a still vehicle (pxl_place.comp)
 assert os.environ.get('FSR_PLACE', '') in ('', '0', '1'), 'FSR_PLACE: 1, 0 or nothing'
 assert not PLACE or SEQ == 'fg', 'FSR_PLACE=1 needs FSR_SEQ=fg'
@@ -740,7 +754,8 @@ else:
                            **({'prevzh': PREVZH} if PREVZH else {}), **({'pxband': True} if PXBAND else {}), **({'pxsplit': True} if PXSPLIT else {}),
                            **({'hudcoarse': True} if HUDCOARSE else {}), **({'ovclean': True} if OVCLEAN else {}),
                            **({'place': True} if PLACE else {}), **({'lightmv': True} if LIGHTMV else {}), **({'placegate': True} if PLACEGATE else {}),
-                           **({'stillland': STILLLAND} if STILLLAND else {}), **({'straddle': STRADDLE} if STRADDLE else {}))
+                           **({'stillland': STILLLAND} if STILLLAND else {}), **({'straddle': STRADDLE} if STRADDLE else {}),
+                           **({'uimotion': True} if UIMOTION else {}))
         # constants: cbOF per level and cbOF_SPD (the optical flow above reads slots 0..7), cbFI, the two
         # cbInpaintingPyramid, the counters. Every block packed by fichain; with fichain's defaults its cbOF are this
         # file's CB_OF, which the console has run.
@@ -865,16 +880,30 @@ else:
             # the entry a capture copies holds the rows through it (fgcap.light_grid): 715 rows at 4K, 715 KiB of F2[0]'s 768
             (LPW, LPH), LGW = fgcap.light_grid(W, H, (RW, RH) if LIGHTZ else None, STRADDLE)
             LBW = LPW * LPH if STRADDLE else fichain.hud_coarse_end(W, H, RW, RH) if HUDCOARSE else LPW * LPH
-            assert len(rec.res['light'].data) == 4 * LBW and LBW >= LPW * LPH
+            # FSR_UIMOTION=1: and ui_motion.comp's MOVING bits behind the plane (fichain.ui_motion_base), not in the entry a
+            # capture copies either
+            LALL = fichain.ui_motion_end(W, H, RW, RH) if UIMOTION else LBW
+            assert len(rec.res['light'].data) == 4 * LALL and LBW >= LPW * LPH
             assert not STRADDLE or LBW >= max(fichain.straddle_end(W, H, RW, RH), fichain.hud_coarse_end(W, H, RW, RH))
             if OF != 'off':
                 assert images[F2[0]]['size'] >= 4 * LBW and images[F2[0]]['sw']
                 assert not STRADDLE or images[F2[0]]['size'] >= 4 * fichain.straddle_end(W, H, RW, RH), 'FSR_STRADDLE=1: its plane does not fit into F2[0]'
+                assert images[F2[0]]['size'] >= 4 * LALL, 'FSR_UIMOTION=1: its MOVING bits do not fit into F2[0]'
                 images.append(dict(images[F2[0]], w=LPW, h=LPH, fmt=FMT_R32UI, size=0, sw=0))
                 RES['light'], LIGHT_BUF = len(images) - 1, F2[0]
             else:
                 assert not HUDCOARSE, 'FSR_HUDCOARSE=1: the light buffer is F2[0], which FSR_OF=off has not'
                 RES['light'] = LIGHT_BUF = IMG(LPW, LPH, FMT_R32UI, lin=True)
+        UI_IMG = None
+        if UIMOTION:
+            # FSR_UIMOTION=1: ui_motion.comp's words (the B and A planes, the ov flags, the records of both vote rounds, the
+            # lists, the counters; fichain's ref.Buf 'ui_motion'), a buffer to the four kernels, written and read inside one
+            # list (v1 keeps nothing across lists): a linear R32UI image of rows of 1024 words, bound raw, which FSR_CAP=ui
+            # copies whole. The same for both render sizes (its layout is the display's; uimotion.lay)
+            assert LIGHT and OF != 'off' and LIGHT_BUF == F2[0], 'FSR_UIMOTION=1: its MOVING bits lie in the light buffer, F2[0]'
+            UROWS = fichain.ui_motion_words(W, H) // 1024
+            assert len(rec.res['ui_motion'].data) == 4 * 1024 * UROWS
+            RES['ui_motion'] = UI_IMG = IMG(1024, UROWS, FMT_R32UI, lin=True)
         RFMT = dict(r32f=FMT_R32F, rg16f=FMT_RG16F, r32ui=FMT_R32UI, rg8=FMT_RG8, r8=FMT_R8, r8ui=FMT_R8UI, **({'rgba16f': FMT_RGBA16F} if PXBAND or PLACE else {}))
         # FSR_PLACE=1: place4 and place16 lie in pxl_mean's memory (tiled RGBA16F as they are), which nothing reads after
         # pxl_apply until the next list's pxl_mean writes it again; not when a capture stage reads pxl_mean at the list's end
@@ -883,7 +912,7 @@ else:
         capenv = os.environ.get('FSR_CAP') or ('hud' if HUD else 'dilate,gfield' if HOOK == 'copy' else 'all')
         PLACE_IN_PXL = PLACE and PXBAND and capenv != 'all' and not {'pxl', 'pxlmean'} & set(capenv.split(','))
         for n, r in rec.res.items():
-            if n in RES or n in ('dummy', 'counters', 'inpainting_pyramid', 'prevz_kept', 'ui', 'place_need') or n.startswith(('luma_', 'flow_')): continue
+            if n in RES or n in ('dummy', 'counters', 'inpainting_pyramid', 'prevz_kept', 'ui', 'place_need', 'ui_ctl') or n.startswith(('luma_', 'flow_')): continue
             if PLACE_IN_PXL and n in ('place4', 'place16'): continue
             assert r.fmt in RFMT and r.mips == 1, (n, r.fmt, r.mips)
             RES[n] = IMG(r.w, r.h, RFMT[r.fmt])
@@ -1054,6 +1083,47 @@ else:
             assert len(b_) == len(e['binds']) and len(e['push']) == 6
             passes.append(dict(k=K('fsr_' + name), gx=e['groups'][0], gy=e['groups'][1], binds=b_, mode=2, push=list(e['push'])))
             return passes[-1]
+        UI_PASSES, UI_CTL = [], None
+        if UIMOTION:
+            # FSR_UIMOTION=1: ui_draw adds the list's counters to the copy's control area (uphook.h's FSR_CP_UI, twelve words)
+            import re
+            uh = open(os.path.join(os.path.dirname(os.path.abspath(FSRT)), 'uphook.h')).read()
+            UI_CTL = int(re.search(r'#define\s+FSR_CP_UI\s+(0x[0-9a-fA-F]+)ULL', uh).group(1), 16)
+            assert UI_CTL % 16 == 0 and UI_CTL + 4 * (2 + 10) <= 0x10000
+        def ui_pass(e):
+            """FSR_UIMOTION=1: a pass of tools/fsr/ui_motion.comp, in every list (mode 2): ui_pack, ui_tiles and ui_vote three
+            times (two rounds and the element's hold) after hud_coarse (before the mask writes its planes into the same buffer), ui_draw after the place passes and before
+            the gate. Its push words are fichain's, which must be the production settings (fichain.UIMOTION), but ui_draw's
+            third: the control area's word it adds the counters at (fichain's 'ui_ctl' stands in for it at word 0)."""
+            j = json.load(open(os.path.join(FSR_DIR, e['name'] + '.json')))
+            assert not j['rejected'] and j['push_bytes'] == 24, (e['name'], j['rejected'], j['push_bytes'])   # six push dwords, as hud_window
+            EXTRA['fsr_' + e['name']] = (6, [b['vk'] for b in j['bindings']])
+            import uimotion
+            L, tail, f32 = uimotion.lay(W, H), fichain.ui_motion_base(W, H, RW, RH), fichain.f32bits
+            U = fichain.UIMOTION
+            want = {'ui_pack': [W, H, fichain.hud_coarse_base(W, H, RW, RH), cd(cd(W, 8), 16), f32(uimotion.A_T), f32(uimotion.M_T)],
+                    'ui_tiles': [W, H, RW | RH << 16, tail, 31, f32(uimotion.LIMIT * uimotion.LIMIT)],     # the hold test's count 0 (bits 8 to 15)
+                    'ui_vote1': [W, H, L['t0'], L['t1'], 1 | 8 | 16, tail], 'ui_vote2': [W, H, L['t1'], L['t0'], 1 | 4 | 8 | 16, tail],
+                    'ui_hold': [W, H, L['t0'], L['t2'], 2 | 32, tail],
+                    'ui_draw': [W, H, 0, U['tn'], U['draw_rules'], f32(uimotion.LAYER_T)]}[e['label']]
+            assert list(e['push']) == want and U == dict(tiles_rules=31, votes=2, vote_hold=3, flood=1, hold_max=0, tn=1, draw_rules=3, fi='_uim'), \
+                (e['label'], e['push'], want)
+            push = list(e['push'])
+            if e['label'] == 'ui_draw': push[2] = UI_CTL // 4
+            gx, gy = e['groups'][0], e['groups'][1]
+            assert (gx, gy) == ((L['pw'], L['ty']) if e['label'] == 'ui_pack' else (L['tx'], L['ty'])), (e['label'], gx, gy)
+            b_ = []
+            for b in j['bindings']:
+                r = e['binds'][b['name']]
+                if b['kind'] == 'buffer':
+                    assert r in ('light', 'ui_motion', 'ui_ctl'), (e['name'], b['name'], r)
+                    b_.append(('B', {'light': LIGHT_BUF, 'ui_motion': UI_IMG, 'ui_ctl': CP_CTL}[r])); continue
+                assert b['kind'] in ('texture', 'image') and r in ('hud_layer', 'hud_prev', 'game_vectors', 'cur_color', 'output'), (e['name'], b['name'], r)
+                b_.append(T(RES[r]) if b['kind'] == 'texture' else S(RES[r]))
+            assert len(b_) == len(e['binds'])
+            UI_PASSES.append(len(passes))
+            passes.append(dict(k=K('fsr_' + e['name']), gx=gx, gy=gy, binds=b_, mode=2, push=push))
+            return passes[-1]
         if PREVZH:                                         # FSR_PREVZ=4, 5: the kept images exist before the mask that reads them
             KW, KH = cd(RW, 2), cd(RH, 2)
             KEPT = [IMG(KW, KH, FMT_RGBA16F) for _ in range(3)]
@@ -1104,7 +1174,7 @@ else:
             clears(pending)
             BY_LABEL[e['label']] = (e, shadow_passes(e) if e['name'] == 'shadow_decide' else shadow_luma(e) if e['name'] == 'shadow_luma'
                                     else light_pass(e) if e['name'] in ('light', 'light_ov') else hud_coarse_pass(e) if e['name'] == 'hud_coarse'
-                                    else own_pass(e) if e['name'].startswith('pxl_') else console(e))
+                                    else own_pass(e) if e['name'].startswith('pxl_') else ui_pass(e) if e['name'].startswith('ui_') else console(e))
         assert not pending
         CHAIN = [dict(kernel=kernels[q['k']]['sid'], groups=[q['gx'], q['gy']]) for q in passes if q['mode'] == 2]
         COPYINFO = None
@@ -1151,6 +1221,8 @@ else:
                 if PXBAND: f.write('/* FSR_PXBAND=1: and its band rule where one sample lies off screen (pxl_apply.comp, PXL_BAND) */\n#define FSR_SEQ_PXBAND 1\n')
                 if PXSPLIT: f.write('/* FSR_PXSPLIT=1: pxl_apply_band as two passes, the step rule and the band rule (pxl_apply.comp, PXL_BAND_ONLY) */\n#define FSR_SEQ_PXSPLIT 1\n')
                 if HUDCOARSE: f.write('/* FSR_HUDCOARSE=1: fi_interpolate\'s HUD tests behind hud_coarse.comp\'s bits (ffx-hudcoarse.patch) */\n#define FSR_SEQ_HUDCOARSE 1\n')
+                if UIMOTION: f.write('/* FSR_UIMOTION=1: world-anchored UI moves with the world (ui_motion.comp, ffx-uimotion.patch); ui_draw counts at FSR_CP_UI */\n'
+                                     '#define FSR_SEQ_UIMOTION 1\n')
                 if LIGHTMV: f.write('/* FSR_LIGHTMV=1: the slide and pxl_apply\'s step rule ramped in with the pixel\'s own motion (ffx-lightmv.patch, PXL_MV) */\n#define FSR_SEQ_LIGHTMV 1\n')
                 if PERF2: f.write('/* FSR_PERF2=1: the same bits for less work (ffx-msad.patch, ffx-nodist.patch, hud_coarse_batch) */\n#define FSR_SEQ_PERF2 1\n')
                 if PERF3: f.write('/* FSR_PERF3=1: the same bits for less work in the place passes (pxl_place*_fast, PLACE_FAST) */\n#define FSR_SEQ_PERF3 1\n')
@@ -1255,7 +1327,9 @@ else:
         assert not HUDCAP or HUD, 'FSR_CAP=hud needs FSR_HUD=layer'
         assert not SCREENCAP or HUD, 'FSR_CAP=screen needs FSR_HUD=layer'
         stages = [] if HUDCAP or SCREENCAP else fgcap.stages_of(OF, SHADOW, HOLD, LIGHT, LIGHTZ, PXLIGHT, PLACE, PLACEGATE, STRADDLE) if stages == 'all' else stages.split(',')
-        stages = [s for s in stages if s not in ('pair', 'prevz')]   # FSR_CAP=pair, prevz: this file's own, not fgcap's
+        stages = [s for s in stages if s not in ('pair', 'prevz', 'ui')]   # FSR_CAP=pair, prevz, ui: this file's own, not fgcap's
+        UICAP = 'ui' in (os.environ.get('FSR_CAP') or '').split(',')
+        assert not UICAP or UIMOTION, 'FSR_CAP=ui needs FSR_UIMOTION=1'
         STG = fgcap.stage_table(STILL, SHADOW, HOLD, LIGHT, LIGHTZ, PXLIGHT, PLACE, PLACEGATE, STRADDLE)
         assert set(stages) <= set(STG), 'FSR_CAP: unknown stage %s' % ', '.join(set(stages) - set(STG))
         assert set(stages) <= set(fgcap.stages_of(OF, SHADOW, HOLD, LIGHT, LIGHTZ, PXLIGHT, PLACE, PLACEGATE, STRADDLE)), 'FSR_CAP: FSR_OF=%s runs no fi_optical_flow_vector_field (stage ofield)' % OF
@@ -1338,6 +1412,32 @@ else:
                 passes.append(dict(k=K('fsr_screen_step'), gx=cd(SW, 8), gy=cd(SH, 8), binds=[T(src), S(dst)], mode=2,
                                    push=[0, 0, STEP, STEP, SW, SH], cap=1))
                 if src == -22: CAP.append(dst)            # the layer: a capture image; the frames not (they keep the display's words)
+        UIWIN = None
+        if UICAP:
+            # FSR_CAP=ui (FSR_UIMOTION=1; tools/fsr/check-fg.py's stage ui): the ui_motion buffer whole as the list left it (the
+            # planes, the records of ui_tiles' and both vote rounds' and the hold's, the lists, this list's counters), the copy of the game's vectors FSR read
+            # in a render window (FSR_WIN, FSR_WINY, FSR_WINX as for fgcap's stages, but 672x336 when FSR_WIN is not given), and
+            # the previous, the current and the generated frame (after ui_draw and the gate) and the HUD layer in the display
+            # window over it (fgcap.windows). The frames are copies of display buffers (in HDR the display's words), the layer
+            # goes through hud_window into a capture image (RGBA8 in HDR too). The kept coverage is FSR_HUDPREV=1's
+            # hud_previous_pairs, whole. The MOVING bits in the light buffer are not copied: they are the final records' MOVING
+            # tiles by construction (ui_hold's landing sets both).
+            assert HUDPREV and not HUDCAP and not SCREENCAP, 'FSR_CAP=ui: with FSR_HUDPREV=1, not with FSR_CAP=hud or screen'
+            uwin = tuple(int(x) for x in os.environ['FSR_WIN'].split('x')) if os.environ.get('FSR_WIN') else (672, 336)
+            uwin = uwin + tuple(window[2:]) if window is not None and len(window) > 2 else uwin
+            (URX, URY, URW, URH), (UDX, UDY, UDW, UDH) = UIWIN = fgcap.windows(W, H, RW, RH, uwin)
+            C_UIM = named(LIN(1024, UROWS, FMT_R32UI), 'ui_motion', 1024, UROWS, kind='ui_motion')
+            PB(0, 0, 0, 0, 1024, UROWS, UI_IMG, C_UIM); passes[-1]['cap'] = 1
+            C_UV = named(LIN(URW, URH, FMT_RG16F), 'ui_vectors', URW, URH, x=URX, y=URY, space='render', kind='rg16f')
+            PB(URX, URY, 0, 0, URW, URH, RES['game_vectors'], C_UV); passes[-1]['cap'] = 1
+            for src, nm in ((GAME_PREV, 'ui_previous'), (GAME_CUR, 'ui_current'), (GAME_GEN, 'ui_output')):
+                PB(UDX, UDY, 0, 0, UDW, UDH, src, named(LIN(UDW, UDH, FMT_RGBA8), nm, UDW, UDH, x=UDX, y=UDY, space='display', kind='frame')); passes[-1]['cap'] = 1
+            C_UL = named(LIN(UDW, UDH, FMT_RGBA8), 'ui_layer', UDW, UDH, x=UDX, y=UDY, space='display', kind='rgba8', resource=-22)
+            hw = json.load(open(os.path.join(FSR_DIR, 'hud_window.json')))
+            assert not hw['rejected'] and hw['push_bytes'] == 24, (hw['rejected'], hw['push_bytes'])
+            EXTRA['fsr_hud_window'] = (6, [b['vk'] for b in hw['bindings']])
+            passes.append(dict(k=K('fsr_hud_window'), gx=cd(UDW, 8), gy=cd(UDH, 8), binds=[T(-22), S(C_UL)], mode=2, push=[UDX, UDY, 0, 0, UDW, UDH], cap=1))
+            CAP.append(C_UL)
         # game_vectors as FSR's passes read it (the texture at the flip, or with FSR_MV=copy the copy through its alias)
         for nm, kern, ref in (('game_vectors', 'rawmvf', RES['game_vectors']), ('game_depth', 'rawdpf', -21)):
             if nm in have:
@@ -1463,7 +1563,7 @@ else:
               '%.1f MiB in %d copies and passes' % (sum(1 for q in passes if q['mode'] == 5 and not q.get('cap') and kernels[q['k']]['sid'] not in ('fsr_shadow_decide', 'fsr_pair_stamp', 'fsr_prevz_keep')), '' if OF == 'full' else ' (FSR_OF=%s)' % OF, nfi,
                                                    sum(1 for q in CHAIN if q['kernel'] == 'vg_clear'),
                                                    chain_bytes / 2 ** 20, 'hud (window %dx%d at %d,%d)' % (HW, HH, HX, HY) if HUDCAP
-                                                   else 'screen (%dx%d, every %d. pixel)' % (SW, SH, STEP) if SCREENCAP else ','.join(stages + ['pair'] * PAIR + ['prevz'] * PREVZCAP),
+                                                   else 'screen (%dx%d, every %d. pixel)' % (SW, SH, STEP) if SCREENCAP else ','.join(stages + ['pair'] * PAIR + ['prevz'] * PREVZCAP + ['ui'] * UICAP),
                                                    cap_bytes / 2 ** 20, sum(1 for q in passes if q.get('cap'))))
         # The test build cuts 32 MiB more than the sequence from the game's pool (build-test.sh); 256 MiB is proven.
         assert chain_bytes + cap_bytes <= 220 << 20, 'fg with FSR_CAP=%s needs %.1f MiB of images: more than a 256 MiB cut holds' \
@@ -1517,6 +1617,15 @@ else:
         if SCREENCAP: INFO['capture'] = 'screen'
         if PREVZ: INFO['prevz'] = dict(size=[KW, KH], block=2, passes=PREVZ_PASSES, fmt='rgba16f: vector uv (x, y), nearest depth, farthest depth',
                                        capture=['prevz_prev', 'prevz_cur'] if PREVZCAP else [], tag='the stamp\'s tag of PYR[h]')   # absent without it
+        if UIMOTION:                                       # FSR_UIMOTION=1 (absent without it)
+            import uimotion
+            INFO['uimotion'] = dict(passes=dict(zip(('ui_pack', 'ui_tiles', 'ui_vote1', 'ui_vote2', 'ui_hold', 'ui_draw'), UI_PASSES)), image='ui_motion',
+                                    words=fichain.ui_motion_words(W, H), layout=uimotion.lay(W, H), settings=dict(fichain.UIMOTION),
+                                    moving_bits=dict(buffer='light', word=fichain.ui_motion_base(W, H, RW, RH), words=uimotion.tail_words(W, H)),
+                                    counters=UI_CTL, kernel=[p['name'] for p in rec.recorded if p['label'] == 'fi_interpolate'][0],
+                                    capture=dict(motion='ui_motion', vectors='ui_vectors', previous='ui_previous', current='ui_current',
+                                                 output='ui_output', layer='ui_layer', kept='hud_previous_pairs',
+                                                 render=list(UIWIN[0]), display=list(UIWIN[1])) if UICAP else None)
         if PAIR: INFO['pair'] = dict(state_slot=PAIR_SLOT, stamp_passes=PAIR_PASSES, records=PAIR_RN, words=PAIR_RW, tag=PAIR_TAG, nvar=3,
                                      ring='pair_ring', live='pair_ring_live', levels=[3, 4], pyramids='pair_pyr<j>_<level>',
                                      frames='pair_cur_<level>, pair_prev_<level>', cpu='pair_cpu.txt')   # absent without it

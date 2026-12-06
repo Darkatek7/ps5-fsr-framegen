@@ -138,6 +138,10 @@ _Static_assert(sizeof(struct fsr_mk_rec) == 32 && FSR_MK_REC + FSR_MK_SLOTS * 32
 #define FSR_CP_MVCHECK 0x6240ULL         /* uint32_t[FSR_CP_MVGROUPS], FSR_MVCHECK=1: each group of tools/fsr/mv_check.comp writes
                                           * its count of this list's invalid samples of the copy (NaN or Inf | long << 16) */
 #define FSR_CP_MVGROUPS 16u
+#define FSR_CP_UI      0x6280ULL         /* uint32_t[12], FSR_UIMOTION=1: tools/fsr/ui_motion.comp's ui_draw adds a list's counts:
+                                          * lists, lists with moving UI, then tiles: with UI, moving, moved by the vote, bettered
+                                          * by step 2's search, unsure, entries over a destination tile's list, that ran step 2,
+                                          * ended at a zero misfit, held, held by the hold test (upward from what the memory held) */
 #define FSR_CP_MVTAG   0x4d56u           /* "MV": gate_copy.comp's mark of a valid largest count (FSR_CP_GATE + 16) */
 #define FSR_CP_MAXW    1024u             /* words of a block at most */
 #define FSR_CP_MARGIN  1024u             /* dwords left free beyond the block and the game's reserved words */
@@ -160,6 +164,8 @@ _Static_assert(sizeof(struct fsr_cp_fresh) == 64 && FSR_CP_END <= FSR_CP_CLEARED
 _Static_assert(FSR_CP_FRESH + 6 * 64 <= FSR_CP_GATE && FSR_CP_GATE + 12 <= 0x10000, "the gate's counters: behind the fresh records");
 _Static_assert(FSR_CP_GATE + 24 <= FSR_CP_MVCHECK && FSR_CP_MVCHECK % 16 == 0 && FSR_CP_MVCHECK + 4 * FSR_CP_MVGROUPS <= 0x10000,
                "FSR_MVCHECK's words: behind the gate's six counters, 16-byte aligned (gate_copy.comp loads them four at a time)");
+_Static_assert(FSR_CP_MVCHECK + 4 * FSR_CP_MVGROUPS <= FSR_CP_UI && FSR_CP_UI % 16 == 0 && FSR_CP_UI + 48 <= 0x10000,
+               "FSR_UIMOTION's counters: behind FSR_MVCHECK's words");
 struct fsr_cp {
   uint64_t va, ctl;                      /* LPZ's allocation (mh_state.va) and the control area in it; va 0: no appends */
   uint32_t nwords, armed, kill, n;       /* words of every slot's block; appends still allowed; kill != 0: pass-through; appends made */

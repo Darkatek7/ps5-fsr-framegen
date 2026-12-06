@@ -39,9 +39,9 @@ def parse(path):
 
 def group(kernel):
     k = kernel.replace('fsr_', '')
-    for p in ('of_', 'fi_'):
+    for p in ('of_', 'fi_', 'ui_'):
         if k.startswith(p):
-            return {'of_': 'optical flow', 'fi_': 'interpolation'}[p]
+            return {'of_': 'optical flow', 'fi_': 'interpolation', 'ui_': 'UI motion (FSR_UIMOTION)'}[p]
     return {'vg_clear': 'clears', 'boxcopy': 'copies', 'hud_window': 'captures', 'border_repair': 'border repair'}.get(k, k)
 
 

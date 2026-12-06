@@ -10,6 +10,7 @@ run on lavapipe on the same inputs, and every texel they write is compared byte 
   tools/fsr/check-same.py hcbatch [--huds N] [--neg]
   tools/fsr/check-same.py placefast [--fuzz N] [--big N] [--scenes DIR ...] [--neg]
   tools/fsr/check-same.py placegate [--fuzz N] [--big N] [--scenes DIR ...] [--neg]
+  tools/fsr/check-same.py uimotion [--captures DIR ... --manifest M]
 
 Subjects (the old pass -> the new passes):
   pxsplit   FSR_PXSPLIT=1: pxl_apply_band[_hud[_ov]] -> pxl_apply_rgb[_hud[_ov]] (the step rule alone) and then
@@ -51,6 +52,13 @@ Subjects (the old pass -> the new passes):
             change, each must make the picture differ or leave a read block unmarked (light4's mark dropped cannot, by the
             proof), and a list without the bitmap's clear (a second case on the first's bitmap), which only adds bits and
             shows at the bitmap
+  uimotion  FSR_UIMOTION=1 (an addition, not a cheaper kernel): int26's chain against int26 + ui_pack, ui_tiles, ui_vote,
+            fi_interpolate_*_uim and ui_draw, through fichain on lavapipe, with screen-fixed HUD only, where nothing may
+            change: the output equal bit for bit, no tile MOVING, the ui_motion words and the draw equal to uimotion.py's
+            model (tools/fsr/uiselftest.py identity). Synthetic scenes (a minimap whose inside turns and whose edge blips
+            slide, money text, bars under LPZ's counter box, a fading box; panning and turning, SDR and HDR, the counter off
+            and on) and --captures (FSR_SEQ=in, both frames whole, with that HUD composited; each with the counter off and
+            on). The negative control: a world-anchored icon in a synthetic scene must change the output, only at its places
 
 Inputs:
   --fuzz N    N random cases per kernel variant at 1920 x 1080 (render 1152 x 648), SDR and HDR alternately: frames of
@@ -1491,7 +1499,9 @@ NEG['placegate'] = [
 
 def main(argv):
     ap = argparse.ArgumentParser()
-    ap.add_argument('subject', choices=['pxsplit', 'hudcoarse', 'msad', 'nodist', 'hcbatch', 'placefast', 'placegate'])
+    ap.add_argument('subject', choices=['pxsplit', 'hudcoarse', 'msad', 'nodist', 'hcbatch', 'placefast', 'placegate', 'uimotion'])
+    ap.add_argument('--captures', nargs='*', default=[], help='uimotion: folders of FSR_SEQ=in captures (frames whole)')
+    ap.add_argument('--manifest', default=None, help='uimotion: the manifest of the build that took them (out/fsrtest_in3_manifest.json)')
     ap.add_argument('--huds', type=int, default=2)
     ap.add_argument('--fuzz', type=int, default=0)
     ap.add_argument('--big', type=int, default=0)
@@ -1522,6 +1532,19 @@ def main(argv):
         print('census over the compared cases: ' + ', '.join('%s %d' % kv for kv in tally.census.items()))
         neg = Tally()
         if args.neg: hudcoarse_negatives(args, neg)
+    if args.subject == 'uimotion':
+        # FSR_UIMOTION=1 (tools/fsr/ui_motion.comp, ffx-uimotion.patch): with screen-fixed HUD only, int26's chain and int26 +
+        # FSR_UIMOTION=1 give the same output bit for bit (tools/fsr/uiselftest.py identity; DESIGN.md 5.1.2): synthetic scenes
+        # (a minimap whose inside turns and whose edge blips slide, money text, bars under LPZ's counter box, a fading box;
+        # panning and turning, SDR and HDR, the counter off and on) and console captures with that HUD composited, then the
+        # negative control (a world-anchored icon must make them differ). The captures are those the lab's "in" scenes are
+        # made of (FSR_SEQ=in, both frames whole), read directly with their manifest.
+        import uiselftest
+        print('int26\'s chain against int26 + FSR_UIMOTION=1 (kernels from %s):' % ref.FSR_DIR)
+        assert not args.captures or args.manifest, 'uimotion: --captures needs --manifest'
+        n, f = uiselftest.identity(print, captures=args.captures, manifest=args.manifest)
+        tally.cases += n; tally.fails += f
+        neg = Tally()
     if args.subject in ('msad', 'nodist', 'hcbatch', 'placefast', 'placegate'):
         neg = Tally()
         dict(msad=msad_main, nodist=nodist_main, hcbatch=hcbatch_main, placefast=placefast_main, placegate=placegate_main)[args.subject](args, tally, neg)

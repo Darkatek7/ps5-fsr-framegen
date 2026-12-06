@@ -1,0 +1,560 @@
+#version 450
+// SPDX-License-Identifier: GPL-3.0-or-later
+// FSR_UIMOTION=1 of tools/fsr/sequence.py: UI the game anchors in the world (a marker over a shop, a car icon) moves with
+// the world in the generated frame instead of being held at the current frame's place. With FSR_HUD=layer every pixel the
+// game's HUD layer covers is the current frame's pixel (ffx-hud.patch), so such a marker moves in steps at 30 Hz over a
+// world that moves at 60 Hz. The idea and the classification rules are ps5-mvfg's UI motion (PR #163 by VibePorter,
+// Swordpdf/ps5-mvfg f590735: native/m3b3/mvfg.comp PASS 11/12 and native/m3b3/fsr3/fi_resolve.comp, GPL-3.0-or-later),
+// reimplemented on what this chain has (out/keep/run100/uimotion/DESIGN.md has the design and the evidence): the current
+// HUD layer (reference -22, 3840 x 2160 RGBA8, through the game's descriptor) and the previous frame's coverage that
+// hud_keep.comp kept (R8, half the display's size), both scored at half resolution, and the copy of the game's vectors FSR
+// reads (render pixels, pointing from the current frame to the previous one).
+//
+// Every 32 x 32 display tile (16 x 16 texels of the half-size planes; 120 x 68 tiles at 4K) that holds UI in the current
+// frame is STILL, MOVING with a motion d (display px, B's place minus A's), UNSURE or HELD, per list; only MOVING tiles move,
+// every other one is held as today (the owner's rule: never move UI wrongly, anything the classifier cannot explain stays):
+//   ui_pack   B: the current layer's coverage at half resolution (hud_keep.comp's rule, so that it matches A), A: the kept
+//             coverage above 0.9 (the game's HUD only), and a flag a tile where the kept coverage holds ov_mark.comp's
+//             mark (0.6 .. 0.9: LPZ's counter box or menu changed the previous frame there). It fetches the layer only in
+//             cells of 8 x 8 display pixels whose hud_coarse.comp bit 0 is set and the kept image only where bit 1 is:
+//             a clear bit proves the texels zero (and no mark: the mark, 0.75, is above hud_coarse's one half).
+//   ui_tiles  #163's PASS 11: misfit(s) = B's texels XOR A's moved by s, over the tile and 16 texels around it (48 x 48).
+//             A zero misfit of 0 is STILL at once; so is a tile in #163's minimap box or with a mark in its 3 x 3
+//             tiles (never MOVING), and one whose zero misfit fits (within max(4, pop / 8): new here, against #163,
+//             whose better-fitting candidate wins; a screen-fixed element that changes a little, a fade, can be matched
+//             along its own edges by a shift of the world, the aperture problem). Then five world candidates (the vectors at five points of the tile), and where
+//             none fits (within max(4, pop / 8) and half the zero misfit) #163's step 2 without its depth rings: the
+//             element's own motion from its shape (its centroid in a 128 x 144 window, alone, with similar counts) and a
+//             local search of 2 and 1 texels around the best. STILL needs a fitting zero; a fit found by step 2 must be
+//             within pop / 10. Else UNSURE. A tile that would be MOVING is HELD instead where its window holds UI the
+//             motion d does not explain (the hold test, new against #163): a texel of B that A has at the same place
+//             (still UI) and that lies farther than 1 texel from A moved by s = round(d / 2), or a texel of B farther
+//             than 2 texels from A moved by s (a pop-in or another element beside it). The tolerance is the two
+//             dilations, not a count: a push word allows a count of such texels (0 in the list; a fault of
+//             tools/fsr/check-ui.py's). It also empties the tile's list and its words of MOVING bits.
+//   ui_vote   twice, each round reading the states the round before left (deterministic, unlike #163's one racy pass):
+//             an UNSURE tile takes a MOVING neighbour's motion where it fits within max(4, pop / 4) and beats zero, and
+//             is HELD instead where the hold test fails at that motion. Then once more as the element's hold
+//             (ui_hold): a MOVING tile is HELD where a HELD tile reaches it through 8-adjacent MOVING tiles whose motions
+//             differ by at most 16 display px per axis, within 7 tiles (14 steps in a box of 15 x 15 tiles), so an
+//             element is moved whole or held whole; this pass enters every MOVING tile into the lists of the (at most
+//             2 x 2) destination tiles its pixels land on at t = 1/2 (#163's tl_box) and sets its bit in the light
+//             buffer's tail, the only thing fi_interpolate_*_uim reads (ffx-uimotion.patch: a current-layer pixel of a
+//             MOVING tile is no longer held).
+//   ui_draw   after every pass that writes FSR's output: one group a destination tile; per pixel P #163's round 0 (pB =
+//             floor(P + d / 2 + 1/2) in the entry's own tile), then round 1 (pB's tile MOVING), and the layer covers pB:
+//             output(P) = current(pB), the nearest texel (exact in SDR and HDR: the display buffers' own descriptors).
+// Motions are integers in 1/16 display px (not half floats, as #163 keeps them: the console truncates float to half and
+// lavapipe rounds, and the PC's model must equal the console bit for bit), shifts at half resolution round(d / 2) =
+// (d + 16) >> 5, the candidates' scaling from render to display px integer arithmetic. No subgroup operations: every sum
+// goes through LDS, so lavapipe (waves of 8 or 16 lanes) runs the kernels exactly. tools/fsr/uimotion.py is the model.
+//
+// The buffer (ui_motion, a linear R32UI image bound raw; tools/fsr/uimotion.py's lay), in words for a display of dw x dh:
+// B plane (dh / 2 rows of ceil(dw / 64) words, bit x of a row texel x), A plane (the same), a word a tile (the mark flag),
+// three arrays of tile records uvec4(d.x, d.y, state | flags << 4 | best misfit << 16, pop | zero misfit << 16) (0: ui_tiles,
+// then round 2; 1: round 1; 2: the hold's, the final states), a count a tile and K entries a tile (the lists), 16 counters.
+// Six push dwords in every variant, every one used (hud_window.comp says why). Built by tools/fsr/build.py (group "hc";
+// HC_VARIANTS ui_pack, ui_tiles, ui_vote, ui_draw); the source without a define is ui_tiles.
+#extension GL_EXT_samplerless_texture_functions : require
+layout(local_size_x = 64) in;
+
+#if !defined(UI_PACK) && !defined(UI_VOTE) && !defined(UI_DRAW)
+#define UI_TILES 1
+#endif
+
+const uint K = 8u;                          // entries a destination tile's list holds (#163's)
+const uint NONE = 0u, STILL = 1u, MOVING = 2u, UNSURE = 3u, HELD = 4u;
+// a record's flags (bits 4..15 of its third word): F_HOLD the hold test held it (keeping the motion it failed at), F_HELD
+// its element's hold did
+const uint F_EARLY = 1u, F_FIXED = 2u, F_STEP2 = 4u, F_SEARCHED = 8u, F_VOTED1 = 16u, F_VOTED2 = 32u, F_ELEMENT = 64u, F_ZEROFIT = 128u,
+           F_HOLD = 256u, F_HELD = 512u;
+// the counters of one list (cleared by ui_pack), and what ui_draw adds of them to the copy's control area
+const uint C_UI = 0u, C_MOVING = 1u, C_VOTED = 2u, C_SEARCHED = 3u, C_UNSURE = 4u, C_OVER = 5u, C_STEP2 = 6u, C_EARLY = 7u,
+           C_HELD = 8u, C_HOLD = 9u;
+const uint NCTR = 10u;
+const int HOLD_LINK = 256;                 // the element's hold: 16 display px (1/16 px) per axis between adjacent motions
+const int HR = 7, HN = 15, HC = 225, HIT = 14;   // its reach: a box of HN x HN tiles around the tile, HIT steps
+
+struct Lay { uint pw, h2, tx, ty, nt, tw, b, a, ov, t0, t1, t2, cnt, lst, ctr; };
+Lay lay(uint dw, uint dh) {
+	Lay L;
+	L.pw = ((dw >> 1) + 31u) >> 5; L.h2 = dh >> 1;
+	L.tx = (dw + 31u) >> 5; L.ty = (dh + 31u) >> 5; L.nt = L.tx * L.ty;
+	L.tw = (L.tx + 31u) >> 5;                   // words of MOVING bits a tile row (the light buffer's tail)
+	L.b = 0u; L.a = L.pw * L.h2; L.ov = 2u * L.pw * L.h2;
+	L.t0 = L.ov + L.nt; L.t1 = L.t0 + 4u * L.nt; L.t2 = L.t1 + 4u * L.nt; L.cnt = L.t2 + 4u * L.nt; L.lst = L.cnt + L.nt;
+	L.ctr = L.lst + K * L.nt;
+	return L;
+}
+
+#if defined(UI_PACK)
+layout(binding = 0) uniform texture2D hud_layer;
+layout(binding = 1) uniform texture2D hud_prev;
+layout(std430, binding = 2) readonly buffer Light { uint w[]; } light;
+layout(std430, binding = 3) writeonly buffer Uim { uint w[]; } rw_uim;
+// display size, hud_coarse's first word and row pitch in the light buffer, the thresholds of A and of the mark (float bits)
+layout(push_constant) uniform Params { uint dw, dh, cbase, cpitch, a_bits, m_bits; } pc;
+
+shared uint s_b[16], s_a[16], s_m[2];
+
+// one group a plane word across (32 texels, two tiles) and a tile row down (16 texel rows); thread l: row l >> 2, the
+// 8 texels (two hud_coarse cells) of quarter l & 3
+void main() {
+	uint l = gl_LocalInvocationID.x;
+	uvec2 g = gl_WorkGroupID.xy;
+	Lay L = lay(pc.dw, pc.dh);
+	if (g.x >= L.pw || g.y >= L.ty) return;                // the whole group alike
+	if (l < 16u) { s_b[l] = 0u; s_a[l] = 0u; }
+	if (l < 2u) s_m[l] = 0u;
+	if (g.x == 0u && g.y == 0u && l < 16u) rw_uim.w[L.ctr + l] = 0u;     // this list's counters
+	barrier();
+	uint r = l >> 2, q = l & 3u, y = g.y * 16u + r;
+	uint bb = 0u, ab = 0u, mk = 0u;
+	float at = uintBitsToFloat(pc.a_bits), mt = uintBitsToFloat(pc.m_bits);
+	if (y < L.h2) {
+		uint c0 = g.x * 8u + q * 2u;                        // the first of the thread's two cells across
+		uint cw = light.w[pc.cbase + (y >> 2) * pc.cpitch + (c0 >> 4)] >> ((c0 & 15u) * 2u);
+		for (uint h = 0u; h < 2u; h++) {
+			uint bits = (cw >> (2u * h)) & 3u;
+			for (uint i = 0u; i < 4u; i++) {
+				uint x = (c0 + h) * 4u + i, bit = 1u << (q * 8u + h * 4u + i);
+				if ((bits & 1u) != 0u) {                    // hud_keep.comp's test on the 2 x 2 layer texels of texel x
+					ivec2 p = ivec2(2u * x, 2u * y);
+					vec4 m = max(max(texelFetch(hud_layer, p, 0), texelFetch(hud_layer, p + ivec2(1, 0), 0)),
+					             max(texelFetch(hud_layer, p + ivec2(0, 1), 0), texelFetch(hud_layer, p + ivec2(1, 1), 0)));
+					if (max(max(m.r, m.g), max(m.b, m.a)) > 0.02) bb |= bit;
+				}
+				if ((bits & 2u) != 0u) {
+					float k = texelFetch(hud_prev, ivec2(x, y), 0).r;
+					if (k > at) ab |= bit;
+					else if (k > mt) mk = 1u;
+				}
+			}
+		}
+	}
+	if (bb != 0u) atomicOr(s_b[r], bb);
+	if (ab != 0u) atomicOr(s_a[r], ab);
+	if (mk != 0u) atomicOr(s_m[q >> 1], 1u);
+	barrier();
+	if (l < 16u && g.y * 16u + l < L.h2) {
+		rw_uim.w[L.b + (g.y * 16u + l) * L.pw + g.x] = s_b[l];
+		rw_uim.w[L.a + (g.y * 16u + l) * L.pw + g.x] = s_a[l];
+	}
+	if (l == 16u || l == 17u) rw_uim.w[L.ov + g.y * L.tx + g.x * 2u + (l - 16u)] = s_m[l - 16u];
+}
+
+#elif defined(UI_TILES) || defined(UI_VOTE)
+#if defined(UI_TILES)
+layout(binding = 0) uniform texture2D game_vectors;
+layout(std430, binding = 1) buffer Uim { uint w[]; } rw_uim;
+layout(std430, binding = 2) writeonly buffer Light { uint w[]; } rw_light;
+// display size, render size (w | h << 16), the first word of the MOVING bits in the light buffer, the rules (bit 0: STILL
+// needs a fitting zero; bit 1: step 2; bit 2: a fitting zero is STILL; bits 3 and 4: the hold test's still and unexplained
+// counts; bits 8 to 15: the count of such texels a window may hold, 0 in the list), the squared bound on a vector's length
+// (float bits: mv_check.comp's 4000 px)
+layout(push_constant) uniform Params { uint dw, dh, rwh, tail, rules, limit2; } pc;
+#else
+layout(std430, binding = 0) buffer Uim { uint w[]; } rw_uim;
+layout(std430, binding = 1) buffer Light { uint w[]; } rw_light;
+// display size, the words of the tile array read and of the one written, the flags (bit 0: vote; bit 1: land, the hold
+// pass; bit 2: the second round's flag; bits 3 and 4: the hold test's still and unexplained counts where it votes; bit 5:
+// the element's hold; bits 8 to 15: the hold test's count, as ui_tiles's), the first word of the MOVING bits in the light
+// buffer
+layout(push_constant) uniform Params { uint dw, dh, src, dst, flags, tail; } pc;
+#endif
+const uint R_STILLFIT = 1u, R_STEP2 = 2u, R_ZEROFIT = 4u, R_HOLDS = 8u, R_HOLDU = 16u;
+const uint V_VOTE = 1u, V_LAND = 2u, V_SECOND = 4u, V_HOLDS = 8u, V_HOLDU = 16u, V_FLOOD = 32u;
+
+Lay L;
+uint l, tx, ty;
+uint blo, bhi;                              // this thread's row of B's window (l < 48): 32 + 16 texels
+int wy;                                     // its row
+
+shared uint s_acc[4];
+uint g_nr = 0u;
+// the sum of v over the group, one barrier: four slots in turn, the one two sums ahead zeroed (its last reader passed
+// the barrier of the sum after it)
+uint reduce(uint v) {
+	uint k = g_nr & 3u;
+	if (v != 0u) atomicAdd(s_acc[k], v);
+	barrier();
+	uint r = s_acc[k];
+	if (l == 0u) s_acc[(g_nr + 2u) & 3u] = 0u;
+	g_nr++;
+	return r;
+}
+
+// word w of row y of the plane at base, 0 outside the plane (the load at a clamped place, then the select)
+uint wordat(uint base, int y, int w) {
+	bool in_ = y >= 0 && y < int(L.h2) && w >= 0 && w < int(L.pw);
+	uint v = rw_uim.w[base + uint(clamp(y, 0, int(L.h2) - 1)) * L.pw + uint(clamp(w, 0, int(L.pw) - 1))];
+	return in_ ? v : 0u;
+}
+// the 32 texels from column x of row y (bit i: column x + i), 0 outside the plane
+uint get32(uint base, int y, int x) {
+	int w = x >> 5;
+	uint sh = uint(x & 31);
+	uint lo = wordat(base, y, w), hi = wordat(base, y, w + 1);
+	return sh == 0u ? lo : (lo >> sh) | (hi << (32u - sh));
+}
+// the window's columns: tile column tx * 16 - 16 to tx * 16 + 31
+void window_rows() {
+	wy = int(ty * 16u) - 16 + int(l);
+	int x0 = int(tx * 16u) - 16;
+	blo = l < 48u ? get32(L.b, wy, x0) : 0u;
+	bhi = l < 48u ? get32(L.b, wy, x0 + 32) & 0xffffu : 0u;
+}
+// B XOR A moved by s (A's texel at q lands at q + s), over the window
+uint misfit(ivec2 s) {
+	uint m = 0u;
+	if (l < 48u) {
+		int x0 = int(tx * 16u) - 16 - s.x;
+		uint alo = get32(L.a, wy - s.y, x0), ahi = get32(L.a, wy - s.y, x0 + 32) & 0xffffu;
+		m = bitCount(blo ^ alo) + bitCount(bhi ^ ahi);
+	}
+	return reduce(m);
+}
+ivec2 hs(ivec2 d) { return (d + 16) >> 5; }         // round(d / 2) in texels, d in 1/16 display px
+bool ge1(ivec2 d) { return abs(d.x) >= 16 || abs(d.y) >= 16 || d.x * d.x + d.y * d.y >= 256; }   // |d| >= 1 px
+
+// the 64 bits (lo, hi) shifted down by k (1 .. 4)
+uvec2 shr64(uvec2 v, uint k) { return uvec2((v.x >> k) | (v.y << (32u - k)), v.y >> k); }
+// the hold test at shift s, over the window: the still count (B's texels that A has at the same place and that lie farther
+// than 1 texel from A moved by s: still UI the motion would leave behind) | the unexplained count (B's texels farther than 2
+// texels from A moved by s) << 16. A moved by s over the rows 2 above to 2 below, from the column 2 left of the window (two
+// words: bit j is column x0 - 2 + j), then dilated across
+uint hold_counts(ivec2 s) {
+	uint v = 0u;
+	if (l < 48u) {
+		int x0 = int(tx * 16u) - 16;
+		uint a0lo = get32(L.a, wy, x0), a0hi = get32(L.a, wy, x0 + 32) & 0xffffu;
+		uvec2 v1 = uvec2(0u), v2 = uvec2(0u);
+		for (int dy = -2; dy <= 2; dy++) {
+			uvec2 w = uvec2(get32(L.a, wy + dy - s.y, x0 - 2 - s.x), get32(L.a, wy + dy - s.y, x0 + 30 - s.x));
+			v2 |= w;
+			if (dy >= -1 && dy <= 1) v1 |= w;
+		}
+		uvec2 d1 = shr64(v1, 1u) | shr64(v1, 2u) | shr64(v1, 3u);                       // columns x - 1 .. x + 1
+		uvec2 d2 = v2 | shr64(v2, 1u) | shr64(v2, 2u) | shr64(v2, 3u) | shr64(v2, 4u);   // columns x - 2 .. x + 2
+		uint st = bitCount(blo & a0lo & ~d1.x) + bitCount(bhi & a0hi & ~d1.y);
+		uint un = bitCount(blo & ~d2.x) + bitCount(bhi & ~d2.y & 0xffffu);
+		v = st | un << 16;
+	}
+	return reduce(v);
+}
+// whether the hold test holds a tile at motion d (what: bit 0 the still count, bit 1 the unexplained count; either count
+// above hmax holds it)
+bool hold(ivec2 d, uint what, uint hmax) {
+	if (what == 0u) return false;
+	uint c = hold_counts(hs(d));
+	return ((what & 1u) != 0u && (c & 0xffffu) > hmax) || ((what & 2u) != 0u && (c >> 16) > hmax);
+}
+
+#if defined(UI_TILES)
+uint dw_, dh_, rw_, rh_;
+// the world's motion at display point q (B's place minus A's): -v * dw / rw in 1/16 display px; 0 for NaN, Inf or a vector
+// longer than the bound (mv_check.comp's rule, which covers the game's (-10000, -10000))
+ivec2 world(ivec2 q) {
+	ivec2 r = min(ivec2((uvec2(q) * uvec2(rw_, rh_)) / uvec2(dw_, dh_)), ivec2(int(rw_) - 1, int(rh_) - 1));
+	vec2 v = texelFetch(game_vectors, r, 0).xy;
+	uvec2 b = floatBitsToUint(v);
+	if (((b.x >> 23) & 0xffu) == 0xffu || ((b.y >> 23) & 0xffu) == 0xffu) return ivec2(0);
+	precise float l2 = v.x * v.x + v.y * v.y;
+	if (l2 > uintBitsToFloat(pc.limit2)) return ivec2(0);
+	ivec2 vq = ivec2(-v * 64.0);                                  // 1/64 render px, exact, truncated
+	uvec2 ad = (uvec2(abs(vq)) * uvec2(dw_, dh_) + 2u * uvec2(rw_, rh_)) / (4u * uvec2(rw_, rh_));
+	return ivec2(vq.x < 0 ? -int(ad.x) : int(ad.x), vq.y < 0 ? -int(ad.y) : int(ad.y));
+}
+// #163's minimap box (and its compass box, top centre, absent in this game), in 4K pixels: never MOVING
+bool fixed_hud() {
+	int ox = int(tx * 32u), oy = int(ty * 32u);
+	return (ox + 32 > 1320 && ox < 2520 && oy < 170) || (ox < 720 && oy + 32 > 1720);
+}
+// sum of the positions of the set bits of w
+uint possum(uint w) {
+	return bitCount(w & 0xaaaaaaaau) + 2u * bitCount(w & 0xccccccccu) + 4u * bitCount(w & 0xf0f0f0f0u) +
+	       8u * bitCount(w & 0xff00ff00u) + 16u * bitCount(w & 0xffff0000u);
+}
+// #163's element_motion at half resolution: B over 128 x 144 texels around the tile, A over the same moved back by g; the
+// centroid of B's texels minus A's plus g, in 1/16 display px; false unless the element lies inside both with 4 empty
+// texels all round and the counts are within 25%
+bool element_motion(ivec2 g, out ivec2 em) {
+	int y0 = int(ty * 16u) - 56, x0 = int(tx * 16u) - 64;
+	uint nb = 0u, na = 0u, sxb = 0u, sxa = 0u, syb = 0u, sya = 0u, brd = 0u;
+	for (uint j = 0u; j < 2u; j++) {
+		uint ry = l + 64u * j;
+		int yb = y0 + int(ry);
+		for (uint c = 0u; c < 5u; c++) {
+			uint bw = get32(L.b, yb, x0 + 32 * int(c)), aw = get32(L.a, yb - g.y, x0 - g.x + 32 * int(c));
+			if (c == 4u) { bw &= 0xffffu; aw &= 0xffffu; }
+			uint cb = bitCount(bw), ca = bitCount(aw);
+			nb += cb; na += ca;
+			sxb += 32u * c * cb + possum(bw); sxa += 32u * c * ca + possum(aw);
+			syb += ry * cb; sya += ry * ca;
+			uint bm = (ry < 4u || ry >= 124u) ? 0xffffffffu : c == 0u ? 0xfu : c == 4u ? 0xf000u : 0u;
+			if (((bw | aw) & bm) != 0u) brd = 1u;
+		}
+	}
+	// the counts (at most 18432 each) in two halves; B's row sum (below 2^24) with the border's hits above it
+	uint n = reduce(nb | na << 16), sy = reduce(syb | brd << 24);
+	nb = n & 0xffffu; na = n >> 16;
+	uint br = sy >> 24;
+	syb = sy & 0xffffffu;
+	sxb = reduce(sxb); sxa = reduce(sxa); sya = reduce(sya);
+	em = ivec2(0);
+	if (br != 0u || nb < 2u || na < 2u || (max(nb, na) - min(nb, na)) * 4u > max(nb, na)) return false;
+	ivec2 mb = ivec2((uvec2(sxb, syb) * 256u + (nb >> 1)) / nb), ma = ivec2((uvec2(sxa, sya) * 256u + (na >> 1)) / na);
+	em = ((mb - ma + 4) >> 3) + 32 * g;
+	return true;
+}
+
+void main() {
+	l = gl_LocalInvocationID.x; tx = gl_WorkGroupID.x; ty = gl_WorkGroupID.y;
+	dw_ = pc.dw; dh_ = pc.dh; rw_ = pc.rwh & 0xffffu; rh_ = pc.rwh >> 16;
+	L = lay(dw_, dh_);
+	if (tx >= L.tx || ty >= L.ty) return;                         // the whole group alike
+	uint t = ty * L.tx + tx;
+	if (l < 4u) s_acc[l] = 0u;
+	if (l == 4u) rw_uim.w[L.cnt + t] = 0u;                         // this tile's list: empty until the vote lands
+	if (l == 5u && (tx & 31u) == 0u) rw_light.w[pc.tail + ty * L.tw + (tx >> 5)] = 0u;   // its row's MOVING bits
+	barrier();
+	window_rows();
+	// the core's texels (window rows 16..31, its columns 16..31), the window's and the marks in the 3 x 3 tiles
+	uint ovn = 0u;
+	if (l < 9u) {
+		int nx = int(tx) + int(l % 3u) - 1, ny = int(ty) + int(l / 3u) - 1;
+		if (nx >= 0 && nx < int(L.tx) && ny >= 0 && ny < int(L.ty) && rw_uim.w[L.ov + uint(ny) * L.tx + uint(nx)] != 0u) ovn = 1u;
+	}
+	uint cp = reduce((l >= 16u && l < 32u ? bitCount(blo >> 16) : 0u) | (bitCount(blo) + bitCount(bhi)) << 16 | ovn << 28);
+	uint core = cp & 0xffffu, pop = (cp >> 16) & 0xfffu;
+	ovn = cp >> 28;
+	if (core < 2u) {
+		if (l == 0u) { uint o = L.t0 + 4u * t; rw_uim.w[o] = 0u; rw_uim.w[o + 1u] = 0u; rw_uim.w[o + 2u] = NONE; rw_uim.w[o + 3u] = 0u; }
+		return;
+	}
+	uint mis0 = misfit(ivec2(0));
+	uint state = STILL, flags = 0u, best = mis0;
+	ivec2 bd = ivec2(0);
+	uint lim8 = max(4u, pop / 8u);
+	if (mis0 == 0u) flags = F_EARLY;                               // #163's tie: STILL; nothing more is scored
+	else if (fixed_hud() || ovn != 0u) flags = F_FIXED;
+	else if (mis0 <= lim8 && (pc.rules & R_ZEROFIT) != 0u) flags = F_ZEROFIT;   // zero explains the tile: it stays
+	else {
+		ivec2 c[5];
+		uint mk[5];
+		bool has = false, anyc = false;
+		for (uint k = 0u; k < 5u; k++) {                           // q: o + (8 | 24, 8 | 24) for k + 1 = 1..4, o + (16, 16)
+			uint kk = k + 1u;
+			ivec2 q = ivec2(tx * 32u, ty * 32u) + (kk == 5u ? ivec2(16) : ivec2((kk & 1u) != 0u ? 8 : 24, (kk & 2u) != 0u ? 8 : 24));
+			c[k] = world(q);
+			mk[k] = mis0;
+			if (ge1(c[k])) { anyc = true; mk[k] = misfit(hs(c[k])); }
+			if (mk[k] < best) { best = mk[k]; bd = c[k]; has = true; }
+		}
+		uint b0 = best;
+		bool fit = has && best <= lim8 && 2u * best < mis0;
+		if (!fit && anyc && (pc.rules & R_STEP2) != 0u) {
+			// #163's step 2 without its depth rings: the element's motion from its shape, then a local search
+			flags |= F_STEP2;
+			uint kn = 0u;
+			for (uint k = 1u; k < 5u; k++) if (mk[k] < mk[kn]) kn = k;
+			ivec2 near = c[kn], em;
+			if (element_motion(hs(near), em)) {
+				flags |= F_ELEMENT;
+				uint m = misfit(hs(em));
+				if (m < best) { best = m; bd = em; has = true; }
+			}
+			ivec2 base = has ? bd : near;
+			uint bm = misfit(hs(base));
+			for (int step = 2; step >= 1; step--) {
+				for (int it = 0; it < 2; it++) {
+					ivec2 nb = base;
+					uint nm = bm;
+					for (int k = 0; k < 9; k++) {
+						if (k == 4) continue;
+						ivec2 dd = base + 32 * step * ivec2(k % 3 - 1, k / 3 - 1);
+						uint m = misfit(hs(dd));
+						if (m < nm) { nb = dd; nm = m; }
+					}
+					if (nm == bm) break;
+					base = nb; bm = nm;
+				}
+			}
+			if (bm < best && ge1(base)) { best = bm; bd = base; has = true; }
+		}
+		bool searched = best < b0;
+		if (searched) flags |= F_SEARCHED;
+		// STILL only where zero fits: a tile whose zero misfit is large and that no candidate explains is UNSURE, so that
+		// the vote can still move it with its element (run63-sdr-2's tile (416, 1600))
+		if (!has && (mis0 <= lim8 || (pc.rules & R_STILLFIT) == 0u)) state = STILL;
+		else if (has && best <= (searched ? pop / 10u : lim8) && 2u * best < mis0) state = MOVING;
+		else state = UNSURE;
+		if (!has) bd = ivec2(0);
+		// the hold test: UI in the window the motion does not explain holds the tile (and, through ui_hold, its element)
+		if (state == MOVING && hold(bd, (pc.rules >> 3) & 3u, (pc.rules >> 8) & 255u)) { state = HELD; flags |= F_HOLD; }
+	}
+	if (l == 0u) {
+		uint o = L.t0 + 4u * t;
+		rw_uim.w[o] = uint(bd.x); rw_uim.w[o + 1u] = uint(bd.y);
+		rw_uim.w[o + 2u] = state | flags << 4 | min(best, 0xffffu) << 16; rw_uim.w[o + 3u] = pop | mis0 << 16;
+		atomicAdd(rw_uim.w[L.ctr + C_UI], 1u);
+		if ((flags & F_EARLY) != 0u) atomicAdd(rw_uim.w[L.ctr + C_EARLY], 1u);
+		if ((flags & F_STEP2) != 0u) atomicAdd(rw_uim.w[L.ctr + C_STEP2], 1u);
+		if ((flags & F_SEARCHED) != 0u) atomicAdd(rw_uim.w[L.ctr + C_SEARCHED], 1u);
+	}
+}
+
+#else  // UI_VOTE
+// the element's hold (V_FLOOD): the records of the box of HN x HN tiles around the tile (state MOVING or HELD, else 0, and
+// the motion), and whether a HELD tile reaches each one, twice for the steps' ping-pong
+shared uint s_hm[HC], s_hr[2][HC];
+shared int s_hx[HC], s_hy[HC];
+// whether a HELD tile of the source array reaches this MOVING tile: HIT steps, each a MOVING tile reached when an 8-adjacent
+// one is and their motions differ by at most HOLD_LINK per axis (the whole group alike)
+bool element_held() {
+	for (uint i = l; i < uint(HC); i += 64u) {
+		int nx = int(tx) + int(i % uint(HN)) - HR, ny = int(ty) + int(i / uint(HN)) - HR;
+		uint st = 0u;
+		ivec2 d = ivec2(0);
+		if (nx >= 0 && nx < int(L.tx) && ny >= 0 && ny < int(L.ty)) {
+			uint n = uint(ny) * L.tx + uint(nx), z = rw_uim.w[pc.src + 4u * n + 2u] & 15u;
+			if (z == MOVING || z == HELD) { st = z; d = ivec2(rw_uim.w[pc.src + 4u * n], rw_uim.w[pc.src + 4u * n + 1u]); }
+		}
+		s_hm[i] = st; s_hx[i] = d.x; s_hy[i] = d.y; s_hr[0][i] = st == HELD ? 1u : 0u;
+	}
+	barrier();
+	for (int it = 0; it < HIT; it++) {
+		uint c = uint(it) & 1u;
+		for (uint i = l; i < uint(HC); i += 64u) {
+			uint r = s_hr[c][i];
+			if (r == 0u && s_hm[i] == MOVING) {
+				int bx = int(i % uint(HN)), by = int(i / uint(HN));
+				for (int k = 0; k < 9; k++) {
+					int jx = bx + k % 3 - 1, jy = by + k / 3 - 1;
+					if (k == 4 || jx < 0 || jx >= HN || jy < 0 || jy >= HN) continue;
+					uint j = uint(jy * HN + jx);
+					if (s_hr[c][j] != 0u && abs(s_hx[i] - s_hx[j]) <= HOLD_LINK && abs(s_hy[i] - s_hy[j]) <= HOLD_LINK) r = 1u;
+				}
+			}
+			s_hr[c ^ 1u][i] = r;
+		}
+		barrier();
+	}
+	return s_hr[uint(HIT) & 1u][uint(HC) / 2u] != 0u;
+}
+
+void main() {
+	l = gl_LocalInvocationID.x; tx = gl_WorkGroupID.x; ty = gl_WorkGroupID.y;
+	L = lay(pc.dw, pc.dh);
+	if (tx >= L.tx || ty >= L.ty) return;
+	uint t = ty * L.tx + tx;
+	uvec4 rec = uvec4(rw_uim.w[pc.src + 4u * t], rw_uim.w[pc.src + 4u * t + 1u], rw_uim.w[pc.src + 4u * t + 2u], rw_uim.w[pc.src + 4u * t + 3u]);
+	// the element's hold (ui_hold): a MOVING tile a HELD one reaches is HELD as well
+	if ((rec.z & 15u) == MOVING && (pc.flags & V_FLOOD) != 0u && element_held()) rec.z = (rec.z & ~15u) | HELD | F_HELD << 4;
+	if ((rec.z & 15u) == UNSURE && (pc.flags & V_VOTE) != 0u) {
+		if (l < 4u) s_acc[l] = 0u;
+		barrier();
+		window_rows();
+		uint mis0 = rec.w >> 16, pop = rec.w & 0xffffu, best = mis0;
+		ivec2 bd = ivec2(0);
+		bool taken = false;
+		for (int dy = -1; dy <= 1; dy++) {
+			for (int dx = -1; dx <= 1; dx++) {
+				int nx = int(tx) + dx, ny = int(ty) + dy;
+				if ((dx == 0 && dy == 0) || nx < 0 || nx >= int(L.tx) || ny < 0 || ny >= int(L.ty)) continue;
+				uint n = uint(ny) * L.tx + uint(nx);
+				if ((rw_uim.w[pc.src + 4u * n + 2u] & 15u) != MOVING) continue;
+				ivec2 d = ivec2(rw_uim.w[pc.src + 4u * n], rw_uim.w[pc.src + 4u * n + 1u]);
+				uint m = misfit(hs(d));
+				if (m < best) { best = m; bd = d; taken = true; }
+			}
+		}
+		if (taken && best <= max(4u, pop / 4u)) {
+			// the hold test at the motion it takes: HELD (keeping that motion) where the motion does not explain its UI
+			bool h = hold(bd, (pc.flags >> 3) & 3u, (pc.flags >> 8) & 255u);
+			rec.xy = uvec2(bd);
+			rec.z = (rec.z & 0xfff0u) | (h ? HELD | F_HOLD << 4 : MOVING) | ((pc.flags & V_SECOND) != 0u ? F_VOTED2 : F_VOTED1) << 4 | best << 16;
+			if (l == 0u) atomicAdd(rw_uim.w[L.ctr + C_VOTED], 1u);
+		}
+	}
+	if (l != 0u) return;
+	rw_uim.w[pc.dst + 4u * t] = rec.x; rw_uim.w[pc.dst + 4u * t + 1u] = rec.y;
+	rw_uim.w[pc.dst + 4u * t + 2u] = rec.z; rw_uim.w[pc.dst + 4u * t + 3u] = rec.w;
+	if ((pc.flags & V_LAND) == 0u) return;
+	uint state = rec.z & 15u;
+	if (state == UNSURE) atomicAdd(rw_uim.w[L.ctr + C_UNSURE], 1u);
+	if (state == HELD) atomicAdd(rw_uim.w[L.ctr + C_HELD], 1u);
+	if ((rec.z & (F_HOLD << 4)) != 0u) atomicAdd(rw_uim.w[L.ctr + C_HOLD], 1u);
+	if (state != MOVING) return;
+	atomicAdd(rw_uim.w[L.ctr + C_MOVING], 1u);
+	// the destination tiles its pixels land on at t = 1/2: the tile moved by d / 2, one pixel more all round (#163's
+	// tl_box), in 1/32 display px
+	ivec2 o = ivec2(int(tx), int(ty)) * 1024 - ivec2(rec.xy);
+	ivec2 a = max((o - 16) >> 10, ivec2(0)), b = min((o + 1008) >> 10, ivec2(int(L.tx), int(L.ty)) - 1);
+	for (int y = a.y; y <= b.y; y++) {
+		for (int x = a.x; x <= b.x; x++) {
+			uint D = uint(y) * L.tx + uint(x), slot = atomicAdd(rw_uim.w[L.cnt + D], 1u);
+			if (slot < K) rw_uim.w[L.lst + D * K + slot] = t;
+			else atomicAdd(rw_uim.w[L.ctr + C_OVER], 1u);
+		}
+	}
+	atomicOr(rw_light.w[pc.tail + ty * L.tw + (tx >> 5)], 1u << (tx & 31u));
+}
+#endif
+
+#else  // UI_DRAW
+layout(binding = 0) uniform texture2D cur_color;
+layout(binding = 1) uniform texture2D hud_layer;
+layout(std430, binding = 2) readonly buffer Uim { uint w[]; } uim;
+layout(binding = 3, rgba8) uniform writeonly image2D rw_output;
+layout(std430, binding = 4) coherent buffer Ctl { uint w[]; } rw_ctl;
+// display size, the dword of the counters in the copy's control area, the time as the numerator of d / 2 (1: t = 1/2),
+// the rules (bit 0: round 0's own-tile test; bit 1: round 1), the layer's threshold (float bits: IsHudPixel's 0.02)
+layout(push_constant) uniform Params { uint dw, dh, ctl, tn, rules, thr; } pc;
+
+void main() {
+	uint l = gl_LocalInvocationID.x;
+	uvec2 g = gl_WorkGroupID.xy;
+	Lay L = lay(pc.dw, pc.dh);
+	if (g.x >= L.tx || g.y >= L.ty) return;
+	if (g.x == 0u && g.y == 0u && l == 0u) {
+		// one lane of the dispatch adds this list's counters to the copy's control area, for the injector's "fsr: ui:" line
+		uint c[NCTR];
+		for (uint i = 0u; i < NCTR; i++) c[i] = uim.w[L.ctr + i];
+		rw_ctl.w[pc.ctl] = rw_ctl.w[pc.ctl] + 1u;                                   // lists
+		if (c[C_MOVING] != 0u) rw_ctl.w[pc.ctl + 1u] = rw_ctl.w[pc.ctl + 1u] + 1u;  // lists with moving UI
+		for (uint i = 0u; i < NCTR; i++) rw_ctl.w[pc.ctl + 2u + i] = rw_ctl.w[pc.ctl + 2u + i] + c[i];
+	}
+	uint D = g.y * L.tx + g.x;
+	uint n = min(uim.w[L.cnt + D], K);
+	if (n == 0u) return;                                           // nothing lands here (the whole group alike)
+	// the entries in the order of their tiles (the vote's atomics fill the slots in any order)
+	uint e[K];
+	for (uint i = 0u; i < K; i++) e[i] = i < n ? uim.w[L.lst + D * K + i] : 0xffffffffu;
+	for (uint i = 1u; i < K; i++)
+		for (uint j = i; j > 0u && e[j - 1u] > e[j]; j--) { uint s = e[j]; e[j] = e[j - 1u]; e[j - 1u] = s; }
+	ivec2 d[K];
+	for (uint i = 0u; i < K; i++) d[i] = i < n ? ivec2(uim.w[L.t2 + 4u * e[i]], uim.w[L.t2 + 4u * e[i] + 1u]) : ivec2(0);
+	float thr = uintBitsToFloat(pc.thr);
+	for (uint k = 0u; k < 16u; k++) {
+		ivec2 P = ivec2(g * 32u) + ivec2((l & 1u) * 16u + k, l >> 1);
+		if (P.x >= int(pc.dw) || P.y >= int(pc.dh)) continue;
+		bool done = false;
+		for (uint rnd = 0u; rnd < 2u && !done; rnd++) {
+			if (rnd == 1u && (pc.rules & 2u) == 0u) break;
+			for (uint i = 0u; i < n && !done; i++) {
+				ivec2 pB = (32 * P + int(pc.tn) * d[i] + 16) >> 5;
+				if (any(lessThan(pB, ivec2(0))) || pB.x >= int(pc.dw) || pB.y >= int(pc.dh)) continue;
+				uint tB = uint(pB.y >> 5) * L.tx + uint(pB.x >> 5);
+				if (rnd == 0u && (pc.rules & 1u) != 0u && tB != e[i]) continue;
+				if (rnd == 1u && (uim.w[L.t2 + 4u * tB + 2u] & 15u) != MOVING) continue;
+				vec4 m = texelFetch(hud_layer, pB, 0);
+				if (max(max(m.r, m.g), max(m.b, m.a)) > thr) {
+					imageStore(rw_output, P, texelFetch(cur_color, pB, 0));
+					done = true;
+				}
+			}
+		}
+	}
+}
+#endif

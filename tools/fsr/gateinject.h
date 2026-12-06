@@ -41,6 +41,9 @@
 #if defined(FSR_CUT) && !defined(FSR_SEQ_CUT)
 #error "FSR_CUT=1: the copy routine keeps the reset byte, but the sequence's gate does not read it (no FSR_SEQ_CUT in fsr_copy.h)"
 #endif
+#if defined(FSR_SEQ_UIMOTION) && !defined(FSR_SEQ_GATE)
+#error "FSR_UIMOTION=1 needs FSR_GATE=1 (its counters are reported with the gate's)"
+#endif
 #if defined(FSR_SEQ_MVCHECK) && !defined(FSR_SEQ_GATE)
 #error "FSR_MVCHECK=1 is the gate's (FSR_GATE=1)"
 #endif
@@ -130,8 +133,34 @@ static void fsr_cut_report(FILE *f) {
 #define FSR_GATE_NC 6
 #endif
 static struct { uint64_t at; uint32_t c[FSR_GATE_NC]; } g_gate;   /* the counters' address and their values at the last report */
+#ifdef FSR_SEQ_UIMOTION
+/* FSR_UIMOTION=1 (FSR_SEQ_UIMOTION in fsr_copy.h, tools/fsr/sequence.py; it needs FSR_GATE=1): tools/fsr/ui_motion.comp's
+ * ui_draw adds each list's counts at FSR_CP_UI (uphook.h: lists, lists with moving UI, then the list's tiles with UI, moving,
+ * moved by the vote, bettered by step 2's search, unsure, entries over a destination tile's list, that ran step 2, ended at a
+ * zero misfit, held, held by the hold test). Every 10 s,
+ * next to the gate's line: the differences, the tiles as a mean a list. Read-only, from the injector alone. */
+static struct { uint64_t at; uint32_t c[12]; } g_uim;   /* (menu_logic.h has a g_ui) */
+static void fsr_ui_report(pid_t pid, FILE *f) {
+  uint32_t c[12]; uint64_t at = fsr_cp_ctl() + FSR_CP_UI;
+  if (fsr_copyout(pid, at, c, sizeof c)) return;
+  if (g_uim.at == at) {                   /* the counters start from whatever the memory held: differences only */
+    uint32_t d[12];
+    for (int i = 0; i < 12; i++) d[i] = c[i] - g_uim.c[i];
+    double n = d[0] ? (double)d[0] : 1.0;
+    fprintf(f, "fsr: ui: %u lists, %u with moving UI; tiles a list: %.1f with UI, %.2f moving (%.2f by the vote, %.2f bettered by "
+               "step 2), %.2f unsure, %.2f held (%.2f by the hold test, the rest with their element), %.2f ran step 2, %.1f ended "
+               "at zero; %u entries over a tile's list\n",
+            d[0], d[1], d[2] / n, d[3] / n, d[4] / n, d[5] / n, d[6] / n, d[10] / n, d[11] / n, d[8] / n, d[9] / n, d[7]);
+  }
+  g_uim.at = at;
+  for (int i = 0; i < 12; i++) g_uim.c[i] = c[i];
+}
+#endif
 static void fsr_gate_report(pid_t pid, FILE *f) {
   fsr_cut_report(f);
+#ifdef FSR_SEQ_UIMOTION
+  fsr_ui_report(pid, f);
+#endif
   uint32_t c[FSR_GATE_NC]; uint64_t at = fsr_cp_ctl() + FSR_CP_GATE;
   if (fsr_copyout(pid, at, c, sizeof c)) return;
   if (g_gate.at == at)                    /* the counters start from whatever the memory held: differences only */

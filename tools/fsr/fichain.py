@@ -98,6 +98,17 @@ holds whole rows of light.comp's pitch through straddle_end (straddle_words) (ff
 fisilstilllzst, filightzsst and fihmflightzscst; on the console fiasilstilllzpzkndst and fihflightzscst). straddle=2
 (FSR_STRADDLE=2): fi_interpolate as *_lightz_slide[_hc]_straddle2, the term's moved test on the larger side (notch3's mxa;
 filightzsst2, fihmflightzscst2, on the console fihflightzscst2); the mask and the plane as with straddle=True.
+uimotion=True (with hudcoarse=True, straddle=2, hud_prev=, hud_fall=True; FSR_UIMOTION=1): UI the game anchors in the world
+moves with the world (tools/fsr/ui_motion.comp; the idea is ps5-mvfg's PR #163 by VibePorter). After hud_coarse, ui_pack,
+ui_tiles, ui_vote twice and ui_vote as the element's hold (labels 'ui_pack', 'ui_tiles', 'ui_vote1', 'ui_vote2', 'ui_hold')
+classify the HUD layer's tiles of 32 x 32 display pixels into 'ui_motion' (a buffer, tools/fsr/uimotion.py's lay) and set a
+bit a MOVING tile in 'light' behind FSR_STRADDLE's plane (ui_motion_base); fi_interpolate runs as *_straddle2_uim
+(ffx-uimotion.patch: a current-layer pixel of a MOVING tile is the scene's), and after every other pass ui_draw (label
+'ui_draw') draws the MOVING tiles' UI at t = 1/2. 'ui_ctl' stands in for the copy's control area, whose words ui_draw adds
+the list's counters to. uimotion= a dict instead of True overrides for tools/fsr/check-ui.py's faults: tiles_rules, votes (1
+or 2), vote_hold (the hold test's counts where the votes vote: 1 still, 2 unexplained), flood (ui_hold's element hold),
+hold_max (the hold test's count, ui_tiles's and the votes'), tn and draw_rules (ui_draw's push), fi (fi_interpolate's suffix
+in place of '_uim').
 lightmv=True (with slide=True; FSR_LIGHTMV=1): FSR_SLIDE's slide and, with pxlight=True, pxl_apply's step rule ramped in
 with the pixel's own motion (build.py's LIGHTMV_RAMP): fi_interpolate as *_lightz_slide_mv (ffx-lightmv.patch, groups
 filightzsmv, fihmflightzsmv, fihflightzsmv; with hudcoarse=True *_lightz_slide_mv_hc) and pxl_apply* as pxl_apply*_mv
@@ -142,6 +153,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import ref
 from build import OV_RECTS                                       # FSR_OVCLEAN=1: LPZ's counter box and menu panel at 4K
+import uimotion                                                  # FSR_UIMOTION=1: tools/fsr/ui_motion.comp's layout
 
 F32 = np.float32
 FLT_EPSILON = float(np.finfo(np.float32).eps)
@@ -164,7 +176,7 @@ RESOURCES = '''prev_color cur_color game_vectors game_depth distortion_field scd
 flow_1_<l> flow_2_<l> optical_flow dilated_depth dilated_motion_vectors reconstructed_depth_previous_frame
 reconstructed_depth_interpolated_frame game_motion_vector_field_x game_motion_vector_field_y
 optical_flow_motion_vector_field_x optical_flow_motion_vector_field_y disocclusion_mask inpainting_pyramid
-inpainting_mask output counters hud_layer hud_prev still_shadow hold_gate place4 place16'''.split()
+inpainting_mask output counters hud_layer hud_prev still_shadow hold_gate place4 place16 ui_motion ui_ctl'''.split()
 
 
 def cd(a, b): return (a + b - 1) // b
@@ -318,7 +330,7 @@ class Chain:
                  border=False, of='full', hud_prev=None, sil=False, hud_fall=False, still=False, shadow=False, hold=False, prevz=None,
                  prevz_test='', shade=False, edgefield=False, light=False, lightz=False, slide=False, stillfield=False,
                  pxlight=False, pxband=False, ovclean=False, ov_saves=None, pxsplit=False, hudcoarse=False, nfill='own', nramp=0,
-                 place=False, lightmv=False, placegate=False, stillland=0, straddle=False):
+                 place=False, lightmv=False, placegate=False, stillland=0, straddle=False, uimotion=False):
         self.g = dict(GAME, **(game or {}))
         self.given, self.log, self.snapshots, self.search = dict(given or {}), log, snapshots, search
         for k, v in self.given.items():
@@ -372,6 +384,8 @@ class Chain:
         self.straddle = straddle                                         # the light rule's straddle term, gated by a second bit plane (ffx-straddle.patch)
         assert straddle in (False, True, 0, 1, 2), 'straddle: False, True (1) or 2'
         assert not straddle or (lightz and slide and not lightmv), 'the FSR_STRADDLE kernels are built on FSR_LIGHTZ and FSR_SLIDE (not FSR_LIGHTMV)'
+        self.uim = dict(UIMOTION, **(uimotion if isinstance(uimotion, dict) else {})) if uimotion else None   # UI moves with the world
+        assert not uimotion or (hudcoarse and straddle == 2 and hud_fall), 'the FSR_UIMOTION kernel is built on FSR_HUDCOARSE, FSR_STRADDLE=2 and FSR_HUDFALL'
         self.place = place                                               # the light of the place below a still vehicle (pxl_place)
         assert not place or (hud is None or hud_prev is not None), 'FSR_PLACE with the HUD layer needs the kept HUD coverage (FSR_HUDPREV)'
         self.placegate = placegate                                       # pxl_place_need first: the blocks the apply can read
@@ -651,7 +665,8 @@ class Chain:
         if self.lightz:
             # FSR_LIGHTZ=1: the mask writes the gate's bits behind light.comp's words, into the buffer fi_interpolate reads
             # FSR_STRADDLE=1: and the second bit plane behind hud_coarse's words (whole rows through straddle_end)
-            self.res['light'] = ref.Buf(bytes(4 * (straddle_words(dw, dh, rw, rh) if self.straddle else
+            # FSR_UIMOTION=1: and the MOVING bits behind it (ui_motion_base)
+            self.res['light'] = ref.Buf(bytes(4 * (ui_motion_end(dw, dh, rw, rh) if self.uim else straddle_words(dw, dh, rw, rh) if self.straddle else
                                                    hud_coarse_end(dw, dh, rw, rh) if self.hudcoarse else light_words(dw, dh, rw, rh, True))))
         if self.hudcoarse:
             # FSR_HUDCOARSE=1: two bits a cell of 8 x 8 display pixels where fi_interpolate's HUD tests can be true, behind
@@ -660,6 +675,22 @@ class Chain:
             self.dispatch('hud_coarse', (cd(cw, 16), ch), {'hud_layer': 'hud_layer', 'hud_prev': 'hud_prev', 'rw_coarse': 'light'},
                           'hud_coarse', 'tools/fsr/hud_coarse.comp (FSR_HUDCOARSE=1)',
                           push=[dw, dh, hud_coarse_base(dw, dh, rw, rh), cd(cw, 16), cw, ch])
+        if self.uim:
+            # FSR_UIMOTION=1: tools/fsr/ui_motion.comp's classification, on the layer and the kept coverage (hud_coarse's bits
+            # say where to fetch them) and the game's vectors, before the mask writes its planes into the light buffer
+            L, u, tail = uimotion.lay(dw, dh), self.uim, ui_motion_base(dw, dh, rw, rh)
+            self.res['ui_motion'] = ref.Buf(bytes(4 * ui_motion_words(dw, dh)))
+            src = 'tools/fsr/ui_motion.comp (FSR_UIMOTION=1, %s)'
+            self.dispatch('ui_pack', (L['pw'], L['ty']), {'hud_layer': 'hud_layer', 'hud_prev': 'hud_prev', 'light': 'light', 'rw_uim': 'ui_motion'},
+                          'ui_pack', src % 'UI_PACK', push=[dw, dh, hud_coarse_base(dw, dh, rw, rh), cd(cw, 16), f32bits(uimotion.A_T), f32bits(uimotion.M_T)])
+            self.dispatch('ui_tiles', (L['tx'], L['ty']), {'game_vectors': 'game_vectors', 'rw_uim': 'ui_motion', 'rw_light': 'light'},
+                          'ui_tiles', src % 'UI_TILES', push=[dw, dh, rw | rh << 16, tail, ui_tiles_rules(u), f32bits(uimotion.LIMIT * uimotion.LIMIT)])
+            self.dispatch('ui_vote', (L['tx'], L['ty']), {'rw_uim': 'ui_motion', 'rw_light': 'light'},
+                          'ui_vote1', src % 'UI_VOTE, round 1', push=[dw, dh, L['t0'], L['t1'], ui_vote_flags(u, 1), tail])
+            self.dispatch('ui_vote', (L['tx'], L['ty']), {'rw_uim': 'ui_motion', 'rw_light': 'light'},
+                          'ui_vote2', src % 'UI_VOTE, round 2', push=[dw, dh, L['t1'], L['t0'], ui_vote_flags(u, 2), tail])
+            self.dispatch('ui_vote', (L['tx'], L['ty']), {'rw_uim': 'ui_motion', 'rw_light': 'light'},
+                          'ui_hold', src % 'UI_VOTE, the element\'s hold and the lists', push=[dw, dh, L['t0'], L['t2'], ui_vote_flags(u, 3), tail])
         self.dispatch('fi_disocclusion_mask' + ('_dm' if self.dm else '') + ('_sil' if self.sil else '') + ('_still' + ('2' if self.still == 2 else '') if self.still else '') + ('_hold' if self.hold else '') + ('_lightz' if self.lightz else '')
                       + ('_prevz' + self.prevz_test if self.prevz else '') + ('_straddle' if self.straddle else ''), (rgx, rgy),
                       {'r_game_motion_vector_field_x': 'game_motion_vector_field_x', 'r_game_motion_vector_field_y': 'game_motion_vector_field_y',
@@ -706,7 +737,7 @@ class Chain:
                           dict({'prev_color': 'prev_color', 'cur_color': 'cur_color', 'rw_light': 'light'}, **self.ov_binds()),
                           'light', 'tools/fsr/light.comp (FSR_LIGHT=1)', push=[dw, dh, lgw, lgh, (lgw + 63) & ~63, 2])
             sb = {'r_light': 'light'}
-        self.dispatch('fi_interpolate' + hud + hp + ('_edge' if self.edge else '') + ('_shadow' if self.shadow else '') + ('_hold' if self.hold else '') + ('_shade' if self.shade else '') + ('_lightz' + ('_slide' + ('_mv' if self.lightmv else '') if self.slide else '') if self.lightz else '_light' if self.light else '') + ('_hc' if self.hudcoarse else '') + (('_straddle2' if self.straddle == 2 else '_straddle') if self.straddle else '') + self.nfill, (dgx, dgy),
+        self.dispatch('fi_interpolate' + hud + hp + ('_edge' if self.edge else '') + ('_shadow' if self.shadow else '') + ('_hold' if self.hold else '') + ('_shade' if self.shade else '') + ('_lightz' + ('_slide' + ('_mv' if self.lightmv else '') if self.slide else '') if self.lightz else '_light' if self.light else '') + ('_hc' if self.hudcoarse else '') + (('_straddle2' if self.straddle == 2 else '_straddle') if self.straddle else '') + self.nfill + (self.uim['fi'] if self.uim else ''), (dgx, dgy),
                       dict({'r_game_motion_vector_field_x': 'game_motion_vector_field_x', 'r_game_motion_vector_field_y': 'game_motion_vector_field_y',
                             'r_optical_flow_motion_vector_field_x': 'optical_flow_motion_vector_field_x',
                             'r_optical_flow_motion_vector_field_y': 'optical_flow_motion_vector_field_y',
@@ -787,6 +818,15 @@ class Chain:
                                 'place4': 'place4', 'place16': 'place16', 'rw_output': 'output', 'dilated_depth': 'dilated_depth', 'ui': 'ui'},
                                **({'hud_layer': 'hud_layer'} if self.hud else {}), **gb),
                           'pxl_place', 'tools/fsr/pxl_place.comp (FSR_PLACE=1)', push=[dw, dh, rw, rh, mw, mh])
+        if self.uim:
+            # FSR_UIMOTION=1: after every pass that writes the output, the MOVING tiles' UI at t = 1/2 (the console's gate pass
+            # comes after this one); its counters into 'ui_ctl', the copy's control area's stand-in
+            L = uimotion.lay(dw, dh)
+            self.res['ui_ctl'] = ref.Buf(bytes(64))
+            self.dispatch('ui_draw', (L['tx'], L['ty']), {'cur_color': 'cur_color', 'hud_layer': 'hud_layer', 'uim': 'ui_motion',
+                                                          'rw_output': 'output', 'rw_ctl': 'ui_ctl'},
+                          'ui_draw', 'tools/fsr/ui_motion.comp (FSR_UIMOTION=1, UI_DRAW)',
+                          push=[dw, dh, 0, self.uim['tn'], self.uim['draw_rules'], f32bits(uimotion.LAYER_T)])
 
     def ov_binds(self):
         """FSR_OVCLEAN=1: the saves' bindings of light_ov and pxl_mean[_rgb]_ov (none without the option)"""
@@ -891,6 +931,46 @@ def straddle_end(dw, dh, rw, rh):
     """FSR_STRADDLE=1: the word behind the second bit plane: one word per 8 x 8 render texels (rows of ceil(rw / 8) words,
     the mask's LightGateRowWords). At 3840 x 2160 / 2304 x 1296: 182912."""
     return straddle_base(dw, dh, rw, rh) + cd(rw, 8) * cd(rh, 8)
+
+
+# FSR_UIMOTION=1's production settings (ui_motion.comp's push words; tools/fsr/sequence.py asserts them), which
+# tools/fsr/check-ui.py's faults override
+UIMOTION = dict(tiles_rules=uimotion.RULES, votes=2, vote_hold=uimotion.HOLD_S | uimotion.HOLD_U, flood=1, hold_max=uimotion.HOLD_MAX, tn=1,
+                draw_rules=3, fi='_uim')
+
+
+def ui_vote_flags(u, k):
+    """FSR_UIMOTION=1: ui_vote's flags word (ui_motion.comp's V_*) for round 1, round 2 and the element's hold (k = 3), from
+    the settings u (UIMOTION or a fault's)"""
+    if k == 3: return 2 | (32 if u['flood'] else 0)                                  # V_LAND | V_FLOOD
+    return ((1 if k == 1 or u['votes'] >= 2 else 0) | (4 if k == 2 else 0) | u['vote_hold'] << 3   # V_VOTE, V_SECOND, V_HOLDS/U
+            | u['hold_max'] << 8)                                                    # the hold test's count
+
+
+def ui_tiles_rules(u):
+    """FSR_UIMOTION=1: ui_tiles's rules word (ui_motion.comp's R_* and the hold test's count in bits 8 to 15)"""
+    return u['tiles_rules'] | u['hold_max'] << 8
+
+
+def f32bits(x): return struct.unpack('<I', struct.pack('<f', x))[0]
+
+
+def ui_motion_base(dw, dh, rw, rh):
+    """FSR_UIMOTION=1: the first word of the MOVING bits in the light buffer (ffx-uimotion.patch's UiMotionBase): the first
+    multiple of 1024 words at or behind FSR_STRADDLE's plane, so at or behind the rows a capture copies (straddle_words)"""
+    b = (straddle_end(dw, dh, rw, rh) + 1023) & ~1023
+    assert b >= straddle_words(dw, dh, rw, rh)
+    return b
+
+
+def ui_motion_end(dw, dh, rw, rh):
+    """FSR_UIMOTION=1: the light buffer's size in words with the MOVING bits"""
+    return ui_motion_base(dw, dh, rw, rh) + uimotion.tail_words(dw, dh)
+
+
+def ui_motion_words(dw, dh):
+    """FSR_UIMOTION=1: the ui_motion buffer's words, whole rows of 1024 (the console's linear R32UI image is 1024 wide)"""
+    return cd(uimotion.lay(dw, dh)['words'], 1024) * 1024
 
 
 def straddle_words(dw, dh, rw, rh):

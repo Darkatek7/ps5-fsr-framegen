@@ -1,0 +1,107 @@
+Changes to AMD FidelityFX SDK v2.4.0's FSR shader sources (MIT, see the SDK's docs/license.md), on top of every other
+patch of tools/fsr/build.py's FSR_STRADDLE chain (STRADDLE_PATCH: its union and ffx-straddle.patch), last of all.
+tools/fsr/build.py applies this to the SDK only for the groups "fihflightzscst2uim" and "fihmflightzscst2uim" (FSR_UIMOTION=1
+on int26's and int27's fi_interpolate), which carry that whole chain.
+
+UI the game anchors in the world moves with it (FSR_UIMOTION=1). The idea and the rules are ps5-mvfg's UI motion (PR #163 by
+VibePorter, Swordpdf/ps5-mvfg f590735: native/m3b3/fsr3/fi_resolve.comp, GPL-3.0-or-later), reimplemented here;
+tools/fsr/ui_motion.comp classifies the HUD layer's tiles of 32 x 32 display pixels and draws the moving ones at t = 1/2.
+With FFX_FRAMEINTERPOLATION_UI_MOTION defined, a pixel the current HUD layer covers (IsHudPixelCoarse) whose tile is MOVING
+(a bit in the light buffer's tail behind FSR_STRADDLE's plane, UiMotionBase) is no longer held as the current frame's pixel:
+FSR interpolates the scene there, with every tap test as before (the moving icon's pixels in either frame are never taken
+for scene). At such a "gone" pixel the pixel's own colour is the icon, so the two rules that take it are left out there:
+FSR_LIGHT's rule (fLightSel to 0 after its part one: its fill and its choices write this pixel's colour, and its reads of
+the light here are the icon's) and FSR_HUDFALL's fallback (the current pixel where one frame is on the HUD and the other
+off screen: a second icon within half a vector of the edge). FFX_FRAMEINTERPOLATION_UI_MOTION_KEEP_RULES keeps both, a
+fault for tools/fsr/check-ui.py's self-test only. The tile's bit is read only at the layer's pixels. Without the define the
+shaders preprocess to the text they had.
+--- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h
++++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h
+@@ -605,6 +605,48 @@
+     }
+ #endif
+ 
++#if defined(FFX_FRAMEINTERPOLATION_UI_MOTION)
++#if !defined(FFX_FRAMEINTERPOLATION_HUD_COARSE) || !defined(FFX_FRAMEINTERPOLATION_STRADDLE_GATE) || !defined(FFX_FRAMEINTERPOLATION_HUD_FALLBACK)
++#error FSR_UIMOTION (ffx-uimotion.patch) is built on FSR_HUDCOARSE, FSR_STRADDLE and FSR_HUDFALL
++#endif
++#if defined(FFX_FRAMEINTERPOLATION_BIND_SRV_HOLD_GATE) || defined(FFX_FRAMEINTERPOLATION_BIND_SRV_STILL_SHADOW) || defined(FFX_FRAMEINTERPOLATION_SHADE)
++#error FSR_UIMOTION leaves out at its gone pixels only those rules of the int26 chain that take the current frame pixel
++#endif
++    // FSR_UIMOTION (ffx-uimotion.patch, tools/fsr/ui_motion.comp; the idea is ps5-mvfg's UI motion, PR #163 by VibePorter,
++    // f590735, GPL-3.0-or-later): one bit a tile of 32 x 32 display pixels whose UI moves with the world in this list (ui_vote's
++    // third run, the element's hold, sets it; ui_tiles clears it), rows of ceil(tiles across / 32) words, from the first multiple of 1024 words
++    // at or behind the end of FSR_STRADDLE's plane in the light buffer (tools/fsr/fichain.py's ui_motion_base): at 3840 x 2160
++    // / 2304 x 1296 words 183296 to 183568, inside F2[0]'s 196608.
++    FfxUInt32 UiMotionBase()
++    {
++        const FfxUInt32x2 uGate = (FfxUInt32x2(RenderSize()) + 7) / 8;
++        return (StraddleGateBase() + uGate.x * uGate.y + 1023u) & ~1023u;
++    }
++
++    FfxBoolean UiTileMoving(FFX_PARAMETER_IN FfxInt32x2 iPxPos)
++    {
++        const FfxUInt32   uTilesX = (FfxUInt32(DisplaySize().x) + 31u) / 32u;
++        const FfxUInt32x2 uTile   = FfxUInt32x2(iPxPos) >> 5;
++        return ((r_light[UiMotionBase() + uTile.y * ((uTilesX + 31u) / 32u) + (uTile.x >> 5)] >> (uTile.x & 31u)) & 1u) != 0u;
++    }
++
++    // a pixel of the current layer (IsHudPixelCoarse) is held, the current frame's pixel, unless its tile is MOVING: then it
++    // is "gone" (the icon moved away from it; ui_draw draws the icon where it is at t = 1/2), and s_bUiGone tells
++    // computeInterpolatedColor so. The tile's bit is read only at the layer's pixels.
++    static FfxBoolean s_bUiGone = false;
++
++    FfxBoolean IsHudPixelHeld(FFX_PARAMETER_IN FfxInt32x2 iPxPos)
++    {
++        FfxBoolean bHeld = false;
++        [branch] if (IsHudPixelCoarse(iPxPos))
++        {
++            bHeld     = !UiTileMoving(iPxPos);
++            s_bUiGone = !bHeld;
++        }
++        return bHeld;
++    }
++#endif
++
+ #if defined(FFX_FRAMEINTERPOLATION_BIND_SRV_PREVZ_KEPT)
+     // FSR_PREVZ=2 (ffx-prevz.patch): the previous list's dilated vectors and depth at half the render size, kept by
+     // tools/fsr/prevz_keep.comp (per 2 x 2 render texels the nearest texel's vector in UV, the nearest and the farthest
+--- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h
++++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h
+@@ -614,6 +614,14 @@
+         }
+     }
+ #endif
++#if defined(FFX_FRAMEINTERPOLATION_UI_MOTION) && !defined(FFX_FRAMEINTERPOLATION_UI_MOTION_KEEP_RULES)
++    // FSR_UIMOTION: at a gone pixel (the current frame's UI, moved away) this pixel is the icon, so no light rule: its fill
++    // and its choices take this pixel's own colour, and its reads of the light "here" are the icon's
++    if (s_bUiGone)
++    {
++        fLightSel = 0.0f;
++    }
++#endif
+ 
+     InterpolationSourceColor fPrevColorOF = SampleTextureBilinear(false, fUvInScreenSpace, +ofMv.fMotionVector * fUvLetterBoxScale, DisplaySize());
+     InterpolationSourceColor fCurrColorOF = SampleTextureBilinear(true, fUvInScreenSpace, -ofMv.fMotionVector * fUvLetterBoxScale, DisplaySize());
+@@ -647,6 +655,10 @@
+         // inpainting would fill it from far away (the flat strip between a HUD element and the screen's edge at a fast
+         // turn). The current frame's pixel instead, below. Not where both lie on the HUD (gaps inside text and icons).
+         bHudFallback = (bPrevHudOnly && gameMv.bNegOutside) || (bCurrHudOnly && gameMv.bPosOutside);
++#if defined(FFX_FRAMEINTERPOLATION_UI_MOTION) && !defined(FFX_FRAMEINTERPOLATION_UI_MOTION_KEEP_RULES)
++        // FSR_UIMOTION: and not at a gone pixel, whose current pixel is the icon (a second icon within half a vector of the edge)
++        bHudFallback = bHudFallback && !s_bUiGone;
++#endif
+ #endif
+ #endif
+ 
+@@ -977,7 +989,9 @@
+     }
+ #endif
+ #if defined(FFX_FRAMEINTERPOLATION_BIND_SRV_HUD_LAYER)
+-#if defined(FFX_FRAMEINTERPOLATION_HUD_COARSE)
++#if defined(FFX_FRAMEINTERPOLATION_UI_MOTION)
++    else if (IsHudPixelHeld(iPxPos))
++#elif defined(FFX_FRAMEINTERPOLATION_HUD_COARSE)
+     else if (IsHudPixelCoarse(iPxPos))
+ #else
+     else if (IsHudPixel(iPxPos))
