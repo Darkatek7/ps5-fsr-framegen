@@ -45,6 +45,29 @@ static inline int fsr_taa2u_pct(const uint8_t b[FSR_TAA2U_LEN], float *scale) {
   return -1;
 }
 
+/* FSR_LPZ13=1: VI-Patch's render resolution options at the same place (github.com/ZiZc3/VI-Patch, src/patches.h, groups
+ * "1080p" and "720p", the same bytes at a65de04 and at c6f5ac2 of 2026-12-05; PS Patch System's PPSA38500.xml writes them
+ * too, at 0x066eadc0). They replace TAA2U::Update's 18 bytes and the three int3 after it (21 bytes) with
+ * "mov dword [rdi+0x90], <scale>; mov dword [rdi+0x94], <scale>; ret": the same two fields boot3's fix writes. VI-Patch
+ * writes its group only where all 21 bytes are the game's, boot3 only where its 18 are: whichever comes first stays, and
+ * neither writes over the other. Its 1080p scale is 0x3f000000, 0.5f, the float build_res_fix computes for 50: the game
+ * renders at 1920x1080 at a 4K output, as with boot3's 50%. 720p is 0x3eaaaaab (a third). */
+#define FSR_TAA2U_READ 21                              /* what the injector reads with FSR_LPZ13: VI-Patch's patch is 21 */
+__attribute__((unused)) static const uint8_t FSR_TAA2U_PAD[3] = {0xcc,0xcc,0xcc};   /* the game's bytes 18..20 */
+__attribute__((unused)) static const uint8_t FSR_VI_F90[6] = {0xc7,0x87,0x90,0x00,0x00,0x00};   /* mov dword [rdi+0x90], imm32 */
+__attribute__((unused)) static const uint8_t FSR_VI_F94[6] = {0xc7,0x87,0x94,0x00,0x00,0x00};   /* mov dword [rdi+0x94], imm32 */
+enum { FSR_VI_NOT = -2, FSR_VI_OTHER = -1 };
+/* 21 bytes at FSR_TAA2U_RVA: 50 for exactly VI-Patch's 1080p (both fields 0.5f); FSR_VI_OTHER for VI-Patch's form with any
+ * other scale, or two different ones (720p among them; *scale gets the first field's); FSR_VI_NOT for anything else. */
+static inline int fsr_taa2u_vi(const uint8_t b[FSR_TAA2U_READ], float *scale) {
+  *scale = 0.0f;
+  if (memcmp(b, FSR_VI_F90, 6) || memcmp(b + 10, FSR_VI_F94, 6) || b[20] != 0xc3) return FSR_VI_NOT;
+  memcpy(scale, b + 6, 4);
+  float half = 50 / 100.0f;                            /* as build_res_fix computes it for 50 */
+  if (!memcmp(b + 6, b + 16, 4) && !memcmp(&half, b + 6, 4)) return 50;
+  return FSR_VI_OTHER;
+}
+
 /* FSR_DEPTH=hook: a depth candidate of LPZ's texture scan (ext_scan in lpz/source/mihawk/main.c keeps every 32_FLOAT one) */
 struct fsr_dcand { uint64_t base; uint32_t w, h, sw, n, d[8]; };
 static inline uint64_t fsr_dc_base(const uint32_t *d) { return ((uint64_t)d[0] << 8) | ((uint64_t)(d[1] & 0xff) << 40); }

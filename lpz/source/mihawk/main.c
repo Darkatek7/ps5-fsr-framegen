@@ -49,12 +49,18 @@ static void notify(const char *msg) {
 #define LPZ_GUARD_PAUSE 1
 #include "../gameguard.h"
 #include "../logkeep.h"
+#if defined(LPZ_FSR) && defined(FSR_LPZ13)
+#include "../single.h"   /* one LPZ at a time: a second injector leaves before its log (LPZ-Framegen 73edd51) */
+#endif
 /* The last line of every session that ends the injector's own way; the next start looks for it (logkeep.h) */
 #define LOG_END LPZ_INJECTOR_END
 static int log_end(FILE *f, int rc) {
   fprintf(f, LOG_END " (rc=%d)\n", rc);
   fflush(f); fsync(fileno(f));   /* on the disk: a kernel panic right after a close must not take this line along */
   fclose(f);
+#if defined(LPZ_FSR) && defined(FSR_LPZ13)
+  lpz_inj_release();             /* its stamp, if it is this one's */
+#endif
   return rc;
 }
 #include "menu_logic.h"
@@ -73,6 +79,9 @@ static intptr_t sym(pid_t pid, const char *lib, const char *name) {
 #define BASE 0x400000
 #define HOOK (BASE + 0x852213b)
 static const uint8_t ORIG[5] = {0xe8, 0xd0, 0x70, 0xa4, 0x00};
+#if (!defined(LPZ_FSR) || defined(FSR_LPZ13)) && !defined(FOUR_BUF)
+#include "../boot3/cave.h"   /* boot3's third-buffer routine and its call: is the record LPZ's (below, before it is trusted)? */
+#endif
 /* The SDK's kernel_proc_copyin (v0.43, crt/kernel_procio.c) writes too much to a page the game cannot write itself:
  * it then goes page by page through the kernel's direct map, and a page is copied whole even when fewer bytes are
  * left. LPZ's routine (4425 bytes at 0x936A600) is so followed by 2231 bytes of whatever lies behind it in this
@@ -867,8 +876,79 @@ static void fsr_rate_tick(pid_t pid, FILE *f, struct mh_state *s, int t) {
           g_rate_hooked ? "; the flip-rate hook is installed, so the rate changed some other way" : "");
 }
 #endif
+#if defined(LPZ_FSR) && defined(FSR_LPZ13)
+#include "hz120.h"   /* the display at 120 Hz, from the flip ring the routine fills already: a notice only */
+static struct lpz_hz g_hz;
+static uint64_t g_hz_tsc0; static struct timespec g_hz_t0; static double g_hz_mhz;
+static void lpz_hz_tick(FILE *f, struct mh_state *s, int t) {
+  if (g_hz.verdict == 120) return;
+  if (!g_hz_mhz) {   /* the clock's rate of its own, over 2 s or more of the monotonic clock, not a usleep taken as exact:
+                      * an oversleep of 25 ms would make a 60 Hz interval look like an odd number of 8.3 ms refreshes */
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); uint64_t c = rd_tsc();
+    if (!g_hz_tsc0) { g_hz_tsc0 = c; g_hz_t0 = ts; return; }
+    double us = (double)(ts.tv_sec - g_hz_t0.tv_sec) * 1e6 + (double)(ts.tv_nsec - g_hz_t0.tv_nsec) / 1e3;
+    if (us < 2e6) return;
+    g_hz_mhz = (double)(c - g_hz_tsc0) / us;
+    fprintf(f, "t=%d display: the clock runs at %.3f MHz (over %.1f s)\n", t, g_hz_mhz, us / 1e6);
+  }
+  uint64_t lf[32]; for (int i = 0; i < 32; i++) lf[i] = s->ring[i].last_flip_tsc;
+  int v = lpz_hz_feed(&g_hz, lf, s->ring_i, g_hz_mhz);
+  if (v == 60) fprintf(f, "t=%d display: 60 Hz by the shown flips (%u intervals judged, none an odd number of 8.3 ms refreshes)\n", t, g_hz.n);
+  if (v != 120) return;
+  int vi = lpz_vi_120("/data/vi-patch/vipatch.txt");
+  int pps = lpz_pps_120("/data/user/patches/!_settings.xml");
+  fprintf(f, "t=%d display: 120 Hz by the shown flips (%u of %u intervals an odd number of 8.3 ms refreshes, which a 60 Hz display never shows); "
+             "frame generation is made for 60 Hz. VI-Patch's \"120 Hz\" in /data/vi-patch/vipatch.txt: %s; PS Patch System's "
+             "apply_120hz_videoout: %s. Nothing changed\n",
+          t, g_hz.odd, g_hz.n, vi == -1 ? "no such file" : vi == -2 ? "not named (an older VI-Patch's file)" : vi ? "on" : "off",
+          pps < 0 ? "not found" : pps ? "on" : "off");
+  notify(vi == 1    ? FG_NAME ": the display runs at 120 Hz (VI-Patch's 120 Hz option is on) - turn it off for frame generation"
+         : pps == 1 ? FG_NAME ": the display runs at 120 Hz (PS Patch System's 120 Hz output) - turn it off for frame generation"
+                    : FG_NAME ": the display runs at 120 Hz - set the PS5's video output to 60 Hz or turn off a 120 Hz patch");
+}
+/* The game's second video output (upstream's mkcave3.py, LPZ-Framegen 23bbfdb, "(0037)"): the byte at 0xE7BBAAC is 1 when
+ * the game opens one, and its buffers follow the main output's in the game's table at 0xE3BEE20 (six entries of 32 bytes).
+ * boot3's routine here writes the third buffer into the entry right after the game's own on every registration and never
+ * puts the old one back, so with that byte at 1 the second output's first entry would be our buffer (upstream now hands
+ * the original entry back; not taken here). Read only, logged at the start and on every change, read every 2 s: whether
+ * it is ever 1 on this console (the falls of run 100 came while the picture was streamed). */
+struct lpz_aux { uint8_t flag; uint32_t count; uint64_t e[6]; };
+static struct lpz_aux g_aux; static int g_aux_seen;
+static void lpz_aux_tick(pid_t pid, FILE *f, int t, uint32_t idx, uint64_t ours) {
+  struct lpz_aux a; uint64_t tb[24]; uint32_t cnt = 0; memset(&a, 0, sizeof a);
+  if (kernel_proc_copyout(pid, BASE + 0xE7BBAAC, &a.flag, 1) || kernel_proc_copyout(pid, BASE + 0xE3BEE20, tb, sizeof tb) ||
+      kernel_proc_copyout(pid, BASE + 0xE7C6F80 + 0x20, &cnt, 4)) return;   /* refused: closing or stopped */
+  a.count = cnt; for (int i = 0; i < 6; i++) a.e[i] = tb[i * 4];
+  if (g_aux_seen && !memcmp(&a, &g_aux, sizeof a)) return;
+  g_aux = a; g_aux_seen = 1;
+  fprintf(f, "t=%d second output: the game's byte at 0xE7BBAAC %u (%s); the table at 0xE3BEE20: %#lx %#lx %#lx %#lx %#lx %#lx; the game's count %u; "
+             "entry %u %s (our buffer %#lx)\n", t, a.flag, a.flag == 1 ? "a second video output is open" : a.flag ? "not 0 or 1" : "none",
+          a.e[0], a.e[1], a.e[2], a.e[3], a.e[4], a.e[5], a.count, idx,
+          idx < 6 && a.e[idx] == ours ? "holds our buffer (boot3's routine wrote it)" : idx < 6 ? "holds another buffer (the game's own)" : "is outside the table",
+          ours);
+}
+#endif
 int main(void) {
   mkdir("/data/lpz", 0777); mkdir("/data/lpz/mh", 0777);
+#if defined(LPZ_FSR) && defined(FSR_LPZ13)
+  /* One LPZ at a time (single.h): a second injector for this game leaves before it opens its log, reads the config or
+   * touches a marker, so the first one's mihawk.txt, mihawk_prev.txt, config, modo_em_teste and fsr_copy_em_teste stay as
+   * they are; a toast and a line in dup.txt. It is one when the game's hook holds LPZ's call already (read only: an
+   * injector of this build or of another, or one that was killed; none of them can be joined, and the old way refused
+   * all of them too, "hook in use", after it had rotated the log) or when a live injector's stamp names this game. */
+  { pid_t g = find_game(); uint8_t h[5]; int32_t rel = 0; struct lpz_stamp o; char why[200] = ""; const char *toast = "";
+    if (g > 0 && !kernel_proc_copyout(g, HOOK, h, 5) && h[0] == 0xe8 && (memcpy(&rel, h + 1, 4), (int64_t)HOOK + 5 + rel == (int64_t)MH_BLOB_ADDR)) {
+      int alive = lpz_stamp_read(LPZ_INJ_STAMP, &o) && o.game == g && lpz_pid_twin((pid_t)o.pid);
+      if (alive) snprintf(why, sizeof why, "injector: LPZ's call is in the game's hook already, injector pid %ld runs (game pid %d): this one exits, nothing touched", o.pid, (int)g);
+      else snprintf(why, sizeof why, "injector: LPZ's call is in the game's hook already, no live injector of this build for it (another build's, or a killed one; game pid %d): this one exits, nothing touched", (int)g);
+      toast = alive ? FG_NAME ": already running in this game - this copy exits" : FG_NAME ": LPZ's routine is in this game already - restart the game for frame generation";
+    } else if (lpz_inj_claim(g, &o)) {
+      snprintf(why, sizeof why, "injector: another injector runs for this game (pid %ld, game pid %d): this one exits, nothing touched", o.pid, (int)g);
+      toast = FG_NAME ": already running in this game - this copy exits";
+    }
+    if (why[0]) { lpz_dup_log(why); notify(toast); sleep(1); _exit(0); }   /* boot3's ending: no return from main */
+  }
+#endif
   /* The previous session's log becomes mihawk_prev.txt before this one is opened: after a kernel panic the console
    * starts again, LPZ is loaded again, and the log of the crash was the one overwritten (LPZ-Framegen 3336d4c) */
   int prev_end = lpz_log_keep("/data/lpz/mihawk.txt", "/data/lpz/mihawk_prev.txt", LOG_END);
@@ -1041,6 +1121,9 @@ int main(void) {
 #ifdef FSR_DEPTH_HOOK                                  /* named only when set, as FSR_DM */
           ", FSR_DEPTH=hook"
 #endif
+#ifdef FSR_LPZ13                                       /* named only when set, as FSR_DM */
+          ", FSR_LPZ13=1"
+#endif
 #if defined(FSR_PAIR_SLOT) && !defined(FSR_SEQ_PREVZ)  /* named only when set, as FSR_DM */
           ", FSR_CAP=pair"
 #elif defined(FSR_PAIR_SLOT)                           /* FSR_PREVZ=1 runs the list stamp too */
@@ -1118,6 +1201,24 @@ int main(void) {
   fprintf(f, "third buffer: state=%u index=%u va=%#lx; our buffers=%u (4th: index %u, va %#lx)\n", gst[0], gst[1], g_gen,
           gst[9], gst[9] == 2 ? gst[1] + 1 : 0, gst[9] == 2 ? g_gen + 0x2000000 : 0);
   if (gst[0] != 2 || !g_gen) { notify(FG_NAME ": start the game with lpz_boot3 loaded"); return log_end(f, 1); }
+#if (!defined(LPZ_FSR) || defined(FSR_LPZ13)) && !defined(FOUR_BUF)
+  /* boot3 refuses, writing nothing, when the record or the routine's place is another patch's (boot3/main.c, try_patch):
+   * the record then holds that patch's bytes, and a 2 there would be taken for a registered third buffer. Ours only with
+   * boot3's routine and its call in the game (read only). */
+  { uint8_t hc[5] = {0}, cc[16] = {0};
+    if (kernel_proc_copyout(pid, CAVE_HOOK, hc, 5) || kernel_proc_copyout(pid, CAVE_ADDR, cc, 16)) {   /* refused: stopped or closing */
+      fprintf(f, "third buffer: boot3's routine could not be read (stat=%d flag=%#lx): not started\n", g_game_stat, g_game_flag);
+      notify(FG_NAME ": the game could not be read - frame generation not started"); return log_end(f, 1);
+    }
+    if (memcmp(hc, CAVE_CALL, 5) || memcmp(cc, CAVE_CODE, 16)) {
+      fprintf(f, "third buffer: the record says ready, but boot3's routine is not in the game (call %02x%02x%02x%02x%02x, routine %02x %02x %02x %02x): "
+                 "the record is not LPZ's, not started\n", hc[0], hc[1], hc[2], hc[3], hc[4], cc[0], cc[1], cc[2], cc[3]);
+      notify(FG_NAME ": another game patch uses the memory LPZ needs - frame generation not started"); return log_end(f, 1);
+    } }
+#endif
+#if defined(LPZ_FSR) && defined(FSR_LPZ13)
+  lpz_aux_tick(pid, f, 0, gst[1], g_gen);              /* the second video output, read only (above) */
+#endif
   /* extra frame: only with the fourth buffer (boot3 of the Private build). Running account of the display in units of 1 refresh (16.67 ms) */
   s.gen_idx2 = -1;
   if (gst[9] == 2) {
@@ -1255,7 +1356,11 @@ int main(void) {
           if (st == LPZ_GAME_STOPPED) continue;
           g_game_paused = 0;
         }
+#if defined(LPZ_FSR) && defined(FSR_LPZ13)
+        uint32_t b = 0; lpz_pad_read(pid, &b);       /* the buttons and, with the menu open, the taps since (menu_logic.h) */
+#else
         uint32_t b = 0; kernel_proc_copyout(pid, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, pad_buttons), &b, 4);
+#endif
         struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
         menu_tick(pid, b, (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000, f);
         if (s.stage == 5 && s.pipe_kind >= 1 && s.pipe_kind <= LP_NPIPES && (q & 1) == 0) gpu_time_sample(pid, &s);
@@ -1405,6 +1510,10 @@ int main(void) {
       RD();
       if (t == 10 || t == 30 || t == 90 || (t > 90 && t % 120 == 0)) pace_report(f, &s);
       if (s.stage == 5) trip_sample(&s);
+#if defined(LPZ_FSR) && defined(FSR_LPZ13)
+      if (s.stage == 5) lpz_hz_tick(f, &s, t);       /* 120 Hz: a notice (hz120.h) */
+      if (t % 2 == 1) lpz_aux_tick(pid, f, t, (uint32_t)s.gen_idx, g_gen);   /* the second video output, on a change */
+#endif
       if (t % 30 == 0) trip_report(f, t, &s);
       if (t % 30 == 5 && s.pipe_kind >= 1 && g_lp->scr_wave) {    /* the game's scratch register (saved by the list) */
         uint32_t tr = 0xdeadbeef; kernel_proc_copyout(pid, s.va + g_lp->off_mark + 0x100, &tr, 4);

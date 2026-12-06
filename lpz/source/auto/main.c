@@ -24,6 +24,12 @@
 #ifdef LPZ_FSR
 #include "gone.h"           /* and the old game gone from the kernel too (FSR build) */
 #endif
+#if defined(LPZ_FSR) && defined(FSR_LPZ13)
+#include "../single.h"      /* one LPZ at a time: the launcher's stamp, beaten in every wait (LPZ-Framegen 73edd51) */
+#define LPZ_SLEEP(n) lpz_beat_sleep(n)
+#else
+#define LPZ_SLEEP(n) sleep(n)
+#endif
 typedef struct { uint32_t app_id; uint64_t u1; uint32_t app_type; char title_id[10]; char u2[0x3c]; } app_info_t;
 int sceKernelGetAppInfo(pid_t pid, app_info_t *info);
 int sceNotificationSend(int userId, bool isLogged, const char *payload);
@@ -85,9 +91,16 @@ static int unlocker_running(void) {
 }
 int main(void) {
   mkdir("/data/lpz", 0777);
+#if defined(LPZ_FSR) && defined(FSR_LPZ13)
+  { char m[120], t[200];   /* a second launcher leaves before its log: the first one's auto.txt and auto_prev.txt stay */
+    if (lpz_auto_single(m, sizeof m)) { snprintf(t, sizeof t, FG_NAME ": %s", m); notify(t); sleep(1); _exit(0); } }   /* boot3's ending */
+#endif
   lpz_log_keep("/data/lpz/auto.txt", "/data/lpz/auto_prev.txt", NULL);   /* the log of the session before (a panic's) stays */
   g_log = fopen("/data/lpz/auto.txt", "w");
   logf2("lpz framegen auto: resident");
+#if defined(LPZ_FSR) && defined(FSR_LPZ13)
+  { char b[96]; snprintf(b, sizeof b, "single: boot time %ld, monotonic %ld s, pid %d (the stamp's clocks)", lpz_boot_sec(), lpz_mono_sec(), (int)getpid()); logf2(b); }
+#endif
   /* what the frame gen needs from the GTA VI FPS Unlocker now comes with LPZ itself (boot3). If it is running alongside,
    * it may unlock the FPS (its default is fps=60) and fight over the same fixes: warn. */
   if (unlocker_running()) { logf2("warning: GTA VI FPS Unlocker running alongside (not needed)"); notify(FG_NAME ": GTA VI FPS Unlocker is not needed - remove it from autoload"); }
@@ -100,7 +113,7 @@ int main(void) {
     /* 1. no game: launch boot3 (it waits for the game forever). Once the game was seen (it closed, or it was open when
      * the launcher started), only after LPZ_QUIET_S seconds in a row without it: right after a close the system is
      * still tearing the game down, and a new payload then could end in a kernel panic (LPZ-Framegen d79bc97). */
-    for (int back = qw.back; ; sleep(1)) {
+    for (int back = qw.back; ; LPZ_SLEEP(1)) {
       int go = lpz_quiet_step(&qw, find_game() > 0);
       if (qw.back != back) {                        /* in the list again after it had left: started again, or a hiccup */
         back = qw.back;
@@ -121,11 +134,11 @@ int main(void) {
 #ifdef LPZ_FSR
       if (last > 0) {                               /* the old process gone from the kernel too, then 5 s more (gone.h) */
         int after = -1, t = 0, again = 0;
-        for (; t < LPZ_GONE_MAX_S; t++, sleep(1)) {
+        for (; t < LPZ_GONE_MAX_S; t++, LPZ_SLEEP(1)) {
           if (find_game() > 0) { again = 1; break; }
           if (lpz_pid_present(last) == 0) { after = t; break; }
         }
-        for (int m = 0; !again && after >= 0 && m < LPZ_GONE_MARGIN_S; m++, t++) { sleep(1); if (find_game() > 0) again = 1; }
+        for (int m = 0; !again && after >= 0 && m < LPZ_GONE_MARGIN_S; m++, t++) { LPZ_SLEEP(1); if (find_game() > 0) again = 1; }
         if (again) snprintf(line, sizeof line, "cycle %d: a game started while the one before (pid %d) was still leaving the kernel: no boot3 now (t=%ld s)", ciclo, last, now_s());
         else if (after < 0) snprintf(line, sizeof line, "cycle %d: the game before, pid %d, still in the kernel after %d s: boot3 sent all the same (t=%ld s)", ciclo, last, t, now_s());
         else snprintf(line, sizeof line, "cycle %d: the game before, pid %d, gone from the kernel %d s later; %d s waited (t=%ld s)", ciclo, last, after, t, now_s());
@@ -137,21 +150,29 @@ int main(void) {
     int r = launch(elf_boot3, elf_boot3_end);
     snprintf(line, sizeof line, "cycle %d: boot3 launched rc=%d (t=%ld s)", ciclo, r, now_s()); logf2(line);
     lpz_quiet_sent(&qw);
-    if (r) { sleep(10); continue; }
+    if (r) { LPZ_SLEEP(10); continue; }
     /* 2. wait for the game to start and the third buffer to be registered */
     pid_t pid = -1;
-    for (;;) { pid = find_game(); if (pid > 0) break; sleep(1); }
+    for (;;) { pid = find_game(); if (pid > 0) break; LPZ_SLEEP(1); }
     lpz_quiet_step(&qw, 1); last = pid;
     int ok = 0;
     /* safety net: boot3 stops the game (SIGSTOP) to apply the fixes; if boot3 dies halfway, the game
      * would stay stopped forever. For the first 30 s, send SIGCONT every second (no effect if it is already running). */
     int hdr = 0;
+#if !defined(LPZ_FSR) || defined(FSR_LPZ13)
+    int refused = 0;   /* boot3 refused for another patch's memory and said so (boot3/main.c): the record is not LPZ's */
+#endif
     for (int t = 0; t < 600 && find_game() == pid && !lpz_game_leaving(pid); t++) {   /* (LPZ-Framegen 6ce95b6) */
       if (t >= 3 && t < 30) kill(pid, SIGCONT);
+#if !defined(LPZ_FSR) || defined(FSR_LPZ13)
+      { FILE *m = fopen("/data/lpz/boot3_refused", "r"); int rp = 0;
+        if (m) { if (fscanf(m, "%d", &rp) != 1) rp = 0; fclose(m); }
+        if (rp == (int)pid) { remove("/data/lpz/boot3_refused"); refused = 1; break; } }
+#endif
       uint32_t st = third_buffer_state(pid);
       if (st == 2) { ok = 1; break; }
       if (st == 3) { hdr = 1; break; }
-      sleep(1);
+      LPZ_SLEEP(1);
     }
     { uint32_t st[32]; memset(st, 0, sizeof st);   /* registration record (mkcave3.py); not read from a game that is closing */
       if (!lpz_game_leaving(pid)) kernel_proc_copyout(pid, BASE + 0xE7C6F80, st, sizeof st);
@@ -160,8 +181,12 @@ int main(void) {
       snprintf(line, sizeof line, "  attribute: %08x %08x %08x %08x %08x %08x %08x %08x", st[12], st[13], st[14], st[15], st[16], st[17], st[18], st[19]); logf2(line); }
     if (hdr) {
       notify(FG_NAME ": off in HDR (hdr=0 in /data/lpz/config.txt)");
+#if !defined(LPZ_FSR) || defined(FSR_LPZ13)
+    } else if (refused) {                           /* boot3's toast said why; heap.txt has the bytes */
+      snprintf(line, sizeof line, "cycle %d: boot3 refused, another patch uses the memory LPZ needs: no frame generation this session", ciclo); logf2(line);
+#endif
     } else if (ok) {
-      sleep(8);                                     /* let the start-up settle */
+      LPZ_SLEEP(8);                                 /* let the start-up settle */
       if (find_game() == pid && !lpz_game_leaving(pid)) {
         r = launch(elf_mihawk, elf_mihawk_end);
         snprintf(line, sizeof line, "cycle %d: frame gen launched rc=%d", ciclo, r); logf2(line);
@@ -172,7 +197,7 @@ int main(void) {
       snprintf(line, sizeof line, "cycle %d: the game closed before its third buffer was registered", ciclo); logf2(line);
     }
     /* 3. wait for the game to close */
-    while (find_game() == pid) sleep(2);
+    while (find_game() == pid) LPZ_SLEEP(2);
     snprintf(line, sizeof line, "cycle %d: game closed (t=%ld s)", ciclo, now_s()); logf2(line);
     qw.left = 1;                                    /* a game in the list from now on was started again */
   }

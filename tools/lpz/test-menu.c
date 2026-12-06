@@ -9,6 +9,10 @@
  *   cc -O2 -Wall -Wextra -Werror -DLPZ_FSR -DFSR_RES_TOGGLE tools/lpz/test-menu.c -lm -o /tmp/test-menu-tg && /tmp/test-menu-tg
  * (FSR_RES_PCT=toggle: 60% or 50% kept, any other value 60%; the render resolution row flips between the two, writes the
  * file and sends a toast, or owes it inside a watch; "(next start)" against what the game renders at)
+ *   cc -O2 -Wall -Wextra -Werror -DLPZ_FSR -DFSR_RES_TOGGLE -DFSR_LPZ13 tools/lpz/test-menu.c -lm -o /tmp/test-menu-13 && /tmp/test-menu-13
+ * (FSR_LPZ13=1, int30: quick taps through the pad hook's pad_or, read and cleared only with the menu open, what was
+ * pressed before it opened never a tap, a held button one press, a refused read or clear no taps; VI-Patch's 1080p in
+ * the render resolution row, its message and its toast; and everything above as before)
  * (/tmp/test-menu-fsr --ui <dir> writes the menu's text instead, for tools/lpz/menu-preview.py)
  * FSR build: crafted config files (the owner's res_pct=67 among them) come out as FSR 3 at 60% with lista_ib=0 and the
  * other keys kept, each correction logged once and the file written again; random button sequences (combinations,
@@ -31,13 +35,30 @@ static int failed, checks;
 
 /* ---- the game's memory: LPZ's state, written by kernel_proc_copyin */
 static struct mh_state g_game_state;
+#ifdef FSR_LPZ13
+static int g_in_fail; static unsigned g_pad_writes;
+#endif
 static int kernel_proc_copyin(pid_t pid, const void *src, uint64_t addr, size_t len) {
   (void)pid;
   if (addr < MH_STATE_ADDR || addr + len > MH_STATE_ADDR + sizeof g_game_state) { fprintf(stderr, "copyin outside the state\n"); exit(2); }
+#ifdef FSR_LPZ13
+  if (addr == MH_STATE_ADDR + __builtin_offsetof(struct mh_state, pad_or)) { if (g_in_fail) return -1; g_pad_writes++; }
+#endif
   memcpy((uint8_t *)&g_game_state + (addr - MH_STATE_ADDR), src, len);
   return 0;
 }
 
+#ifdef FSR_LPZ13
+/* the pad words lpz_pad_read takes (pad_buttons, pad_seq, pad_or), read from the same struct; a refusal on request */
+static int g_out_fail;
+static int kernel_proc_copyout(pid_t pid, uint64_t addr, void *dst, size_t len) {
+  (void)pid;
+  if (addr < MH_STATE_ADDR || addr + len > MH_STATE_ADDR + sizeof g_game_state) { fprintf(stderr, "copyout outside the state\n"); exit(2); }
+  if (g_out_fail) return -1;
+  memcpy(dst, (uint8_t *)&g_game_state + (addr - MH_STATE_ADDR), len);
+  return 0;
+}
+#endif
 /* ---- the config file: a temporary one */
 static char g_cfg_tmp[64];
 static FILE *test_fopen(const char *path, const char *mode) {
@@ -201,6 +222,81 @@ static void test_toggle(void) {
 #endif
 #endif
 
+#if defined(LPZ_FSR) && defined(FSR_LPZ13)
+/* ---- quick taps: one second of the injector's loop is 100 of these */
+static void pad(uint32_t down, uint32_t seen) { g_game_state.pad_buttons = down; g_game_state.pad_or |= down | seen; g_game_state.pad_seq++; }
+static uint64_t g_ms = 10000;
+static uint32_t tick(void) {   /* as the main loop: read (and clear), then menu_tick */
+  uint32_t b = 0; lpz_pad_read(1, &b); menu_tick(1, b, g_ms += 10, NULL); return b;
+}
+static void test_taps(void) {
+  load("res_pct=60\n"); memset(&g_game_state, 0, sizeof g_game_state); g_taps = 0; g_taps_fresh = 0; g_out_fail = g_in_fail = 0;
+  /* in play (menu closed): pad_or is neither taken nor written, whatever the player presses */
+  unsigned w0 = g_pad_writes;
+  for (int i = 0; i < 50; i++) { pad(i & 1 ? BT_CROSS | BT_DOWN : 0, BT_CIRCLE); tick(); }
+  CHECK(!g_menu_open && g_pad_writes == w0 && g_game_state.pad_or == (BT_CROSS | BT_DOWN | BT_CIRCLE) && g_taps == 0);
+  /* the menu opened: the first read only clears; what was pressed in play is no tap */
+  g_menu_open = 1; g_page = 0; g_sel = 0; int sel0 = g_sel;
+  pad(0, 0); tick();
+  CHECK(g_game_state.pad_or == 0 && g_pad_writes == w0 + 1 && g_sel == sel0 && g_taps == 0);
+  /* a tap of "down" between two reads (down and up before the next read): one step */
+  pad(0, BT_DOWN); uint32_t b = tick();
+  CHECK(b == 0 && g_sel != sel0 && g_game_state.pad_or == 0);
+  int sel1 = g_sel;
+  for (int i = 0; i < 5; i++) tick();                   /* nothing new: no step */
+  CHECK(g_sel == sel1);
+  /* a tap that is still down at the read, then up: one step, not two */
+  pad(BT_DOWN, 0); tick(); int sel2 = g_sel; CHECK(sel2 != sel1);
+  pad(0, BT_DOWN); tick(); CHECK(g_sel == sel2);         /* down until just before this read: the same press */
+  tick(); CHECK(g_sel == sel2);
+  /* held for 200 ms (under the repeat delay): one step */
+  for (int i = 0; i < 20; i++) { pad(BT_DOWN, 0); tick(); }
+  int sel3 = g_sel; CHECK(sel3 != sel2);
+  pad(0, 0); tick(); CHECK(g_sel == sel3);
+  /* three quick taps between three reads: three steps (the old read alone saw none) */
+  int before = g_sel, steps = 0;
+  for (int i = 0; i < 3; i++) { pad(0, BT_UP); int s0 = g_sel; tick(); steps += g_sel != s0; }
+  CHECK(steps == 3 && g_sel != before);
+  /* the read refused: no buttons, no taps, nothing written */
+  unsigned w1 = g_pad_writes; g_out_fail = 1; pad(0, BT_UP); int s4 = g_sel; uint32_t bb = 7;
+  CHECK(lpz_pad_read(1, &bb) == -1 && bb == 7 && g_pad_writes == w1); g_out_fail = 0;
+  /* the clear refused (the game stopped or closing): those bits are not taken */
+  g_in_fail = 1; tick(); CHECK(g_sel == s4 && g_game_state.pad_or != 0); g_in_fail = 0;
+  tick(); CHECK(g_sel != s4);                           /* taken at the next read that clears them: the tap is not lost */
+  /* the menu closed: taps dropped, nothing written any more; opened again: what came in between is no tap */
+  g_menu_open = 0; unsigned w2 = g_pad_writes;
+  for (int i = 0; i < 10; i++) { pad(0, BT_CROSS | BT_LEFT); tick(); }
+  CHECK(g_pad_writes == w2 && g_taps == 0 && !g_taps_fresh);
+  g_menu_open = 1; g_sel = 0; g_page = 0; tick(); CHECK(g_sel == 0 && g_page == 0 && g_game_state.pad_or == 0);
+}
+#ifdef FSR_RES_TOGGLE
+static void test_vi_row(void) {
+  /* the game renders at 50% by VI-Patch's 1080p (resinject.h sets g_res_boot and g_res_vi) and the config says 50 */
+  load("res_pct=50\n"); g_res_vi = 1; g_res_boot = res_index(50);
+  g_menu_open = 1; g_page = 1; g_sel = AV_RES;
+  ui_build(); CHECK(strstr(row(3), "50% (VI-Patch)"));
+  int n0 = g_notified;
+  menu_tick(1, BT_RIGHT, 7000, NULL); menu_tick(1, 0, 7010, NULL);   /* to 60: the next start's, unless VI-Patch comes first */
+  CHECK(RES_VAL[g_set.res] == 60 && g_notified == n0 + 1 && has_line(cfg_read(), "res_pct=60"));
+  CHECK(!strcmp(g_msg, "  VI-Patch's 1080p may keep 50%"));
+  CHECK(!strcmp(fsr_res_toast(), FG_NAME ": render resolution 60% from the next game start, unless VI-Patch's 1080p sets 50% first"));
+  ui_build(); CHECK(strstr(row(3), "60% (next start)"));
+  menu_tick(1, BT_RIGHT, 7020, NULL); menu_tick(1, 0, 7030, NULL);   /* back to 50: as now */
+  CHECK(RES_VAL[g_set.res] == 50 && g_msg[0] == 0 && !strcmp(fsr_res_toast(), FG_NAME ": render resolution 50% (as now)"));
+  ui_build(); CHECK(strstr(row(3), "50% (VI-Patch)"));
+  /* the config said 60 at this start, VI-Patch's 1080p made it 50: the row says 60 for the next start */
+  load("res_pct=60\n"); g_res_vi = 1; g_res_boot = res_index(50); g_menu_open = 1; g_page = 1; g_sel = AV_RES;
+  ui_build(); CHECK(strstr(row(3), "60% (next start)"));
+  /* boot3's own 50% (no VI-Patch): as before */
+  load("res_pct=50\n"); g_res_vi = 0; g_res_boot = res_index(50); g_menu_open = 1; g_page = 1; g_sel = AV_RES;
+  ui_build(); CHECK(strstr(row(3), "50%") && !strstr(row(3), "VI-Patch") && !strstr(row(3), "next start"));
+  menu_tick(1, BT_RIGHT, 7040, NULL); menu_tick(1, 0, 7050, NULL);
+  CHECK(!strcmp(g_msg, "  Resolution applies at the next game start") && !strcmp(fsr_res_toast(), FG_NAME ": render resolution 60% from the next game start"));
+  g_res_vi = 0;
+}
+#endif
+#endif
+
 /* ---- random button sequences on an open menu */
 static uint32_t rnd(void) { static uint64_t x = 0x9e3779b97f4a7c15ull; x ^= x << 13; x ^= x >> 7; x ^= x << 17; return (uint32_t)x; }
 static void test_buttons(void) {
@@ -292,6 +388,12 @@ int main(int argc, char **argv) {
 #ifdef FSR_RES_TOGGLE
   test_toggle();
 #endif
+#ifdef FSR_LPZ13
+  test_taps();
+#ifdef FSR_RES_TOGGLE
+  test_vi_row();
+#endif
+#endif
 #else
   load("res_pct=67\nmodo=mihawkguard\npreset=2\n");   /* upstream keeps what the FSR build pins */
   CHECK(RES_VAL[g_set.res] == 67 && g_set.modo == 7 && g_set.preset == 2 && g_set.fila == 2);
@@ -307,7 +409,11 @@ int main(int argc, char **argv) {
 #endif
   unlink(g_cfg_tmp);
   printf("%s: %d checks, %d failed\n",
-#if defined(LPZ_FSR) && defined(FSR_RES_TOGGLE)
+#if defined(LPZ_FSR) && defined(FSR_RES_TOGGLE) && defined(FSR_LPZ13)
+         "menu (FSR build, FSR_RES_PCT=toggle, FSR_LPZ13=1)",
+#elif defined(LPZ_FSR) && defined(FSR_LPZ13)
+         "menu (FSR build, FSR_LPZ13=1)",
+#elif defined(LPZ_FSR) && defined(FSR_RES_TOGGLE)
          "menu (FSR build, FSR_RES_PCT=toggle)",
 #elif defined(LPZ_FSR)
          "menu (FSR build)",

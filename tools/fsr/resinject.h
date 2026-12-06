@@ -15,6 +15,38 @@
  * set up as at any start, but the copy of the game's vectors never arms (upinject.h, fsr_copy_tick), so FSR_WAIT keeps
  * frame generation off for the session. A size the upscaler is handed that is not the chosen sequence's is refused by
  * the copy as before, and said once (fsr_ca_steady). */
+#ifdef FSR_LPZ13
+/* FSR_LPZ13=1: VI-Patch's 1080p option (resseq.h, fsr_taa2u_vi) sets the same two fields to the same 0.5f as boot3's 50%: the
+ * 50% sequence runs. Any other foreign bytes: as before, the 60% sequence set up and frame generation off, but the toast says
+ * that another patch sets the render resolution, and names VI-Patch's option (the old one asked to start the game with this
+ * build loaded, which was wrong there). 21 bytes are read: VI-Patch's patch is 21, boot3's 18. */
+static void fsr_res_choose(pid_t pid, FILE *f) {
+  uint8_t b[FSR_TAA2U_READ] = {0}; float sc = 0.0f; int pct = -2, vi = FSR_VI_NOT;
+  if (!kernel_proc_copyout(pid, BASE + FSR_TAA2U_RVA, b, sizeof b)) {
+    pct = fsr_taa2u_pct(b, &sc);
+    float vs = 0.0f;
+    if (pct == -1) { vi = fsr_taa2u_vi(b, &vs); if (vi != FSR_VI_NOT) sc = vs; if (vi == 50) pct = 50; }
+  }
+  g_fsr_res_known = (pct == 50 || pct == 60) && lp_ft_select(pct);
+  g_res_vi = g_fsr_res_known && vi == 50;
+  if (g_fsr_res_known) {
+    for (int i = 0; i < NRES; i++) if (RES_VAL[i] == pct) g_res_boot = i;   /* the menu's "(next start)" is against this */
+    fprintf(f, "fsr: res: %s renders the game at %d%% (scale %.2f): the %ux%u sequence, %lu MiB, FSR_MVCHECK %u of %u "
+               "samples; the config says %d%%%s\n", g_res_vi ? "VI-Patch's 1080p option (the same two fields, the same 0.5)" : "boot3's TAA2U fix",
+            pct, (double)sc, g_fsr_res->w, g_fsr_res->h, (unsigned long)(FT.total >> 20), g_fsr_res->mv_min, g_fsr_res->mv_samples,
+            RES_VAL[g_set.res], RES_VAL[g_set.res] == pct ? "" : g_res_vi ? " (boot3 applies it at a start where it comes before VI-Patch)"
+            : " (it applies at the next start)");
+    return;
+  }
+  lp_ft_select(60);
+  const char *why = pct == -2 ? "the game's code could not be read" : pct == 0 ? "TAA2U::Update is the game's own (no fix: its own, changing size)"
+                  : vi == FSR_VI_OTHER ? "VI-Patch's resolution option with another scale (720p is a third)" : "another scale or another patch there";
+  fprintf(f, "fsr: res: the game's render resolution is not known: %s (%02x %02x %02x %02x %02x .. %02x %02x %02x, scale %g): frame "
+             "generation stays off in this session\n", why, b[0], b[1], b[2], b[3], b[4], b[18], b[19], b[20], (double)sc);
+  if (pct == -1) notify(FG_NAME ": another patch sets the render resolution - frame generation off (VI-Patch: 1080p works, not 720p)");
+  else notify(FG_NAME ": render resolution unknown - frame generation off (start the game with this build loaded)");
+}
+#else
 static void fsr_res_choose(pid_t pid, FILE *f) {
   uint8_t b[FSR_TAA2U_LEN] = {0}; float sc = 0.0f; int pct = -2;
   if (!kernel_proc_copyout(pid, BASE + FSR_TAA2U_RVA, b, sizeof b)) pct = fsr_taa2u_pct(b, &sc);
@@ -33,6 +65,7 @@ static void fsr_res_choose(pid_t pid, FILE *f) {
              "in this session\n", why, b[0], b[1], b[2], b[3], b[4], (double)sc);
   notify(FG_NAME ": render resolution unknown - frame generation off (start the game with this build loaded)");
 }
+#endif
 #endif
 
 #ifdef FSR_DEPTH_HOOK

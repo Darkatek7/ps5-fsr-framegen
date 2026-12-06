@@ -265,6 +265,15 @@ case "${FSR_DEPTH:-}" in
   '') test -z "$RES_TOGGLE" || DEPTH_DEF=-DFSR_DEPTH_HOOK ;;
   *) echo "FSR_DEPTH: hook or nothing" >&2; exit 1 ;;
 esac
+# FSR_LPZ13=1: LPZ-Framegen v1.2 to v1.3.3's changes for this build (int30): VI-Patch's 1080p taken as 50%, boot3 compares
+# before it writes, one LPZ at a time, quick taps in the menu, a 120 Hz notice, a log line on the second video output.
+# All three payloads (boot3's check is in the normal build too); nothing in the sequence or the GPU lists changes.
+LPZ13_DEF=
+case "${FSR_LPZ13:-}" in
+  1) LPZ13_DEF=-DFSR_LPZ13 ;;
+  '') ;;
+  *) echo "FSR_LPZ13: 1 or nothing" >&2; exit 1 ;;
+esac
 rm -f "$ROOT/out/fsr/uphook.o" "$ROOT/out/fsr/uphook.elf" "$ROOT/out/fsr/uphook.bin" "$ROOT/out/fsr/uphook_bin.h" "$ROOT/out/fsr/fsr_copy.h"
 HUD_DEF=
 case "${FSR_HUD:-}" in
@@ -598,7 +607,7 @@ assert 0 < len(b) <= int(sys.argv[3], 16), 'uphook.bin: %d bytes, more than its 
 open(sys.argv[2], 'w').write('/* written by tools/fsr/build-test.sh from tools/fsr/uphook.c */\nstatic const unsigned char UPHOOK[%d] = {%s};\n' % (len(b), ','.join(map(str, b))))
 print('upscaler hook %d bytes' % len(b))
 " "$ROOT/out/fsr/uphook.bin" "$ROOT/out/fsr/uphook_bin.h" "$HOOK_MAX"
-EXTRA_CFLAGS="-DLPZ_FSR ${HOOK_DEF:+$HOOK_DEF }${CUT_DEF:+$CUT_DEF }${HUD_DEF:+$HUD_DEF }${PROF_DEF:+$PROF_DEF }${WAIT_DEF:+$WAIT_DEF }${BAR_DEF:+$BAR_DEF }${RES_DEF:+$RES_DEF }${RES_TOGGLE:+$RES_TOGGLE }${DEPTH_DEF:+$DEPTH_DEF }-I$ROOT/out/fsr -I$ROOT/lpz/source/lsfg -I$ROOT/tools/fsr" "$ROOT/tools/docker-build.sh" > /dev/null
+EXTRA_CFLAGS="-DLPZ_FSR ${HOOK_DEF:+$HOOK_DEF }${CUT_DEF:+$CUT_DEF }${HUD_DEF:+$HUD_DEF }${PROF_DEF:+$PROF_DEF }${WAIT_DEF:+$WAIT_DEF }${BAR_DEF:+$BAR_DEF }${RES_DEF:+$RES_DEF }${RES_TOGGLE:+$RES_TOGGLE }${DEPTH_DEF:+$DEPTH_DEF }${LPZ13_DEF:+$LPZ13_DEF }-I$ROOT/out/fsr -I$ROOT/lpz/source/lsfg -I$ROOT/tools/fsr" "$ROOT/tools/docker-build.sh" > /dev/null
 mv "$ROOT/out/lpz_framegen.elf" "$ROOT/out/lpz_framegen_fsrtest.elf"
 "$ROOT/tools/docker-build.sh" > /dev/null             # the normal build again, so out/lpz_*.elf are what they always are
 grep -q fsrteste "$ROOT/out/lpz_framegen_fsrtest.elf"

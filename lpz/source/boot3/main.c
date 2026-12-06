@@ -43,6 +43,9 @@ static void notify(const char *msg) {
 #else
 #define POOL_CUT         0x8000000ULL        /* 128 MB taken from the main pool */
 #endif
+#if defined(LPZ_FSR) && defined(FSR_LPZ13)
+#include "resseq.h"   /* tools/fsr: boot3's TAA2U fix and VI-Patch's resolution options as the injector decodes them */
+#endif
 #ifdef LPZ_FSR   /* FSR test build: its sequence is larger than 96 MiB; tools/fsr/build-test.sh writes the cut it needs */
 #include "fsr_pool.h"
 #undef POOL_CUT
@@ -51,6 +54,9 @@ static void notify(const char *msg) {
 static const uint8_t STOCK[10] = {0xb8, 0x50, 0x35, 0x00, 0x00, 0xbb, 0x80, 0x2d, 0x00, 0x00};
 
 static FILE *g_log;
+#if !defined(LPZ_FSR) || defined(FSR_LPZ13)
+static int g_told;   /* a refusal already said why in a toast of its own (try_patch): no second, generic one at the end */
+#endif
 static long ms_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000L + t.tv_nsec / 1000000L; }
 
 static pid_t find_game(void) {
@@ -101,6 +107,42 @@ static int try_patch(pid_t pid) {
    * unlocker does in base_highres; the render heap keeps its original size (higher resolution). */
   static const uint32_t POOL_RVAS[10] = {0xc7a3e1u, 0xc7a627u, 0x148f3b7u, 0x64a230eu, 0x67a2cf2u,
                                          0x8480de4u, 0x84811d7u, 0x85443a4u, 0x8b032ecu, 0x8b03968u};
+#if !defined(LPZ_FSR) || defined(FSR_LPZ13)
+  /* The third buffer's record and routine must be free, and that before the pool is cut, so that a refusal leaves the game
+   * as it was (LPZ-Framegen 4087d8a checks the record; here the routine's place and the registration call too, which this
+   * function wrote without a look). The record: all zero. The routine's place: all zero, or this routine already. VI-Patch's
+   * "Gyro aim" in PS Patch System's XML writes 458 bytes at 0x0936bc00, CAVE_ADDR (VI-Patch src/PPSA38500.xml and
+   * src/caves.map at c6f5ac2, 2026-12-05; its payload's Gyro aim lives elsewhere), and its caves.map names other tools that
+   * take code from this page. A patch written there after this check cannot be seen from here. */
+  { static uint8_t rec[0x80], code[sizeof CAVE_CODE]; uint8_t h0[5]; int used = 0, zero = 1;
+    if (kernel_proc_copyout(pid, CAVE_STATE, rec, sizeof rec) || kernel_proc_copyout(pid, CAVE_ADDR, code, sizeof code) ||
+        kernel_proc_copyout(pid, CAVE_HOOK, h0, 5)) return 0;                       /* not readable yet: again */
+    for (size_t i = 0; i < sizeof rec; i++) used |= rec[i];
+    for (size_t i = 0; i < sizeof code; i++) zero &= code[i] == 0;
+    if (!memcmp(h0, CAVE_CALL, 5) && !memcmp(code, CAVE_CODE, sizeof code)) {   /* a second boot3 on this game: the first one's toast stands */
+      fprintf(g_log, "third buffer: this routine and its call are in the game already (another LPZ boot3 in this game): nothing applied\n");
+      g_told = 1; return -5;
+    }
+    if (used) {
+      fprintf(g_log, "third buffer: its record at %#llx is in use by something else (%02x %02x %02x %02x %02x %02x %02x %02x): "
+                     "the third buffer and the pool left alone (only the close and weather fixes follow)\n", (unsigned long long)CAVE_STATE, rec[0], rec[1], rec[2], rec[3], rec[4], rec[5], rec[6], rec[7]);
+      g_told = 1; notify(FG_NAME ": another game patch uses the memory LPZ needs - frame generation not started");
+      return -8;
+    }
+    if (!zero && memcmp(code, CAVE_CODE, sizeof code)) {
+      fprintf(g_log, "third buffer: its routine's place %#llx..%#llx holds other code (%02x %02x %02x %02x %02x %02x %02x %02x; VI-Patch's "
+                     "Gyro aim of PS Patch System's XML writes there): the third buffer and the pool left alone (only the close and weather fixes follow)\n",
+              (unsigned long long)CAVE_ADDR, (unsigned long long)(CAVE_ADDR + sizeof code), code[0], code[1], code[2], code[3], code[4], code[5], code[6], code[7]);
+      g_told = 1; notify(FG_NAME ": another patch uses LPZ's code area (VI-Patch's Gyro aim XML does) - frame generation not started");
+      return -9;
+    }
+    if (memcmp(h0, CAVE_ORIG, 5)) {
+      fprintf(g_log, "registration call differs: %02x%02x%02x%02x%02x%s: nothing applied, the game left as it was\n", h0[0], h0[1], h0[2], h0[3], h0[4],
+              memcmp(h0, CAVE_CALL, 5) ? "" : " (already this routine's: another boot3 in this game)");
+      return -5;
+    }
+  }
+#endif
   const uint64_t POOL_STOCK = 0x185c00000ULL, POOL_NEW = POOL_STOCK - POOL_CUT;
   for (int i = 0; i < 10; i++) {
     uint64_t v = 0; kernel_proc_copyout(pid, BASE + POOL_RVAS[i], &v, 8);
@@ -256,6 +298,11 @@ int main(void) {
   if (r != 0 && !lpz_game_blocked(pid)) { int frozen = !kill(pid, SIGSTOP);   /* game fixes (from the unlocker) */
     apply_fix_group(pid, CLOSE_FIX, 1, "close_fix (closing the game)");
     apply_fix_group(pid, WEATHER_FIX, 7, "weather_fix (weather)");
+#if !defined(LPZ_FSR) || defined(FSR_LPZ13)
+    /* refused for another patch's memory (try_patch, -8 and -9): no frame generation this session, so what is only there
+     * for it (motion blur off, lower shadows and volumetrics, the fixed internal resolution) stays as the game has it */
+    if (r == -8 || r == -9) fprintf(g_log, "no frame generation (another patch's memory): motion blur, graphics and the internal resolution left as the game has them\n"); else {
+#endif
 #ifdef LPZ_FSR   /* FSR test: with /data/lpz/fsr_blur the game's motion blur stays on (a late reader of the motion vectors) */
     if (!access("/data/lpz/fsr_blur", F_OK)) fprintf(g_log, "motion blur: left as the game has it (fsr_blur)\n"); else
 #endif
@@ -265,11 +312,28 @@ int main(void) {
     int pct = read_res_pct(); build_res_fix(pct);
     fprintf(g_log, "internal resolution: %d%%\n", pct);
     apply_fix_group(pid, &g_res_fix, 1, "internal resolution (TAA2U)");
+#if defined(LPZ_FSR) && defined(FSR_LPZ13)   /* VI-Patch's resolution option there instead (tools/fsr/resseq.h): said, left as it is */
+    { uint8_t tb[FSR_TAA2U_READ]; float vs = 0.0f; int vi = FSR_VI_NOT;
+      if (!kernel_proc_copyout(pid, BASE + FSR_TAA2U_RVA, tb, sizeof tb)) vi = fsr_taa2u_vi(tb, &vs);
+      if (vi != FSR_VI_NOT)
+        fprintf(g_log, "internal resolution: TAA2U::Update holds VI-Patch's %s (scale %.4f), written before this: left as it is; %s\n",
+                vi == 50 ? "1080p" : "resolution option", (double)vs, vi == 50 ? "1920x1080 at a 4K output, the size of boot3's 50%"
+                : "a size the FSR build has no sequence for (frame generation stays off)"); }
+#endif
+#if !defined(LPZ_FSR) || defined(FSR_LPZ13)
+    }
+#endif
     if (frozen) kill(pid, SIGCONT); }
   int gone = lpz_game_blocked(pid);
   if (gone) fprintf(g_log, "the game is closing: left alone, no notification\n");
   fclose(g_log);
+#if !defined(LPZ_FSR) || defined(FSR_LPZ13)
+  if (r == -8 || r == -9) {   /* for the launcher (auto/main.c): this game's refusal has had its toast, no second one later */
+    FILE *m = fopen("/data/lpz/boot3_refused", "w"); if (m) { fprintf(m, "%d\n", (int)pid); fclose(m); } }
+  if (!gone && !g_told) notify(r == 1 ? FG_NAME ": third buffer + 128 MB pool ready" : FG_NAME ": not applied, see heap.txt");
+#else
   if (!gone) notify(r == 1 ? FG_NAME ": third buffer + 128 MB pool ready" : FG_NAME ": not applied, see heap.txt");
+#endif
   /* Leave with _exit, not by returning: on a return the SDK's crt unloads the libraries it loaded for this
    * payload (sceKernelStopUnloadModule) before the process exits, while a thread started by the notify above
    * may still be running in one of them -> SIGSEGV in "SceLibcI_Thr" at an unmapped address. The second gives

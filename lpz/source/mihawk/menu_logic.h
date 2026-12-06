@@ -92,6 +92,9 @@ static int preset_guess(void) {   /* old config, without preset: finds the one t
   return PRESET_CUSTOM;
 }
 static int g_res_boot = 2, g_gfx_boot;                             /* resolution the game started with */
+#if defined(LPZ_FSR) && defined(FSR_LPZ13) && defined(FSR_RES_TOGGLE)
+static int g_res_vi;   /* FSR_LPZ13=1: the game renders at 50% by VI-Patch's 1080p option, not by boot3 (tools/fsr/resinject.h) */
+#endif
 static int g_vg_stage = 2;   /* game vectors: 1 = only measure/project/fill (generated = copy of the current), 2 = complete */
 static int g_vg_hold = 0;    /* game vectors: frame gen held back until the definitive textures are found */
 static int g_ib = 0;  /* off: on the PS5 the INDIRECT_BUFFER coming from the game's list hung the start-up */                                   /* list by INDIRECT_BUFFER (lista_ib=0 switches it off) */
@@ -284,7 +287,11 @@ static void ui_build(void) {
                      * only); the render resolution is shown, not chosen */
     int r = 3;
 #ifdef FSR_RES_TOGGLE   /* FSR_RES_PCT=toggle: 60% or 50%, chosen here, from the game's next start */
+#ifdef FSR_LPZ13   /* VI-Patch's 1080p set this start's 50%: said; another value is boot3's only where it comes first */
+    snprintf(v, sizeof v, "%d%%%s", RES_VAL[g_set.res], g_set.res != g_res_boot ? " (next start)" : g_res_vi ? " (VI-Patch)" : "");
+#else
     snprintf(v, sizeof v, "%d%%%s", RES_VAL[g_set.res], g_set.res != g_res_boot ? " (next start)" : "");
+#endif
     ui_item(r++, g_sel == AV_RES, "Render resolution", v);
 #else
     ui_item(r++, 0, "Render resolution", FSR_RES_STR(FSR_RES_PCT) "% (fixed)");
@@ -376,11 +383,18 @@ static int fsr_row_live(int page, int i) {
 static int fsr_res_index(int pct) { for (int i = 0; i < NRES; i++) if (RES_VAL[i] == pct) return i; return 2; }
 static const char *fsr_res_toast(void) {
   int now = g_set.res == g_res_boot, fifty = RES_VAL[g_set.res] == 50;
+#ifdef FSR_LPZ13   /* VI-Patch's 1080p made this start 50%: at the next start it may come before boot3 again (resseq.h) */
+  if (g_res_vi && !now) return FG_NAME ": render resolution 60% from the next game start, unless VI-Patch's 1080p sets 50% first";
+#endif
   return now ? (fifty ? FG_NAME ": render resolution 50% (as now)" : FG_NAME ": render resolution 60% (as now)")
              : (fifty ? FG_NAME ": render resolution 50% from the next game start" : FG_NAME ": render resolution 60% from the next game start");
 }
 static void fsr_res_flip(void) {
   g_set.res = fsr_res_index(RES_VAL[g_set.res] == 50 ? 60 : 50);
+#ifdef FSR_LPZ13
+  if (g_set.res != g_res_boot && g_res_vi) snprintf(g_msg, sizeof g_msg, "  VI-Patch's 1080p may keep 50%%");
+  else
+#endif
   if (g_set.res != g_res_boot) snprintf(g_msg, sizeof g_msg, "  Resolution applies at the next game start");
   else g_msg[0] = 0;
   settings_save();
@@ -413,9 +427,43 @@ static void fsr_menu_change(int d, uint32_t pressed) {   /* left, right or X on 
   }
 }
 #endif
+#if defined(LPZ_FSR) && defined(FSR_LPZ13)
+/* FSR_LPZ13=1: quick taps (LPZ-Framegen befd27f, its menu part, adapted). The menu saw a press only when a read of the
+ * buttons, 100 a second at best, found the button down: a tap between two reads, or while the injector's loop stood (a
+ * scan, the menu's upload, a log flush), was lost. The pad hook in the game (blob.c, mh_pad, unchanged) ORs every state it
+ * reads into pad_or; lpz_pad_read takes those as taps while the menu is open and clears pad_or for the next read. While
+ * the menu is closed pad_or is neither used nor written (nothing more is written into the game in play), and the first
+ * read after it opened only clears it: what was pressed in play before is never a tap. The clear is a write of 0 into
+ * LPZ's own state, as upstream's: a read of the pad that the game makes between this read and that write loses its
+ * buttons (a tap that short then needs a second press); and should the write land inside the hook's own "pad_or |= b"
+ * (a load and a store, nanoseconds of a pad read every few milliseconds) the old bits come back and are a tap once more.
+ * No atomic exchange reaches the game's memory from here. */
+static uint32_t g_taps;      /* buttons seen by the pad hook since the read before, not yet given to menu_tick */
+static int g_taps_fresh;     /* pad_or was cleared at a read with the menu open: what it holds now came since */
+static int lpz_pad_read(pid_t pid, uint32_t *b) {
+  _Static_assert(__builtin_offsetof(struct mh_state, pad_seq) == __builtin_offsetof(struct mh_state, pad_buttons) + 4 &&
+                 __builtin_offsetof(struct mh_state, pad_or) == __builtin_offsetof(struct mh_state, pad_buttons) + 8, "pad words");
+  uint32_t a[3];   /* pad_buttons, pad_seq, pad_or */
+  if (kernel_proc_copyout(pid, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, pad_buttons), a, sizeof a)) return -1;
+  *b = a[0];
+  if (!g_menu_open) { g_taps_fresh = 0; g_taps = 0; return 0; }
+  if (a[2]) {
+    uint32_t zero = 0;
+    if (kernel_proc_copyin(pid, &zero, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, pad_or), 4)) return 0;   /* not cleared: no taps */
+    if (g_taps_fresh) g_taps |= a[2];
+  }
+  g_taps_fresh = 1;
+  return 0;
+}
+#endif
 static void menu_tick(pid_t pid, uint32_t b, uint64_t now_ms, FILE *log) {
   uint32_t cm = COMBOS[g_set.c_menu].mask, cf = COMBOS[g_set.c_fg].mask;
+#if defined(LPZ_FSR) && defined(FSR_LPZ13)
+  uint32_t pressed = (b | g_taps) & ~g_prev_b;         /* a button tapped since the last tick counts as pressed, once */
+  g_taps = 0;
+#else
   uint32_t pressed = b & ~g_prev_b;
+#endif
   int changed = 0, live = 0;
   /* combinations: hold for 400 ms */
   if ((b & cm) == cm) { if (!g_hold_menu_ms) g_hold_menu_ms = now_ms; }

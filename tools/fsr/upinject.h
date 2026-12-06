@@ -223,7 +223,11 @@ static void fsr_menu_idle(pid_t pid) {
   if (now - last < 10) return;
   last = now;
   uint32_t b = 0;
+#ifdef FSR_LPZ13
+  if (lpz_pad_read(pid, &b)) return;                   /* the buttons and, with the menu open, the taps since (menu_logic.h) */
+#else
   if (kernel_proc_copyout(pid, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, pad_buttons), &b, 4)) return;
+#endif
   int open = g_menu_open, fg = g_set.fg;
   g_menu_defer = 1; menu_tick(pid, b, now, 0); g_menu_defer = 0;
   if (open != g_menu_open || fg != g_set.fg) g_menu_owed |= 4;

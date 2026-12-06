@@ -17,6 +17,15 @@
  *                     the next scan; unusable: said, nothing changed. At 60%: the same cases only said, nothing changed,
  *                     no preference. Nothing outside the FSR sequence's stage 5, while the scan holds the loop, or before
  *                     a scan chose a depth.
+ * With -DFSR_LPZ13 (FSR_LPZ13=1, int30) also, and every check above still holds:
+ *   fsr_taa2u_vi      VI-Patch's 1080p (21 bytes: both fields 0x3f000000, then ret) -> 50; its 720p, two different scales,
+ *                     0x3f000001, the second store at +0x98, a byte store, no ret, boot3's patch, the game's code -> not 50
+ *   both orders       VI-Patch's bytes are not the game's 18 (boot3 leaves them), boot3's are not the game's 21 (VI-Patch's
+ *                     check leaves them): neither writes over the other, nothing mixed
+ *   fsr_res_choose    VI-Patch's 1080p -> the 50% sequence, said as VI-Patch's, g_res_vi; with the config at 60% the line
+ *                     says when 60% applies; 720p and every near miss -> unknown, the 60% sequence, frame generation off,
+ *                     the toast that another patch sets the render resolution and names VI-Patch's options
+ *   cc -O2 -Wall -Wextra -Werror -DFSR_LPZ13 tools/fsr/test-res.c -o /tmp/test-res13 && /tmp/test-res13
  * lp_ft_select here is a copy of lsfg_build.h's; the real one is run by the build's listlint --res (tools/fsr/build-test.sh),
  * whose lists must equal each sequence's own build word for word.
  */
@@ -49,17 +58,25 @@ static int lp_ft_select(int pct) {                     /* lsfg_build.h's */
 static const int RES_VAL[] = {50, 55, 60, 65, 67};
 #define NRES 5
 static int g_res_boot = 2;
+#ifdef FSR_LPZ13
+static int g_res_vi;
+#endif
 static struct { int res; } g_set = {2};
 #define FG_NAME "FSR Framegen"
 static char g_toast[256]; static int g_toasts;
 static void notify(const char *m) { snprintf(g_toast, sizeof g_toast, "%s", m); g_toasts++; }
 
-/* ---- the game's memory: TAA2U::Update's 18 bytes */
+/* ---- the game's memory: TAA2U::Update's 18 bytes (and with FSR_LPZ13 the three int3 after them, 21 bytes read) */
 #define BASE 0x400000ULL
-static uint8_t g_taa[FSR_TAA2U_LEN]; static int g_taa_fail;
+#ifdef FSR_LPZ13
+#define TAA_READ FSR_TAA2U_READ
+#else
+#define TAA_READ FSR_TAA2U_LEN
+#endif
+static uint8_t g_taa[21] = {[18] = 0xcc, 0xcc, 0xcc}; static int g_taa_fail;
 static int kernel_proc_copyout(pid_t pid, uint64_t addr, void *dst, size_t len) {
   (void)pid;
-  if (addr != BASE + FSR_TAA2U_RVA || len != FSR_TAA2U_LEN) { fprintf(stderr, "copyout %#lx %zu\n", (unsigned long)addr, len); exit(2); }
+  if (addr != BASE + FSR_TAA2U_RVA || len != TAA_READ) { fprintf(stderr, "copyout %#lx %zu\n", (unsigned long)addr, len); exit(2); }
   if (g_taa_fail) return -1;
   memcpy(dst, g_taa, len); return 0;
 }
@@ -122,7 +139,8 @@ static void test_taa2u(void) {
 }
 
 static void choose(int pct_in_game, int fail, int cfg_res) {
-  if (pct_in_game == 0) memcpy(g_taa, FSR_TAA2U_ORIG, sizeof g_taa); else boot3_patch(g_taa, pct_in_game);
+  if (pct_in_game == 0) memcpy(g_taa, FSR_TAA2U_ORIG, FSR_TAA2U_LEN); else boot3_patch(g_taa, pct_in_game);
+  memset(g_taa + 18, 0xcc, 3);
   g_taa_fail = fail; g_set.res = cfg_res; g_res_boot = cfg_res; g_fsr_res_known = -1; g_fsr_res = &FSR_RES_SEQ[0];
   FT = FT60; g_toasts = 0;
   log_open(); fsr_res_choose(1, g_f); log_close();
@@ -144,6 +162,76 @@ static void test_choose(void) {
   choose(50, 1, 2);
   CHECK(g_fsr_res_known == 0 && FT.id == 60 && strstr(g_log, "the game's code could not be read"));
 }
+
+#ifdef FSR_LPZ13
+/* VI-Patch's group (src/patches.h, "1080p" / "720p"): mov dword [rdi+0x90], imm; mov dword [rdi+0x94], imm; ret */
+static void vi_patch(uint8_t b[21], uint32_t imm90, uint32_t imm94) {
+  static const uint8_t f90[6] = {0xc7,0x87,0x90,0x00,0x00,0x00}, f94[6] = {0xc7,0x87,0x94,0x00,0x00,0x00};
+  memcpy(b, f90, 6); memcpy(b + 6, &imm90, 4); memcpy(b + 10, f94, 6); memcpy(b + 16, &imm94, 4); b[20] = 0xc3;
+}
+static void choose_bytes(const uint8_t b[21], int cfg_res) {
+  memcpy(g_taa, b, 21); g_taa_fail = 0; g_set.res = cfg_res; g_res_boot = cfg_res; g_fsr_res_known = -1; g_res_vi = -1;
+  g_fsr_res = &FSR_RES_SEQ[0]; FT = FT60; g_toasts = 0; g_toast[0] = 0;
+  log_open(); fsr_res_choose(1, g_f); log_close();
+}
+static void test_vi(void) {
+  uint8_t b[21], orig21[21]; float sc;
+  memcpy(orig21, FSR_TAA2U_ORIG, FSR_TAA2U_LEN); memset(orig21 + 18, 0xcc, 3);
+  /* the decoder */
+  vi_patch(b, 0x3f000000, 0x3f000000); CHECK(fsr_taa2u_vi(b, &sc) == 50 && sc == 0.5f);
+  { float h = 50 / 100.0f; uint32_t u; memcpy(&u, &h, 4); CHECK(u == 0x3f000000); }     /* boot3's float for 50 is VI-Patch's */
+  vi_patch(b, 0x3eaaaaab, 0x3eaaaaab); CHECK(fsr_taa2u_vi(b, &sc) == FSR_VI_OTHER);       /* 720p */
+  vi_patch(b, 0x3f000000, 0x3f19999a); CHECK(fsr_taa2u_vi(b, &sc) == FSR_VI_OTHER);       /* two scales: 0.5, 0.6 */
+  vi_patch(b, 0x3f19999a, 0x3f000000); CHECK(fsr_taa2u_vi(b, &sc) == FSR_VI_OTHER);
+  vi_patch(b, 0x3f000001, 0x3f000001); CHECK(fsr_taa2u_vi(b, &sc) == FSR_VI_OTHER);       /* one float step off */
+  vi_patch(b, 0x3f19999a, 0x3f19999a); CHECK(fsr_taa2u_vi(b, &sc) == FSR_VI_OTHER);       /* 0.6 by VI-Patch's form */
+  vi_patch(b, 0x3f000000, 0x3f000000); b[12] = 0x98; CHECK(fsr_taa2u_vi(b, &sc) == FSR_VI_NOT);   /* the second store at +0x98 */
+  vi_patch(b, 0x3f000000, 0x3f000000); b[2] = 0x94; CHECK(fsr_taa2u_vi(b, &sc) == FSR_VI_NOT);    /* the first at +0x94 */
+  vi_patch(b, 0x3f000000, 0x3f000000); b[0] = 0xc6; CHECK(fsr_taa2u_vi(b, &sc) == FSR_VI_NOT);    /* a byte store */
+  vi_patch(b, 0x3f000000, 0x3f000000); b[1] = 0x86; CHECK(fsr_taa2u_vi(b, &sc) == FSR_VI_NOT);    /* another register */
+  vi_patch(b, 0x3f000000, 0x3f000000); b[20] = 0xcc; CHECK(fsr_taa2u_vi(b, &sc) == FSR_VI_NOT);   /* no ret */
+  vi_patch(b, 0x3f000000, 0x3f000000); b[13] = 0x01; CHECK(fsr_taa2u_vi(b, &sc) == FSR_VI_NOT);   /* a displacement byte */
+  memcpy(b, orig21, 21); CHECK(fsr_taa2u_vi(b, &sc) == FSR_VI_NOT);
+  boot3_patch(b, 50); memset(b + 18, 0xcc, 3); CHECK(fsr_taa2u_vi(b, &sc) == FSR_VI_NOT);
+  memset(b, 0, 21); CHECK(fsr_taa2u_vi(b, &sc) == FSR_VI_NOT);
+  /* both orders: each writer checks the game's own bytes first (boot3 its 18, VI-Patch its 21), so the one that comes
+   * second finds the other's and leaves them; nothing is ever half one and half the other */
+  vi_patch(b, 0x3f000000, 0x3f000000); CHECK(memcmp(b, FSR_TAA2U_ORIG, FSR_TAA2U_LEN) != 0);
+  vi_patch(b, 0x3eaaaaab, 0x3eaaaaab); CHECK(memcmp(b, FSR_TAA2U_ORIG, FSR_TAA2U_LEN) != 0);
+  for (int pct = 50; pct <= 67; pct++) { boot3_patch(b, pct); memset(b + 18, 0xcc, 3); CHECK(memcmp(b, orig21, 21) != 0); CHECK(fsr_taa2u_vi(b, &sc) == FSR_VI_NOT); }
+  /* fsr_res_choose */
+  vi_patch(b, 0x3f000000, 0x3f000000); choose_bytes(b, 0);
+  CHECK(g_fsr_res_known == 1 && g_res_vi == 1 && g_fsr_res == &FSR_RES_SEQ[1] && FT.id == 50 && RES_VAL[g_res_boot] == 50 && g_toasts == 0);
+  CHECK(!strcmp(g_log, "fsr: res: VI-Patch's 1080p option (the same two fields, the same 0.5) renders the game at 50% (scale 0.50): the "
+                       "1920x1080 sequence, 196 MiB, FSR_MVCHECK 36 of 32400 samples; the config says 50%\n"));
+  choose_bytes(b, 2);   /* the config says 60%: VI-Patch forces 50%, the menu's row compares against 50 */
+  CHECK(g_fsr_res_known == 1 && g_res_vi == 1 && FT.id == 50 && RES_VAL[g_res_boot] == 50 && g_toasts == 0 &&
+        strstr(g_log, "the config says 60% (boot3 applies it at a start where it comes before VI-Patch)\n"));
+  boot3_patch(b, 50); memset(b + 18, 0xcc, 3); choose_bytes(b, 0);   /* boot3's own 50%: not VI-Patch's */
+  CHECK(g_fsr_res_known == 1 && g_res_vi == 0 && FT.id == 50 && strstr(g_log, "boot3's TAA2U fix renders the game at 50%"));
+  boot3_patch(b, 60); memset(b + 18, 0xcc, 3); choose_bytes(b, 2);
+  CHECK(g_fsr_res_known == 1 && g_res_vi == 0 && FT.id == 60 && g_toasts == 0);
+  vi_patch(b, 0x3eaaaaab, 0x3eaaaaab); choose_bytes(b, 2);   /* 720p */
+  CHECK(g_fsr_res_known == 0 && g_res_vi == 0 && FT.id == 60 && g_toasts == 1 &&
+        strstr(g_log, "VI-Patch's resolution option with another scale (720p is a third)") && strstr(g_log, "frame generation stays off") &&
+        !strcmp(g_toast, FG_NAME ": another patch sets the render resolution - frame generation off (VI-Patch: 1080p works, not 720p)"));
+  const uint32_t near[][2] = {{0x3f000000, 0x3f19999a}, {0x3f000001, 0x3f000001}, {0x3f19999a, 0x3f19999a}};
+  for (unsigned i = 0; i < 3; i++) {
+    vi_patch(b, near[i][0], near[i][1]); choose_bytes(b, 0);
+    CHECK(g_fsr_res_known == 0 && g_res_vi == 0 && FT.id == 60 && g_toasts == 1 && strstr(g_toast, "another patch sets the render resolution"));
+  }
+  vi_patch(b, 0x3f000000, 0x3f000000); b[12] = 0x98; choose_bytes(b, 0);   /* the second store elsewhere: not VI-Patch's form */
+  CHECK(g_fsr_res_known == 0 && g_res_vi == 0 && FT.id == 60 && strstr(g_log, "another scale or another patch there") &&
+        strstr(g_log, "(c7 87 90 00 00 .. 00 3f c3,") && strstr(g_toast, "another patch sets the render resolution"));
+  vi_patch(b, 0x3f000000, 0x3f000000); b[20] = 0xcc; choose_bytes(b, 0);
+  CHECK(g_fsr_res_known == 0 && FT.id == 60 && strstr(g_toast, "another patch sets the render resolution"));
+  memcpy(b, orig21, 21); choose_bytes(b, 2);   /* the game's own code: the old toast */
+  CHECK(g_fsr_res_known == 0 && FT.id == 60 && strstr(g_toast, "render resolution unknown"));
+  vi_patch(b, 0x3f000000, 0x3f000000); memcpy(g_taa, b, 21); g_taa_fail = 1; g_toasts = 0;   /* unreadable */
+  log_open(); fsr_res_choose(1, g_f); log_close(); g_taa_fail = 0;
+  CHECK(g_fsr_res_known == 0 && g_res_vi == 0 && FT.id == 60 && strstr(g_log, "could not be read") && strstr(g_toast, "render resolution unknown"));
+}
+#endif
 
 static void test_pick(void) {
   uint32_t h[8]; struct fsr_dcand c[3];
@@ -275,9 +363,16 @@ static void test_tick60(void) {
 int main(void) {
   test_taa2u();
   test_choose();
+#ifdef FSR_LPZ13
+  test_vi();
+#endif
   test_pick();
   test_tick50();
   test_tick60();
+#ifdef FSR_LPZ13
+  printf("res (FSR_RES_PCT=toggle, FSR_DEPTH=hook, FSR_LPZ13=1): %d checks, %d failed\n", checks, failed);
+#else
   printf("res (FSR_RES_PCT=toggle, FSR_DEPTH=hook): %d checks, %d failed\n", checks, failed);
+#endif
   return failed != 0;
 }
