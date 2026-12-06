@@ -41,9 +41,10 @@ handling; LPZ runs its own interpolators, and this project puts the FidelityFX p
 | **Vehicles and their shadows** | Driving, the road moves under things that stand still on screen. Rules on top of FSR's passes keep those things in place: the vehicle's rear is no longer dragged onto the road, its shadow stays put, its lower rim and plate are drawn whole, and fewer light wedges are cut into thin parts of the shadow. No constant of one vehicle. |
 | **1080p or 60%** | The game renders at 50% (1920x1080, the release's config) or at 60% (2304x1296), chosen in the menu; a change applies at the next game start. On one drive each, the game took 33.3 to 33.7 ms a frame at 50% and up to 37.5 ms at 60%. |
 | **Never without the game's vectors** | Frame generation waits until the copy of the game's motion vectors is armed. In menus, while loading, at the game's own camera cuts and wherever the copied vectors are not a vector field (a test taken from ps5-mvfg), the game's current frame is shown, not a frame interpolated without vectors. |
+| **Fewer conflicts** | New in v1.1.0, from LPZ-Framegen v1.2 to v1.3.3. A second copy of the payload (an autoload and a send by hand) exits by itself, before it touches anything. Before it writes its display routine, the payload checks that the memory is free, and runs the game without frame generation if another patch uses it. VI-Patch's *1080p* option is taken as the 50% render resolution instead of turning frame generation off. At 120 Hz a toast says so. On the console the second copy (launcher and injector) and the 60 Hz case have run; VI-Patch's 1080p, the refusal and 120 Hz have not. |
 | **No line at the edge** | The game's frames have dark outermost rows and columns, which FSR would pull into the picture at camera turns. A small pass repairs them first. |
 | **About 6 to 9 ms of GPU time** | Per game frame at 4K while driving (means over ten seconds): 6.6 to 7.3 ms at 50%, 6.6 to 8.9 ms at 60%; about 6 ms standing at 50%; more in dense foliage. The marker motion adds about 0.07 to 0.11 ms. |
-| **A menu** | LPZ's in-game menu, as a panel of frosted glass: frame generation on or off, the FPS counter, the render resolution, LPZ's graphics setting, latency and shortcuts. |
+| **A menu** | LPZ's in-game menu, as a panel of frosted glass: frame generation on or off, the FPS counter, the render resolution, LPZ's graphics setting, latency and shortcuts. Quick taps count, one step each (new in v1.1.0). |
 | **Checked, stage by stage** | The stages of the chain were captured on the console and compared with the same shaders run on a PC, or with a model of the pass: all of them in SDR; in HDR the optical flow, the vector copy, the game vector field, the disocclusion mask, the interpolated picture, the HUD rule, the border repair and most of the passes for vehicles and shadows (not yet at 50%, nor the rule for thin shadows). The marker motion's passes equal a model of them on the PC, on the console's captures; they have not been captured on the console yet. |
 
 ## Requirements
@@ -53,7 +54,7 @@ handling; LPZ runs its own interpolators, and this project puts the FidelityFX p
 | Console | A base PS5 (Fat, Slim or Digital), jailbroken, on firmware 1.00 to 13.60 (the range of the payload SDK it is built with). Tested on a Slim on **13.00** only. No PS5 Pro. |
 | Homebrew | kstuff, an ELF loader on port 9021, and a payload manager if the payload is to load by itself. |
 | Game | Title **`PPSA38500`, version 01.002.001**. Every address is tied to that title version; anything else is refused or will not work. |
-| Display | 60 Hz, SDR or HDR. |
+| Display | 60 Hz, SDR or HDR. At 120 Hz a toast says so. |
 
 ## Install
 
@@ -65,7 +66,11 @@ handling; LPZ runs its own interpolators, and this project puts the FidelityFX p
 
 Frame generation comes on about 40 seconds after the game has loaded, once the copy of the game's motion vectors has
 armed itself. Until then the game runs at its own 30 frames a second. Do not run another FPS unlocker or frame
-generation payload beside it.
+generation payload beside it. A second copy of this payload exits by itself; to send another build, kill the running
+one first. VI-Patch (as PS Patch System's XML): its *1080p* option works (the game then renders at 50%), its *720p*
+option turns frame generation off, and its *Gyro aim* uses memory this payload needs, so frame generation stays off
+while it is on. On the console it ran beside eight of VI-Patch's other options (no motion blur, no bloom and the like);
+its 1080p, 720p and Gyro aim have not been tried with it.
 
 To remove it: take the payload out of the autoload list and delete `/data/lpz/`.
 
@@ -122,6 +127,9 @@ Two guard files keep a crash from repeating:
   testing the console went down twice while its picture was being streamed to Moonlight (ProsperoSunshine on the
   console): once at the game's logo, once right after the game was closed. No log survived, so the cause is not
   proven; without streaming every start and close ran. Do not stream while the payload runs.
+- **Other patches.** VI-Patch's *1080p* option, its *Gyro aim* and a 120 Hz output are handled from what their
+  bytes and the display's timing show on the PC; on the console only the 60 Hz case and a second copy of the payload
+  have run. Two quick taps less than about 25 ms apart in the menu count as one.
 - FSR 4 is not possible this way: it ships only as signed Windows binaries.
 
 ## How it works
@@ -151,7 +159,7 @@ FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy FSR_HUD=layer FSR_DM=1 FSR_BORDER=repair FS
   FSR_SLIDE=1 FSR_STILLFIELD=1 FSR_STILLLAND=3 FSR_WAIT=1 FSR_GATE=1 FSR_CUT=1 FSR_BARRIER=lean \
   FSR_PXLIGHT=1 FSR_PREVZ=6 FSR_PXBAND=1 FSR_OVCLEAN=1 FSR_PXSPLIT=1 FSR_HUDCOARSE=1 FSR_PLACE=1 \
   FSR_PERF2=1 FSR_PERF3=1 FSR_CAP=pair FSR_STRADDLE=2 FSR_MVCHECK=1 FSR_RES_PCT=toggle FSR_UIMOTION=1 \
-  tools/fsr/build-test.sh             # the released build -> out/lpz_framegen_fsrtest.elf
+  FSR_LPZ13=1 tools/fsr/build-test.sh # the released build -> out/lpz_framegen_fsrtest.elf
 tools/fsr/docker-build.sh fi of up    # optional: every FSR pass alone -> out/fsr/, with a table of which ones fit
 ```
 
@@ -177,7 +185,8 @@ This is test software: use it on your own console, with a game you own, at your 
 
 ## Credits and licences
 
-- [LPZ-Framegen](https://github.com/Lilpez/LPZ-Framegen) by Lilpez: GPL-3.0-or-later.
+- [LPZ-Framegen](https://github.com/Lilpez/LPZ-Framegen) by Lilpez: GPL-3.0-or-later. v1.1.0 adapts changes from its
+  v1.2 to v1.3.3; the "one LPZ at a time" design is thegl0w's.
 - [PS5_MihawkGen](https://github.com/mihawk-99/PS5_MihawkGen) by mihawk-99, the neural interpolator LPZ runs:
   GPL-3.0-or-later (`lpz/third_party/`).
 - [ps5-framegen](https://github.com/Swordpdf/ps5-framegen) and [ps5-mvfg](https://github.com/Swordpdf/ps5-mvfg)

@@ -338,6 +338,33 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   with no moving marker and 0.112 ms at one (`check-prof.py`); the owner: "the markers look good". Not run: int28b itself,
   int28bm (stage `ui` on a console capture), anything at 50%. "Floating markers (FSR_UIMOTION=1, int28b, v1.0.0; run 101)"
   at stream-measure.md's end.
+  `FSR_LPZ13=1` (int30 = int28b + it; 2026-12-06; reaches all three payloads; ported from LPZ-Framegen v1.2 to v1.3.3, upstream
+  624b7f0; the GPU lists are int28b's word for word; without it the build is v1.0.0 byte for byte): (1) VI-Patch's "1080p" bytes
+  at TAA2U::Update (RVA 0x62EADC0: the same two fields boot3 writes, 0.5f, then `ret`; `resseq.h`'s `fsr_taa2u_vi`) run the 50%
+  sequence instead of turning frame generation off; any other foreign bytes still turn it off, with a toast naming VI-Patch's
+  720p. (2) boot3 compares the third buffer's record (0xEBC6F80) and the routine's place (0x936BC00, where VI-Patch's "Gyro
+  aim" XML writes 458 bytes) before it writes, and on a mismatch applies only the close and weather fixes and writes
+  `/data/lpz/boot3_refused`, which the launcher reads (in the normal build too, `!defined(LPZ_FSR) || defined(FSR_LPZ13)`).
+  (3) One LPZ at a time (`lpz/source/single.h`, after upstream 73edd51 and thegl0w's b2b120a): the launcher's stamp
+  `/data/lpz/auto.pid` (pid, KERN_BOOTTIME, monotonic second, renewed at least every 5 s in every wait) and the injector's
+  `mihawk.pid` (O_EXCL, removed at its end); a second one exits before its log and writes a line to `/data/lpz/dup.txt`. (4) Quick
+  taps in LPZ's menu from the blob's `pad_or`. (5) A 120 Hz notice from the flip ring (odd multiples of 8.3 ms between shown
+  flips; `hz120.h`, its own TSC calibration over 2 s), read only. (6) A read-only log of the game's second video output byte
+  (0xE7BBAAC) and its buffer table (0xE3BEE20). Host tests `test-single.c`, `test-hz.c`, `test-res.c -DFSR_LPZ13`,
+  `test-menu.c`. **On the console** (run 103, 2026-12-06, HDR, int30 2b463877, one session on the existing save, an agent at
+  the controller): (3) a second launcher sent 11 s after the first exited ("another LPZ launcher runs (pid 109, its stamp 2 s
+  old)"), the first's log untouched, a kill and an immediate send started at once, the boot time answers on the PS5; the
+  injector cut from int30 and sent alone into the running session exited ("LPZ's call is in the game's hook already"), the
+  session's log not rotated, `mihawk.pid` gone after the close; (4) two downward taps of 30 ms held 50 ms apart gave two steps
+  (twice), two of 20 ms held 25 ms apart one, the open combination no tap; (5) "60 Hz by the shown flips" at t=11, the clock
+  1596.3 MHz; (6) the byte 0, entry 2 of the table our buffer, no change in 220 s; (2) passed with clean memory. Armed at t=115
+  (the game sat at "controller disconnected" until then), the list 6.5 to 6.8 ms, no failed check, a clean close. Not met: VI-Patch's
+  1080p (off in the owner's PS Patch System XML), boot3's refusal (Gyro aim off), any 120 Hz output. Notes in
+  `out/keep/run103/NOTES.txt`. Found there: the console kept an older VI-Patch payload's `/data/vi-patch/vipatch.txt` without a
+  "120 Hz" line, which the 120 Hz toast took as VI-Patch's default (on); since then a file without that line names no option,
+  and PS Patch System's own 120 Hz output (`apply_120hz_videoout` in `/data/user/patches/!_settings.xml`) is read too and
+  named (`lpz_pps_120`). That rebuild (afd19838) is v1.1.0; only the toast's and the log line's text changed against the
+  build that ran (2b463877).
   `FSR_PLACE=1` (with `FSR_SEQ=fg`, with `FSR_HUD=layer` also
   `FSR_HUDPREV=1`; int19 is int18 plus it, built 2026-12-03, not run on the console): `pxl_place.comp` after `pxl_apply`.
   `pxl_place_mean` keeps the surface layer's light (a still vehicle's or character's own pixels left out) of the previous,
@@ -371,7 +398,7 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   FSR_SLIDE=1 FSR_STILLFIELD=1 FSR_STILLLAND=3 FSR_WAIT=1 FSR_GATE=1 FSR_CUT=1 FSR_BARRIER=lean FSR_PXLIGHT=1 FSR_PREVZ=6
   FSR_PXBAND=1 FSR_OVCLEAN=1 FSR_PXSPLIT=1 FSR_HUDCOARSE=1 FSR_PLACE=1 FSR_PERF2=1 FSR_PERF3=1 FSR_CAP=pair`; v0.4.0 (int27)
   adds `FSR_STRADDLE=2 FSR_MVCHECK=1 FSR_RES_PCT=toggle` (and so `FSR_DEPTH=hook`); v1.0.0 (int28b) adds `FSR_UIMOTION=1`
-  (without it the build is v0.4.0 byte for byte). Every test build ends with `listlint.py`, which rebuilds
+  (without it the build is v0.4.0 byte for byte); v1.1.0 (int30) adds `FSR_LPZ13=1` (without it, v1.0.0 byte for byte). Every test build ends with `listlint.py`, which rebuilds
   the per-frame lists with the injector's own builder on the PC and checks packet framing, every address and every
   pass's descriptors against its kernel, and every hazard between two passes against the barriers between them
   (`--selftest`: 14 injected faults, 20 with `FSR_BARRIER=lean`). The default uses the original
