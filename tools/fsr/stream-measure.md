@@ -7180,3 +7180,31 @@ change, and every try reads 192 KiB and writes log lines); a transfer that went 
 the pause. `test-leaninject.c` covers each case; seven faults injected into these paths are each caught. A trial whose
 heavy windows come after its 6 s counts as an ordinary heavy stretch, without backoff, so a borderline scene can change
 about every 27 s (20 s hold, 3 light and 2 heavy windows); left as designed.
+
+### On the console (run 107, int35, the owner driving)
+
+2026-12-07, HDR, 60%, int35 (99f49a54), one session; the config without `fsr_lean`, so auto. The copy armed at t=40
+and frame generation came on. The owner drove for about 12 minutes (t=40 to about 780), switched the row in the menu,
+then left the game in a pause menu. Log in `out/keep/run107/` (not in the repository). No failed check, no refused or
+failed transfer, every transfer read back.
+
+- **Auto.** It went lean at t=47 (two windows of 35.39 and 35.86 ms). It tried full six times, each after its hold and
+  three windows of 33.0 to 33.6 ms in lean. Four trials failed within about 2 s (the first two full windows 35.3 to 37.7
+  ms), and the hold went 20, 40, 80, 160 s as designed. One trial was ended by the menu, and one ran 7 s before two
+  heavy windows came, so it counted as an ordinary heavy stretch.
+- **The menu.** Slim at t=171, Full at t=228, Auto at t=270; each was applied within a second (`policy ... by menu`,
+  `switches read back ok`). Back in auto it went lean 2 s later (35.33, 36.17 ms).
+- **Times while driving** (t up to 780, frame generation on; 30-s lines weighted by their intervals):
+
+| list | time in it | game, mean | late | GPU list |
+|---|---|---|---|---|
+| lean | 718 s | 34.69 ms | 40.3% | 5.68 ms |
+| full | 76 s | 34.78 ms | 40.8% | 7.40 ms |
+
+  The two rows do not compare places: full ran in the trials, which start where lean is light, and in the owner's
+  forced phase. The trials do compare: at the same place lean held 33.0 to 33.6 ms and full read 35.3 to 37.7 ms within
+  the next 2 s. Heavy stretches still miss 33.7 ms in lean, as in run 106.
+- **The pause.** From about t=780 the game ran without upscaler calls (the gate showed the current frame on every
+  list), so auto had no eligible window and made no decision; lean stayed, 33.4 ms with no late frame. With frame
+  generation off the game took 33.4 to 33.5 ms.
+- The owner: "passt". Lean's light and fence artefacts (run 106) are accepted.

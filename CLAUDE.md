@@ -272,7 +272,11 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
     (always lean) or Full (always full), saved as `fsr_lean=auto|slim|full` in the config (nothing or another value: auto,
     said once in the log), applied by the injector's loop within a second; a trigger file wins in the same second and sets
     the row too; in auto the row says which list runs ("Auto (slim)"). Host tests `test-menu.c` with `-DFSR_LEAN`,
-    `test-leaninject.c`. int34, int34p, int35 and int35p have yet to run on the console.
+    `test-leaninject.c`. **int35 on the console** (run 107, 2026-12-07, HDR, 60%, the owner driving about 12 minutes): no
+    failed check and no refused transfer; auto went lean at t=47 and stayed lean for 718 of 794 s while driving (six full
+    trials, four failed within 2 s: at the same place lean 33.0 to 33.6 ms, full 35.3 to 37.7); the menu's Slim, Full and
+    Auto each applied within a second; the GPU list 5.68 ms lean against 7.40 full; heavy stretches still miss in lean.
+    The owner: "passt". int34, int34p and int35p have not run.
   `FSR_STILLLAND=1`, `2` or `3` (with `FSR_STILLFIELD=1`; 2026-12-04; int24 on the console in run 97, the owner driving):
   `ffx-stillland.patch` on top of `ffx-stillfield.patch`, against the followed vehicle's plate whose lower edge a fast turn
   draws stepped, with a block of another shade below. `FSR_STILLFIELD`'s still test looks at the target texel, where in a

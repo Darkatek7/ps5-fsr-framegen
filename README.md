@@ -40,11 +40,12 @@ handling; LPZ runs its own interpolators, and this project puts the FidelityFX p
 | **Markers that move with the world** | New in v1.0.0. Icons the game draws over places in the world (a shop, a vehicle) move with the world in the generated frames, instead of at 30 frames a second. Each 32 x 32 tile of the HUD layer is classified on every frame; anything the classifier cannot explain stays held, as before. After ps5-mvfg's UI motion, reimplemented. |
 | **Vehicles and their shadows** | Driving, the road moves under things that stand still on screen. Rules on top of FSR's passes keep those things in place: the vehicle's rear is no longer dragged onto the road, its shadow stays put, its lower rim and plate are drawn whole, and fewer light wedges are cut into thin parts of the shadow. No constant of one vehicle. |
 | **1080p or 60%** | The game renders at 50% (1920x1080, the release's config) or at 60% (2304x1296), chosen in the menu; a change applies at the next game start. On one drive each, the game took 33.3 to 33.7 ms a frame at 50% and up to 37.5 ms at 60%. |
+| **Lighter when the game runs late** | New in v1.2.0. At 60% the game does not always hold its 30 frames a second while driving. In *Auto* the payload sees that within about two seconds and leaves out two groups of passes, the per-pixel light corrections for vehicles and their shadows: about 1.7 ms less GPU time a frame (5.7 against 7.4 ms on one drive). After a light stretch it tries every pass again, and waits longer each time the game turns out late again (20 s, up to 160 s). *Slim* and *Full* in the menu fix one or the other. |
 | **Never without the game's vectors** | Frame generation waits until the copy of the game's motion vectors is armed. In menus, while loading, at the game's own camera cuts and wherever the copied vectors are not a vector field (a test taken from ps5-mvfg), the game's current frame is shown, not a frame interpolated without vectors. |
 | **Fewer conflicts** | New in v1.1.0, from LPZ-Framegen v1.2 to v1.3.3. A second copy of the payload (an autoload and a send by hand) exits by itself, before it touches anything. Before it writes its display routine, the payload checks that the memory is free, and runs the game without frame generation if another patch uses it. VI-Patch's *1080p* option is taken as the 50% render resolution instead of turning frame generation off. At 120 Hz a toast says so. On the console the second copy (launcher and injector) and the 60 Hz case have run; VI-Patch's 1080p, the refusal and 120 Hz have not. |
 | **No line at the edge** | The game's frames have dark outermost rows and columns, which FSR would pull into the picture at camera turns. A small pass repairs them first. |
-| **About 6 to 9 ms of GPU time** | Per game frame at 4K while driving (means over ten seconds): 6.6 to 7.3 ms at 50%, 6.6 to 8.9 ms at 60%; about 6 ms standing at 50%; more in dense foliage. The marker motion adds about 0.07 to 0.11 ms. |
-| **A menu** | LPZ's in-game menu, as a panel of frosted glass: frame generation on or off, the FPS counter, the render resolution, LPZ's graphics setting, latency and shortcuts. Quick taps count, one step each (new in v1.1.0). Hold L1+R1+Right or L3+R3+Right to open it, L1+R1+Left or L3+R3+Left to switch frame generation; a hold no longer breaks on a single controller read without the buttons, which kept the menu shut on a base PS5 on 13.60 (new in v1.1.1). |
+| **About 6 to 9 ms of GPU time** | Per game frame at 4K while driving (means over ten seconds): 6.6 to 7.3 ms at 50%, 6.6 to 8.9 ms at 60%; about 6 ms standing at 50%; more in dense foliage. The marker motion adds about 0.07 to 0.11 ms. The slim list (above) took 5.7 ms on average on a drive at 60%. |
+| **A menu** | LPZ's in-game menu, as a panel of frosted glass: frame generation on or off, the FPS counter, the render resolution, the GPU load (Auto, Slim or Full; new in v1.2.0), LPZ's graphics setting, latency and shortcuts. Quick taps count, one step each (new in v1.1.0). Hold L1+R1+Right or L3+R3+Right to open it, L1+R1+Left or L3+R3+Left to switch frame generation; a hold no longer breaks on a single controller read without the buttons, which kept the menu shut on a base PS5 on 13.60 (new in v1.1.1). |
 | **Checked, stage by stage** | The stages of the chain were captured on the console and compared with the same shaders run on a PC, or with a model of the pass: all of them in SDR; in HDR the optical flow, the vector copy, the game vector field, the disocclusion mask, the interpolated picture, the HUD rule, the border repair and most of the passes for vehicles and shadows (not yet at 50%, nor the rule for thin shadows). The marker motion's passes equal a model of them on the PC, on the console's captures; they have not been captured on the console yet. |
 
 ## Requirements
@@ -88,7 +89,18 @@ game start; the menu shows "(next start)" until then. Keep playing until frame g
 minute (see the guard files below), then close the game and wait about 20 seconds before starting it again: the payload's launcher sets the resolution only after the
 old game is gone, and a game started earlier runs without frame generation. They also keep
 LPZ's *Graphics* (*Performance*: lighter shadows and volumetrics; *Native*: as the game ships them), the latency
-setting and the shortcuts. The FPS counter is off in the release's config and can be turned on in the menu. The rest
+setting and the shortcuts. The FPS counter is off in the release's config and can be turned on in the menu.
+
+*GPU load* (new in v1.2.0), right below the render resolution:
+
+- **Auto** (the default): every pass runs, and the slim list takes over while the game runs late. The row says which
+  of the two runs now, for example "Auto (slim)".
+- **Slim**: always the slim list. About 1.7 ms less GPU time a frame; some light and shadow corrections for vehicles
+  are left out, and lights and fences can show small artefacts.
+- **Full**: always every pass, as in v1.1.1.
+
+The choice applies within a second and is saved as `fsr_lean=auto`, `slim` or `full` in the config; a config without
+it means Auto. The rest
 of the menu is LPZ's: see [`lpz/README.md`](lpz/README.md).
 
 At every start the payload sets `modo=fsrteste`, `preset=4` and `lista_ib=0` and keeps `res_pct` at 50 or 60
@@ -105,8 +117,10 @@ Two guard files keep a crash from repeating:
 ## Known limits
 
 - **Heavy scenes.** At 60% the game does not always hold its 30 frames a second with 6 to 9 ms of GPU time taken
-  away (up to 37.5 ms a frame while driving), and frame generation cannot hide that. At 50% it held them on the one
-  drive tried.
+  away (up to 37.5 ms a frame while driving), and frame generation cannot hide that. The slim list helps where the
+  game is only a little late (at the same place 33.0 to 33.6 ms a frame with it, 35.3 to 37.7 with every pass), but on
+  a 12-minute drive the game still took 34.7 ms a frame on average with it, against 33.4 ms with frame generation off.
+  At 50% it held its 30 frames on the one drive tried (v0.4.0).
 - **Driving in sun.** The vehicle's shadow stays in place, but where a part of it is narrower along the road than
   the road moves in one frame (the lobe of a pickup's cab, its side mirror's shadow), a light wedge can still be cut
   into it in some generated frames: both of FSR's samples land on sunlit road on either side. In bright sun a shadow's
@@ -161,7 +175,8 @@ FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy FSR_HUD=layer FSR_DM=1 FSR_BORDER=repair FS
   FSR_SLIDE=1 FSR_STILLFIELD=1 FSR_STILLLAND=3 FSR_WAIT=1 FSR_GATE=1 FSR_CUT=1 FSR_BARRIER=lean \
   FSR_PXLIGHT=1 FSR_PREVZ=6 FSR_PXBAND=1 FSR_OVCLEAN=1 FSR_PXSPLIT=1 FSR_HUDCOARSE=1 FSR_PLACE=1 \
   FSR_PERF2=1 FSR_PERF3=1 FSR_CAP=pair FSR_STRADDLE=2 FSR_MVCHECK=1 FSR_RES_PCT=toggle FSR_UIMOTION=1 \
-  FSR_LPZ13=1 FSR_PADFIX=2 tools/fsr/build-test.sh # the released build -> out/lpz_framegen_fsrtest.elf
+  FSR_LPZ13=1 FSR_PADFIX=2 FSR_PLACEGATE=1 FSR_PERF4=1 FSR_LEAN=1 \
+  tools/fsr/build-test.sh                                 # the released build -> out/lpz_framegen_fsrtest.elf
 tools/fsr/docker-build.sh fi of up    # optional: every FSR pass alone -> out/fsr/, with a table of which ones fit
 ```
 
