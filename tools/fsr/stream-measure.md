@@ -7009,13 +7009,18 @@ both resolutions, with the injector's runtime selection checked too.
 
 int33 is int32gf plus `FSR_LEAN=1`. int33p also has `FSR_PROF=1` for the drive. The sequence starts full.
 With the game running, the injector consumes `/data/lpz/fsr_lean` or `/data/lpz/fsr_full` on its outer tick.
-Full wins when both are present. It writes and reads back the count byte of each switch in all six FT slots.
-A failed write or readback restores full and reports the result. List uploads and rebuilds use the current mode.
+Full wins when both are present. For each switch in all six FT slots it reads the two words, and only while they
+are this build's switch (a NOP header with any count, a zero body) it writes them through the transfer area, as
+every write into LPZ's memory goes (`upload()`): the routine in the game copies them in its flip hook (`mh_copy`)
+before it copies a list, so no list copy runs during the change. It then reads them back. A failed write or
+readback restores full and reports the result; a copy the routine does not take ends the writes at once. List
+uploads and rebuilds use the current mode. (The first form wrote the byte with `kernel_proc_copyin` straight into
+the GPU memory, which nothing of LPZ does; it was replaced before any console run.)
 
 Each switch is a type-3 NOP and one zero dword in full mode. The packet occupies `count + 2` dwords. With
 `span` dwords after the switch, the lean header has `count = span`, so the NOP body covers `1 + span`
 dwords and lands on the exit barrier. A count of `1 + span` would land one dword into that barrier. The count
-fits in byte 2 of the header, so the hook copying the list can see either complete header. Each combination
+fits in byte 2 of the header, so even a copy that raced the change would see one of the two complete headers. Each combination
 of switch states is valid. The blob is 4425 bytes, byte for byte the reference build's.
 
 | Group | Pass indices at 60% and 50% | Kernels |
@@ -7037,8 +7042,8 @@ On the PC, the four reference ELF SHA-256s reproduced. The normal ELF matched af
 | int32p | `d70220deee0c1adee1b38c9cb6111f1cafb43b2947ad059fa008d670682db3b2` |
 | int32gf | `697c729c2aa3197ef4ad33de09ebeeb3820968e230fa26122c4b8f9c956a606b` |
 | int32gfp | `4efe4ebb0c01cbb5b3bea32891788c68e5c30516f64184c95de0c2917eb97bf8` |
-| int33 | `9e310b217c05139e8110604bc0334e3017ff981da525f934383834cd6fa7d652` |
-| int33p | `d2887fae16c9b29f393907d95f752ebd49b8e828c4aa6fca39547b73627a3c02` |
+| int33 | `dda42c22a8306a338875f22ec77d06c8058772cf27be68741b087d4a244d2e18` |
+| int33p | `3a3896da40ced249fd31e7c0df4529c0bd79dd2df33fb145ec9e72a6e0c107ec` |
 | Normal | `86478f3e0f525639b6da1ddbfd40a0b89d1f1df4cdd90c17ed9433a788dca9ad` |
 
 The normalized full-mode diff compares all eight lists at each render size. Strip the two switch packets and
@@ -7068,8 +7073,8 @@ their readers on every path that uses them. Inpainting provides the generated im
 and later passes can read that image with either or both groups omitted. The capture replays of the pair
 build also pass the producer check. Both modes can be entered on successive lists.
 
-The host test `tools/fsr/test-leaninject.c` uses the real list builder and checks the 12 offsets, byte-sized
-writes and readbacks, both trigger files and their removal, full precedence, write and readback failure,
+The host test `tools/fsr/test-leaninject.c` uses the real list builder and checks the 12 offsets, the writes
+through the transfer area and their readbacks, a foreign word left alone, a refused copy ending the writes, both trigger files and their removal, full precedence, write and readback failure,
 rollback retry and rebuilt lean lists at both render sizes.
 
 The profiler accepted synthetic runs of 200 lists each with 200 full, 200 lean, and 66 full / 67 lean / 67

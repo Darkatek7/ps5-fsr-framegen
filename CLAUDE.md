@@ -262,8 +262,9 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   the gate while driving between about 0.25 ms saved and 0.4 ms lost; the need pass's cost while driving is not measured. So
   it may lengthen the list. int32gp against int32p decides (passes 90 to 94 against 90 to 92); "On v1.1.1" there.
   - `FSR_LEAN=1` (int33 and int33p, PC only) measures the pixel-light and place passes at 60% and 50%. The injector
-    consumes `/data/lpz/fsr_lean` and `/data/lpz/fsr_full` (full wins) and writes just byte 2 of each PM4 NOP header in
-    the six FT lists. The count byte gives the hook a complete header even during its copy. Each group ends with an
+    consumes `/data/lpz/fsr_lean` and `/data/lpz/fsr_full` (full wins) and changes the count (byte 2) of a PM4 NOP header
+    before each group in the six FT lists, through the transfer area (`upload()`), so the routine in the game writes it
+    before it copies a list. Each group ends with an
     unconditional barrier. Requires `FSR_SEQ=fg FSR_BARRIER=lean FSR_PXLIGHT=1 FSR_PLACE=1`. See "A lean list
     switched by one byte (FSR_LEAN=1)" in stream-measure.md.
   `FSR_STILLLAND=1`, `2` or `3` (with `FSR_STILLFIELD=1`; 2026-12-04; int24 on the console in run 97, the owner driving):
