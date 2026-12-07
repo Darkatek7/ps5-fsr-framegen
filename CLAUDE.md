@@ -66,6 +66,12 @@ instruction for instruction the same, only the string pool is ordered anew).
 - **Never call `ps5_power_off` unless asked.** A full shutdown ends the jailbreak. `ps5_rest` keeps it.
 - The payloads patch a running game's memory. LPZ compares the original bytes before every write and refuses on a
   mismatch; keep that property. Probes must be read-only (see `tools/recon/hdrscan.c`).
+- **`payloads.json` is PS5 Payload Manager's catalog** (issue #3, since v1.2.1; format in itsPLK/ps5-payload-manager's
+  `CUSTOM_REPOSITORIES.md`, `icons.json` beside it). Its `url` is `releases/latest/download/ps5-fsr-framegen.elf`, so
+  every normal release carries the payload under that fixed name too (and listed in `SHA256SUMS`); `latest` skips
+  prereleases. `checksum` is the SHA-256 Payload Manager checks on every download. For a release with a new payload,
+  bump `version`, `last_update` and `checksum` in a commit pushed right **after** the release is published: pushed
+  before, the catalog names a file `latest` does not serve yet, and every install fails its checksum until it does.
 
 ## Build
 

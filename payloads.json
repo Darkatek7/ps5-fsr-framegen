@@ -1,0 +1,21 @@
+{
+  "name": "ps5-fsr-framegen",
+  "icons_url": "icons.json",
+  "payloads": [
+    {
+      "id": "ps5-fsr-framegen",
+      "name": "ps5-fsr-framegen",
+      "description": "AMD FSR 3 frame generation for PPSA38500 01.002.001 on a jailbroken base PS5: 30 -> 60 FPS",
+      "filename": "ps5-fsr-framegen.elf",
+      "version": "v1.2.1",
+      "last_update": "2026-12-07",
+      "category": "Game Patches",
+      "checksum": "99f49a54f43b4535eaf9205506e4cdf040cc11801b6464fc455db3e8b431e7f7",
+      "author": "Darkatek7",
+      "icon_key": "ps5-fsr-framegen",
+      "details_url": "https://raw.githubusercontent.com/Darkatek7/ps5-fsr-framegen/main/README.md",
+      "source": "https://github.com/Darkatek7/ps5-fsr-framegen",
+      "url": "https://github.com/Darkatek7/ps5-fsr-framegen/releases/latest/download/ps5-fsr-framegen.elf"
+    }
+  ]
+}

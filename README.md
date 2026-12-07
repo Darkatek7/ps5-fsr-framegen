@@ -65,6 +65,13 @@ handling; LPZ runs its own interpolators, and this project puts the FidelityFX p
 3. Send the payload **with the game closed** (a payload manager's autoload entry, or by hand to port 9021), then
    start the game.
 
+**With [PS5 Payload Manager](https://github.com/itsPLK/ps5-payload-manager)** (since v1.2.1): add the source
+`https://raw.githubusercontent.com/Darkatek7/ps5-fsr-framegen/main/payloads.json` once (Settings → Multiple Payload
+Sources → Manage Sources → Add Source) and install *ps5-fsr-framegen* from it in place of step 1. It offers every new
+release as an update and checks the download against its SHA-256; prereleases are not offered. Copy `config.txt` as in
+step 2: Payload Manager installs only the payload. The idea and the format are xorwin's
+([issue 3](https://github.com/Darkatek7/ps5-fsr-framegen/issues/3)).
+
 Frame generation comes on about 40 seconds after the game has loaded, once the copy of the game's motion vectors has
 armed itself. Until then the game runs at its own 30 frames a second. Do not run another FPS unlocker or frame
 generation payload beside it. A second copy of this payload exits by itself; to send another build, kill the running
