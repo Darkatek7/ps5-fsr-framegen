@@ -42,7 +42,7 @@ static int fsr_stream_epoch(pid_t pid, uint64_t epoch) {
 #endif
 #endif
 
-#if defined(FSR_HOOK_CALLS) || (defined(FSR_PROF) && defined(FSR_LEAN))
+#if defined(FSR_HOOK_CALLS) || defined(FSR_LEAN)
 /* Bound each request to a page. SDK v0.43's direct-map fallback can copy past the end of a multi-page request. */
 static int fsr_copyout(pid_t pid, uint64_t addr, void *dst, size_t size) {
   uint8_t *p = dst;
@@ -1704,6 +1704,10 @@ static uint32_t fsr_cf_newest(const uint64_t *tag) {
   for (uint32_t s = 0; s < FSR_CP_NSLOT; s++) if ((uint32_t)(tag[s] >> 32) == (FSR_CP_TAG | s) && (uint32_t)tag[s] > n) n = (uint32_t)tag[s];
   return n;
 }
+#ifdef FSR_LEAN
+static uint64_t g_fsr_lean_fresh_ms;
+static unsigned g_fsr_lean_stale;
+#endif
 static void fsr_cp_fresh_sample(pid_t pid) {
   struct fsr_cp_fresh r[6];
   if (fsr_copyout(pid, fsr_cp_ctl() + FSR_CP_FRESH, r, sizeof r)) return;
@@ -1712,6 +1716,10 @@ static void fsr_cp_fresh_sample(pid_t pid) {
     int first = !g_cf.clock[i]; g_cf.clock[i] = r[i].clock;
     if (first) continue;                 /* the record was there before the count began */
     uint32_t now = fsr_cf_newest(r[i].now), was = fsr_cf_newest(r[i].cleared);
+#ifdef FSR_LEAN
+    if (now && now > was) g_fsr_lean_fresh_ms = fsr_lean_now_ms();
+    else g_fsr_lean_stale++;
+#endif
     g_cf.lists++;
     if (!now) g_cf.zero++; else if (now > was) g_cf.fresh++; else g_cf.stale++;
   }

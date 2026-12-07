@@ -4,6 +4,9 @@
  * MODE=2 (live): frame gen on the display for DUR seconds.
  * Log: /data/lpz/mihawk.txt */
 #include <sys/types.h>
+#if defined(LPZ_FSR) && defined(FSR_LEAN)
+#include <stddef.h>
+#endif
 #include <sys/sysctl.h>
 #include <sys/user.h>
 #include <sys/stat.h>
@@ -242,15 +245,37 @@ static uint32_t build_stream(uint32_t *w, int k, int foto, int solo) {
   return (uint32_t)(at - w);
 }
 /* submission through the transfer area: copyin into ordinary memory, the routine in the game copies it to the GPU */
+#if defined(LPZ_FSR) && defined(FSR_LEAN)
+static int fsr_copyout(pid_t pid, uint64_t addr, void *dst, size_t size);
+static uint64_t fsr_lean_now_ms(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
+}
+#endif
 static uint64_t g_stg; static uint32_t g_seq;
 static int upload(pid_t pid, uint64_t va, const void *src, uint64_t len, FILE *f, const char *what) {
   uint64_t off = va - g_va, done = 0; int rc = 0;
   while (done < len && !rc) {
+#if defined(LPZ_FSR) && defined(FSR_LEAN)
+    /* A timed-out request can still be taken once the game flips again. Keep its staging bytes intact. */
+    uint32_t copy[2];
+    if (fsr_copyout(pid, MH_STATE_ADDR + offsetof(struct mh_state, copy_seq), copy, sizeof copy) || copy[0] != copy[1]) {
+      rc = -2; break;
+    }
+#endif
     uint64_t n = len - done < MH_STG_SIZE ? len - done : MH_STG_SIZE, n8 = (n + 7) & ~7ULL;
     if (kernel_proc_copyin(pid, (const uint8_t *)src + done, g_stg, n)) { rc = -1; break; }
     uint64_t req[2] = {off + done, n8}; uint32_t seq = ++g_seq;
+#if defined(LPZ_FSR) && defined(FSR_LEAN)
+    if (kernel_proc_copyin(pid, req, MH_STATE_ADDR + offsetof(struct mh_state, copy_off), sizeof req) ||
+        kernel_proc_copyin(pid, &seq, MH_STATE_ADDR + offsetof(struct mh_state, copy_seq), sizeof seq)) {
+      rc = -1; break;
+    }
+#else
     kernel_proc_copyin(pid, req, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, copy_off), 16);
     kernel_proc_copyin(pid, &seq, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, copy_seq), 4);
+#endif
     int w = 0; uint32_t d = 0;
     for (; w < 200 && !lpz_game_held(pid); w++) { usleep(10000); kernel_proc_copyout(pid, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, copy_done), &d, 4); if (d == seq) break; }
     if (d != seq) rc = -2;
@@ -324,7 +349,11 @@ static uint32_t g_tr_last; static uint64_t g_tr_n, g_tr_bad;
  *   gcq        = state of the game's command queue;  display = buffer on the display */
 static FILE *g_trf; static uint32_t g_trf_lines, g_dbl_last;
 /* game time between submissions, split by frame gen [0] off / [1] on: total, late (> 34.5 ms) and sum */
+#if defined(LPZ_FSR) && defined(FSR_LEAN)
+static uint64_t g_it_n[4], g_it_late[4]; static double g_it_sum[4], g_it_max[4];
+#else
 static uint64_t g_it_n[2], g_it_late[2]; static double g_it_sum[2], g_it_max[2];
+#endif
 static void trip_sample(struct mh_state *s) {
   if (s->ring_i < 3) { g_tr_last = s->ring_i; return; }
   if (!g_tsc_mhz) { uint64_t a0 = rd_tsc(); usleep(200000); g_tsc_mhz = (rd_tsc() - a0) / 200000.0; }
@@ -332,8 +361,10 @@ static void trip_sample(struct mh_state *s) {
   int on = s->fg_on ? 1 : 0;
   for (uint32_t i = from + 1; i < s->ring_i; i++) {
     uint32_t a = (i - 1) & 31, b = i & 31, z = (i - 2) & 31;
+#if !defined(LPZ_FSR) || !defined(FSR_LEAN)
     double ms = (s->ring[b].tsc - s->ring[a].tsc) / g_tsc_mhz / 1000.0;
     if (ms > 0 && ms < 200) { g_it_n[on]++; g_it_sum[on] += ms; if (ms > 34.5) g_it_late[on]++; if (ms > g_it_max[on]) g_it_max[on] = ms; }
+#endif
     if (!on) continue;
     uint64_t d = s->ring[b].flips - s->ring[a].flips;
     g_tr_n++;
@@ -350,11 +381,12 @@ static void trip_sample(struct mh_state *s) {
   g_tr_last = s->ring_i - 1;
 }
 static void trip_report(FILE *f, int t, struct mh_state *s) {
-  for (int k = 0; k < 2; k++) if (g_it_n[k]) {
 #if defined(LPZ_FSR) && defined(FSR_LEAN)
-    fprintf(f, "t=%d game time (frame gen %s, %s): mean %.1f ms, max %.1f ms, late %.1f%% (%lu of %lu)\n", t, k ? "ON" : "off",
-            fsr_lean_mode_name(),
+  for (int k = 0; k < 4; k++) if (g_it_n[k]) {
+    fprintf(f, "t=%d game time (frame gen %s, %s): mean %.1f ms, max %.1f ms, late %.1f%% (%lu of %lu)\n",
+            t, k / 2 ? "ON" : "off", FSR_LEAN_MODE_NAMES[k % 2],
 #else
+  for (int k = 0; k < 2; k++) if (g_it_n[k]) {
     fprintf(f, "t=%d game time (frame gen %s): mean %.1f ms, max %.1f ms, late %.1f%% (%lu of %lu)\n", t, k ? "ON" : "off",
 #endif
             g_it_sum[k] / g_it_n[k], g_it_max[k], 100.0 * g_it_late[k] / g_it_n[k], g_it_late[k], g_it_n[k]);
@@ -655,6 +687,9 @@ static int ext_scan(pid_t pid, FILE *f) {
 #include "pairinject.h"   /* tools/fsr: FSR_CAP=pair, the injector's side of the list stamp */
 #endif
 static int lsfg_rebuild(pid_t pid, FILE *f, struct mh_state *s) {
+#if defined(LPZ_FSR) && defined(FSR_LEAN)
+  fsr_lean_discontinuity();
+#endif
   uint64_t tbl_bytes = 2ULL * LP_NVAR * g_lp->npasses * (uint64_t)g_lp->table_sz;
   uint8_t *tables = calloc(1, tbl_bytes), *streams = calloc(1, 8 * MH_STREAM_SLOT);
   if (!tables || !streams) { free(tables); free(streams); return 0; }
@@ -782,6 +817,62 @@ static void record(pid_t pid, FILE *f, struct mh_state *s) {
   notify(FG_NAME ": recording finished");
 }
 /* GPU time of our list (GPU clock written at the start, before the assembly and at the end) */
+#if defined(LPZ_FSR) && defined(FSR_LEAN)
+static struct { uint64_t n, sum, max, cmp_sum, per_sum, per_n; } g_ts_mode[2];
+static uint64_t g_ts_last0;
+static int g_ts_last_mode = -1;
+
+static int fsr_lean_gpu_ready(pid_t pid, const struct mh_state *s) {
+  if (g_fsr_lean_live > FSR_LIST_LEAN) return 0;
+  if (!g_fsr_lean_gpu_pending) return 1;
+  if (g_fsr_lean_gpu_after == UINT64_MAX) g_fsr_lean_gpu_after = s->gen_frames;
+#ifdef FSR_PAIR_SLOT
+  /* The GPU stamps once per FT list, after its start clock. Until the stamp passes the CPU count
+   * read after the transfer, completions can still belong to lists copied in the old mode. */
+  uint32_t stamped;
+  uint64_t addr = s->va + g_lp->off_const + 48ull * FSR_PAIR_SLOT;
+  if (fsr_copyout(pid, addr, &stamped, sizeof stamped) ||
+      (int32_t)(stamped - (uint32_t)g_fsr_lean_gpu_after) <= 0) return 0;
+#else
+  /* Without a list stamp, allow the queued work to drain across a handover. */
+  if (s->gen_frames <= g_fsr_lean_gpu_after + 2 || fsr_lean_now_ms() - g_fsr_lean_gpu_since < FSR_LEAN_GAP_MS) return 0;
+#endif
+  g_fsr_lean_gpu_pending = 0;
+  return 1;
+}
+
+static void gpu_time_sample(pid_t pid, struct mh_state *s) {
+  if (!fsr_lean_gpu_ready(pid, s)) { g_ts_last_mode = -1; return; }
+  uint64_t v[3], again, addr = s->va + g_lp->off_mark + 0x200;
+  if (fsr_copyout(pid, addr, v, sizeof v) || !v[0] || v[0] == g_ts_last0 || v[2] <= v[0] ||
+      v[2] - v[0] > 100000000ULL || fsr_copyout(pid, addr, &again, sizeof again) || again != v[0]) return;
+  int mode = g_fsr_lean_live;
+  typeof(g_ts_mode[0]) *a = &g_ts_mode[mode];
+  if (g_ts_last_mode == mode && v[0] > g_ts_last0 && v[0] - g_ts_last0 < 10000000ULL) {
+    a->per_sum += v[0] - g_ts_last0;
+    a->per_n++;
+  }
+  g_ts_last0 = v[0];
+  g_ts_last_mode = mode;
+  uint64_t d = v[2] - v[0];
+  a->n++;
+  a->sum += d;
+  if (d > a->max) a->max = d;
+  if (v[1] > v[0] && v[1] < v[2]) a->cmp_sum += v[2] - v[1];
+}
+
+static void gpu_time_report(FILE *f) {
+  for (int k = 0; k < 2; k++) {
+    const typeof(g_ts_mode[0]) *a = &g_ts_mode[k];
+    if (!a->n) continue;
+    double per = a->per_n ? (double)a->per_sum / a->per_n / 100000.0 : 0;
+    fprintf(f, "GPU our list: %s, mean %.2f ms, max %.2f ms, part with vectors (+counter) %.2f ms "
+            "(%lu frames; interval between frames %.1f ms at 100 MHz)\n", FSR_LEAN_MODE_NAMES[k],
+            a->sum / (double)a->n / 100000.0, a->max / 100000.0, a->cmp_sum / (double)a->n / 100000.0, a->n, per);
+  }
+  memset(g_ts_mode, 0, sizeof g_ts_mode);
+}
+#else
 static uint64_t g_ts_last0, g_ts_n, g_ts_sum, g_ts_max, g_ts_cmp_sum, g_ts_per_sum, g_ts_per_n;
 static void gpu_time_sample(pid_t pid, struct mh_state *s) {
   uint64_t v[3]; if (kernel_proc_copyout(pid, s->va + g_lp->off_mark + 0x200, v, sizeof v)) return;
@@ -795,19 +886,16 @@ static void gpu_time_report(FILE *f) {
   if (!g_ts_n) return;
   /* clock: assumes 100 MHz; checks it by the interval between frames (should come to ~33.3 ms) */
   double per = g_ts_per_n ? (double)g_ts_per_sum / g_ts_per_n / 100000.0 : 0;
-  fprintf(f, "GPU our list: "
-#if defined(LPZ_FSR) && defined(FSR_LEAN)
-          "%s, "
-#endif
-          "mean %.2f ms, max %.2f ms, part with vectors (+counter) %.2f ms (%lu frames; interval between frames %.1f ms at 100 MHz)\n",
-#if defined(LPZ_FSR) && defined(FSR_LEAN)
-          fsr_lean_mode_name(),
-#endif
+  fprintf(f, "GPU our list: mean %.2f ms, max %.2f ms, part with vectors (+counter) %.2f ms (%lu frames; interval between frames %.1f ms at 100 MHz)\n",
           g_ts_sum / (double)g_ts_n / 100000.0, g_ts_max / 100000.0, g_ts_cmp_sum / (double)g_ts_n / 100000.0, g_ts_n, per);
   g_ts_n = g_ts_sum = g_ts_max = g_ts_cmp_sum = g_ts_per_sum = g_ts_per_n = 0;
 }
+#endif
 /* mode change with the game running: the routine in the game tears down (frees the memory), then allocates the other mode's size */
 static int pipe_switch(pid_t pid, FILE *f, struct mh_state *s, uint32_t kind) {
+#if defined(LPZ_FSR) && defined(FSR_LEAN)
+  fsr_lean_discontinuity();
+#endif
 #define SETF(field, val) do { __typeof__(s->field) _v = (val); kernel_proc_copyin(pid, &_v, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, field), sizeof _v); } while (0)
   fprintf(f, "mode switch -> %s %d%%\n", kind ? "LSFG" : "MihawkGen", kind ? LP_PIPES[kind - 1]->flow_pct : 0);
   SETF(req_stop, 1);
@@ -840,6 +928,9 @@ static int pipe_switch(pid_t pid, FILE *f, struct mh_state *s, uint32_t kind) {
  * /data/lpz/fsr_rate_stuck makes the state on purpose, as a test: frame generation off until the routine has set
  * 30 Hz, then on again with rate_mode saying 60 (both fields in one write, so no flip sees one without the other). */
 static int g_rate_n, g_rate_t = -1000, g_rate_row, g_rate_check = -1;
+#ifdef FSR_LEAN
+static uint64_t g_fsr_lean_rate_until;
+#endif
 static int g_rate_owed;   /* the test's last write was refused (the game stopped or began closing in it): due when it runs */
 static uint32_t g_rate_ring;
 static double fsr_rate_pace(const struct mh_state *s, int *two) {   /* mean of the last 16 intervals in ms; *two: all 60 to 73 ms and two flips */
@@ -861,10 +952,26 @@ static void fsr_rate_tick(pid_t pid, FILE *f, struct mh_state *s, int t) {
     if (!kernel_proc_copyin(pid, v, at_fg, 8)) { g_rate_owed = 0; fprintf(f, "flip rate: test: frame generation on again at t=%d, rate_mode 1\n", t); }
     return;
   }
+#ifdef FSR_LEAN
+  if (!g_tsc_mhz) {
+    struct timespec a, b;
+    clock_gettime(CLOCK_MONOTONIC, &a);
+    uint64_t start = rd_tsc();
+    usleep(200000);
+    uint64_t elapsed = rd_tsc() - start;
+    clock_gettime(CLOCK_MONOTONIC, &b);
+    g_tsc_mhz = elapsed / ((b.tv_sec - a.tv_sec) * 1e6 + (b.tv_nsec - a.tv_nsec) / 1e3);
+  }
+#else
   if (!g_tsc_mhz) { uint64_t a = rd_tsc(); usleep(200000); g_tsc_mhz = (rd_tsc() - a) / 200000.0; }
+#endif
   if (!access("/data/lpz/fsr_rate_stuck", F_OK)) {
     remove("/data/lpz/fsr_rate_stuck");
     if (s->fg_on && s->rate_mode == 1 && !g_menu_open) {
+#ifdef FSR_LEAN
+      fsr_lean_discontinuity();
+      g_fsr_lean_rate_until = fsr_lean_now_ms() + 3000;
+#endif
       int32_t v[2] = {0, 0}, ms = 0;
       kernel_proc_copyin(pid, v, at_fg, 4);                                    /* frame generation off: the routine sets 30 Hz */
       for (; ms < 1000 && !lpz_game_held(pid); ms += 10) { usleep(10000); kernel_proc_copyout(pid, at_rate, &v[1], 4); if (v[1] == 2) break; }
@@ -886,9 +993,86 @@ static void fsr_rate_tick(pid_t pid, FILE *f, struct mh_state *s, int t) {
   if (!two || t - g_rate_t < (g_rate_row >= 3 ? 60 : 5)) return;
   int32_t zero = 0;
   if (kernel_proc_copyin(pid, &zero, at_rate, 4)) return;                     /* refused: the game is stopped or closing */
+#ifdef FSR_LEAN
+  fsr_lean_discontinuity();
+#endif
   g_rate_n++; g_rate_t = t; g_rate_check = t + 3; g_rate_ring = s->ring_i;
   fprintf(f, "flip rate: t=%d: 16 submissions %.1f ms apart, two flips each, with frame generation on: a flip takes two refreshes; 60 Hz asked again (time %d)%s\n", t, ms, g_rate_n,
           g_rate_hooked ? "; the flip-rate hook is installed, so the rate changed some other way" : "");
+}
+#endif
+#if defined(LPZ_FSR) && defined(FSR_LEAN) && defined(AUTO)
+static int fsr_lean_eligible(const struct mh_state *s, uint64_t now) {
+#if defined(FSR_HOOK_COPY) && defined(FSR_CP_FEED) && defined(FSR_CP_SELFARM) && defined(FSR_CP_CLEAR)
+  return fsr_lean_is_ft(s) && s->fg_on && !s->cap_req && !g_menu_open && s->rate_mode == 1 &&
+         g_rate_check < 0 && !g_rate_owed && now >= g_fsr_lean_rate_until &&
+         (g_ca.st == FSR_CA_ARMED || g_ca.st == FSR_CA_HEALTHY) && g_fsr_lean_fresh_ms &&
+         now - g_fsr_lean_fresh_ms < FSR_LEAN_GAP_MS;
+#else
+  (void)s; (void)now;
+  return 0;
+#endif
+}
+
+static void fsr_lean_sample(pid_t pid, FILE *f, int t, uint64_t now) {
+  static uint64_t poll, last_sample, old_va;
+  static uint32_t next;
+  static int old_on = -1, old_eligible;
+  if (now - poll < FSR_LEAN_POLL_MS) return;
+  poll = now;
+  if (!g_tsc_mhz) return;
+  struct mh_state s;
+  uint32_t again;
+  _Static_assert(sizeof s.ring / sizeof s.ring[0] == FSR_LEAN_RING_SIZE, "flip ring capacity");
+  if (fsr_copyout(pid, MH_STATE_ADDR, &s, sizeof s) ||
+      fsr_copyout(pid, MH_STATE_ADDR + offsetof(struct mh_state, ring_i), &again, sizeof again) || again != s.ring_i) return;
+#if defined(FSR_HOOK_COPY) && defined(FSR_CP_FEED) && defined(FSR_CP_CLEAR)
+  static unsigned stale;
+  int new_stale = stale != g_fsr_lean_stale;
+  stale = g_fsr_lean_stale;
+#else
+  int new_stale = 0;
+#endif
+  if (s.stage != 5 || !s.fn_flipstatus) { fsr_lean_discontinuity(); return; }
+  uint32_t end = s.ring_i - 1;    /* mh_flip advances ring_i before it finishes writing the newest entry */
+  int stats = !g_fsr_lean_restore && g_fsr_lean_live <= FSR_LIST_LEAN;
+  int on = s.fg_on != 0, mode = on * 2 + g_fsr_lean_live;
+  int eligible = stats && g_fsr_lean_request == FSR_LEAN_AUTO && fsr_lean_eligible(&s, now);
+  if (g_fsr_lean_ring_reset || old_on != on || old_va != s.va || now - last_sample >= FSR_LEAN_GAP_MS) {
+    fsr_lean_policy_reset(&g_fsr_lean_policy);
+    next = end + 1;              /* leave out the first interval with endpoints across the boundary */
+    g_fsr_lean_ring_reset = 0;
+  }
+  old_on = on; old_va = s.va; last_sample = now;
+  int feed = eligible && old_eligible && !new_stale;
+  old_eligible = eligible;
+  if (!feed) fsr_lean_policy_feed(&g_fsr_lean_policy, now, 0, 0);
+  uint32_t n = fsr_lean_ring_count(end, next);
+  if (!n) {
+    if (end != next && end + 1 != next) {
+      next = end + 1;
+      fsr_lean_policy_reset(&g_fsr_lean_policy);
+    }
+    return;
+  }
+  struct fsr_lean_decision decision = {0};
+  for (; next != end; next++) {
+    uint64_t a = s.ring[(next - 1) & 31].tsc, b = s.ring[next & 31].tsc;
+    double ms = a && b > a ? (b - a) / g_tsc_mhz / 1000.0 : 0;
+    if (!(ms > 0 && ms < FSR_LEAN_GAP_MS)) {
+      fsr_lean_policy_reset(&g_fsr_lean_policy);
+      decision = (struct fsr_lean_decision){0};
+      continue;
+    }
+    if (stats) {
+      g_it_n[mode]++;
+      g_it_sum[mode] += ms;
+      g_it_late[mode] += ms > 34.5;
+      if (ms > g_it_max[mode]) g_it_max[mode] = ms;
+    }
+    if (feed && !decision.reason) decision = fsr_lean_policy_feed(&g_fsr_lean_policy, now, ms, 1);
+  }
+  if (decision.reason) fsr_lean_tick(pid, f, &s, t, decision);
 }
 #endif
 #if defined(LPZ_FSR) && defined(FSR_LPZ13)
@@ -1391,6 +1575,9 @@ int main(void) {
      * What a second's work wrote is on the disk one second later; the lines after the loop go out with fclose. */
     if (g_fsr_blog) f = g_fsr_blog;
 #endif
+#if defined(LPZ_FSR) && defined(FSR_LEAN)
+    fsr_lean_start(f, fsr_lean_now_ms());
+#endif
     for (int t = 0; ; t++) {
 #if defined(LPZ_FSR) && defined(FSR_HOOK_COPY) && defined(FSR_CP_SELFARM)
       fflush(f);
@@ -1399,6 +1586,9 @@ int main(void) {
         usleep(10000);
         if (g_gone_pid == pid) break;                 /* the game is closing: not touched again (LPZ-Framegen c65686d) */
         if (g_game_paused) {                          /* stopped or suspended (rest mode): only its state is asked (6ce95b6) */
+#if defined(LPZ_FSR) && defined(FSR_LEAN)
+          fsr_lean_discontinuity();
+#endif
           int st = lpz_game_state(pid);
           if (st == LPZ_GAME_LEAVING) { g_gone_pid = pid; break; }
           if (st == LPZ_GAME_STOPPED) continue;
@@ -1422,6 +1612,9 @@ int main(void) {
 #endif
 #if defined(LPZ_FSR) && defined(FSR_PROF) && (defined(FSR_LEAN) || (defined(FSR_HOOK_COPY) && defined(FSR_CP_FEED)))
         if (s.stage == 5 && s.pipe_kind == LP_NPIPES && g_lp == &FT) fsr_prof_sample(pid, &s);
+#endif
+#if defined(LPZ_FSR) && defined(FSR_LEAN)
+        fsr_lean_sample(pid, f, t, fsr_lean_now_ms());
 #endif
       }
       if (t % 5 == 4) {                               /* on the disk every 5 s: the last lines survive a kernel panic (LPZ-Framegen 3336d4c, 46b5c67) */
@@ -1486,13 +1679,23 @@ int main(void) {
       lpz_rate_retry(pid, f, t); lpz_rate_report(f, &s, t);   /* the hook: a late install; what the game asked for */
 #endif
       if (t == 30 && g_ib && s.gen_frames + s.solo_frames > 300) { remove("/data/lpz/ib_em_teste"); fprintf(f, "list by pointer: ok\n"); }
-      if (!access("/data/lpz/capturar", F_OK)) { remove("/data/lpz/capturar"); capture(pid, f, &s); RD(); }
+      if (!access("/data/lpz/capturar", F_OK)) {
+#if defined(LPZ_FSR) && defined(FSR_LEAN)
+        fsr_lean_discontinuity();
+#endif
+        remove("/data/lpz/capturar"); capture(pid, f, &s); RD();
+      }
 #if defined(LPZ_FSR) && defined(FSR_HOOK_MEASURE)
       if (!access("/data/lpz/fsr_stream", F_OK)) { remove("/data/lpz/fsr_stream"); fsr_stream(pid, f, &s); RD(); }
 #elif defined(LPZ_FSR) && defined(FSR_HOOK_MARKER)
       if (fsr_marker_poll(pid, f, &s)) RD();
 #elif defined(LPZ_FSR) && defined(FSR_HOOK_COPY)
-      if (fsr_copy_poll(pid, f, &s)) RD();
+      if (fsr_copy_poll(pid, f, &s)) {
+#if defined(LPZ_FSR) && defined(FSR_LEAN)
+        fsr_lean_discontinuity();
+#endif
+        RD();
+      }
 #ifdef FSR_CP_FEED
 #ifdef FSR_CP_SELFARM
       fsr_copy_tick(pid, f, &s, t, !g_guard_on && g_guard_t >= 0); RD();   /* c6: arms the copy by itself (upinject.h) */
@@ -1505,13 +1708,20 @@ int main(void) {
 #if defined(LPZ_FSR) && defined(FSR_PROF) && (defined(FSR_LEAN) || (defined(FSR_HOOK_COPY) && defined(FSR_CP_FEED)))
       if (s.stage == 5 && s.pipe_kind == LP_NPIPES && g_lp == &FT) fsr_prof_tick(f);
 #endif
+      if (!access("/data/lpz/gravar", F_OK)) {
 #if defined(LPZ_FSR) && defined(FSR_LEAN)
-      fsr_lean_tick(pid, f, &s, t);
+        fsr_lean_discontinuity();
 #endif
-      if (!access("/data/lpz/gravar", F_OK)) { remove("/data/lpz/gravar"); record(pid, f, &s); RD(); }
+        remove("/data/lpz/gravar"); record(pid, f, &s); RD();
+      }
       if (t == 20 || (t > 0 && t % 120 == 0)) space_report(f, &s);
 #ifdef LPZ_FSR
-      if (t == 2 || t == 20 || t == 50 || (t > 0 && t % 120 == 0)) { fprintf(f, "t=%d\n", t); fsr_up_watch(pid, f, 700, 1); }
+      if (t == 2 || t == 20 || t == 50 || (t > 0 && t % 120 == 0)) {
+#ifdef FSR_LEAN
+        fsr_lean_discontinuity();
+#endif
+        fprintf(f, "t=%d\n", t); fsr_up_watch(pid, f, 700, 1);
+      }
 #ifdef FSR_DEPTH_HOOK
       if (fsr_depth_tick(pid, f, &s, t)) RD();       /* FSR reads the depth the upscaler is handed (resinject.h) */
 #endif
@@ -1568,6 +1778,11 @@ int main(void) {
       { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);   /* the controller's diagnostic line, when due (padfix.h) */
         lpz_pad_diag_tick(pid, f, t, s.calls, (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000); }
 #endif
+#endif
+#if defined(LPZ_FSR) && defined(FSR_LEAN)
+      fsr_lean_triggers(f, t);
+      fsr_lean_tick(pid, f, &s, t, (struct fsr_lean_decision){0});
+      if (t % 30 == 0) fsr_lean_report(f, t, fsr_lean_now_ms());
 #endif
       if (t % 30 == 0) trip_report(f, t, &s);
       if (t % 30 == 5 && s.pipe_kind >= 1 && g_lp->scr_wave) {    /* the game's scratch register (saved by the list) */

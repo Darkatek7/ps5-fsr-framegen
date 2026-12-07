@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Host test. Uses the same lint_helpers.h and sequence headers as listlint.c. */
 #include <assert.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,71 +18,103 @@ static uint32_t g_disp_fmt = 56;
 #include "lint_helpers.h"
 #include "lsfg_build.h"
 
+enum { SLOT_WORDS = MH_STREAM_SLOT / sizeof(uint32_t), SWITCHES = FSR_LEAN_SLOTS * FSR_LEAN_SWITCHES };
 static struct mh_state state;
-static uint32_t source[8][MH_STREAM_SLOT / 4], on[8][MH_STREAM_SLOT / 4];
-static unsigned writes[FSR_LEAN_SLOTS][FSR_LEAN_SWITCHES], reads;
-static unsigned fail_upload, fail_was, fail_got, after_upload;   /* fail_*: the next n of that kind fail */
-static int upload_ok_before_fail = -1;                       /* >= 0: that many uploads succeed, then one fails */
-static char lean_trigger[128], full_trigger[128];
+static uint32_t lists[8][SLOT_WORDS], expected[8][SLOT_WORDS];
+static unsigned transfers, readbacks;
+static size_t transfer_bytes, transfer_offset;
+static int fail_readback, fail_partial, fail_pending;
+static uint32_t staged[FSR_LEAN_SLOTS * SLOT_WORDS];
+static char lean_trigger[128], full_trigger[128], auto_trigger[128];
+static uint64_t now = 1000;
 
-/* The switches' words; any other address is a fault of leaninject.h */
-static uint32_t *word_at(uint64_t va, unsigned *slot, unsigned *sw) {
-  uint64_t off = va - state.va - state.off_stream;
-  *slot = off / MH_STREAM_SLOT;
-  assert(*slot < FSR_LEAN_SLOTS && off % 4 == 0);
-  for (*sw = 0; *sw < FSR_LEAN_SWITCHES; ++*sw)
-    if (off % MH_STREAM_SLOT == 4u * g_fsr_lean_switch[*slot][*sw].word) break;
-  assert(*sw < FSR_LEAN_SWITCHES);
-  return (uint32_t *)((uint8_t *)source + off);
+static uint64_t fsr_lean_now_ms(void) { return now; }
+
+static int switch_at(size_t offset) {
+  unsigned slot = offset / MH_STREAM_SLOT;
+  if (slot >= FSR_LEAN_SLOTS) return 0;
+  for (unsigned j = 0; j < FSR_LEAN_SWITCHES; j++)
+    if (offset % MH_STREAM_SLOT == 4u * g_fsr_lean_switch[slot][j].word) return 1;
+  return 0;
 }
 
-static int kernel_proc_copyin(pid_t pid, const void *value, uint64_t va, size_t size) {
-  (void)pid; (void)value; (void)va; (void)size;
-  assert(!"leaninject.h writes LPZ's memory only through upload()");
-  return -1;
-}
-
-/* Reads come in pairs per switch: the words before (was) and the read-back after the upload (got) */
-static int kernel_proc_copyout(pid_t pid, uint64_t va, void *value, size_t size) {
-  unsigned slot, sw;
-  assert(pid == 1 && size == 8);
-  uint32_t *w = word_at(va, &slot, &sw);
-  memcpy(value, w, 8);
-  reads++;
-  int was = !after_upload;       /* the read right after an upload is its read-back */
-  after_upload = 0;
-  if (was && fail_was) { fail_was--; ((uint32_t *)value)[1] ^= 1; }
-  if (!was && fail_got) { fail_got--; ((uint32_t *)value)[0] ^= 1u << 16; }
+/* Model the SDK's page-bounded reads and inject a bad readback only after a transfer. */
+static int fsr_copyout(pid_t pid, uint64_t va, void *dst, size_t size) {
+  assert(pid == 1);
+  uint8_t *p = dst;
+  while (size) {
+    size_t n = 0x1000 - (va & 0xfff);
+    if (n > size) n = size;
+    if (va >= MH_STATE_ADDR && va + n <= MH_STATE_ADDR + sizeof state) {
+      memcpy(p, (const uint8_t *)&state + (va - MH_STATE_ADDR), n);
+    } else {
+      uint64_t base = state.va + state.off_stream;
+      assert(va >= base && va + n <= base + sizeof lists);
+      memcpy(p, (const uint8_t *)lists + (va - base), n);
+      if (n == 4 && switch_at(va - base)) {
+        readbacks++;
+        if (fail_readback) {
+          fail_readback = 0;
+          return -1;
+        }
+      }
+    }
+    va += n;
+    p += n;
+    size -= n;
+  }
   return 0;
 }
 
 static int upload(pid_t pid, uint64_t va, const void *src, uint64_t len, FILE *f, const char *what) {
-  unsigned slot, sw;
-  assert(pid == 1 && len == 8 && f && what);
-  uint32_t *w = word_at(va, &slot, &sw);
-  const uint32_t *v = src;
-  assert((v[0] & 0xff00ffffu) == 0xc0001000u && v[1] == 0);
-  assert(((v[0] >> 16) & 0xffu) == 0 || ((v[0] >> 16) & 0xffu) == g_fsr_lean_switch[slot][sw].count);
-  writes[slot][sw]++;
-  after_upload = 1;                  /* the next read of this switch is its read-back */
-  if (fail_upload) { fail_upload--; return -2; }
-  if (upload_ok_before_fail == 0) { upload_ok_before_fail = -1; return -2; }
-  if (upload_ok_before_fail > 0) upload_ok_before_fail--;
-  memcpy(w, v, 8);
+  size_t offset = va - state.va - state.off_stream;
+  const uint32_t *want = src;
+  uint32_t *dst = (uint32_t *)((uint8_t *)lists + offset);
+  assert(pid == 1 && f && what && len <= MH_STG_SIZE && offset + len <= FSR_LEAN_SLOTS * MH_STREAM_SLOT);
+  assert((offset | len) % 8 == 0 && state.copy_seq == state.copy_done);
+  size_t first = 4u * g_fsr_lean_switch[0][0].word;
+  size_t last = (FSR_LEAN_SLOTS - 1) * MH_STREAM_SLOT +
+                4u * (g_fsr_lean_switch[FSR_LEAN_SLOTS - 1][FSR_LEAN_SWITCHES - 1].word + 2);
+  assert(offset == (first & ~(size_t)7) && offset + len == ((last + 7) & ~(size_t)7));
+  unsigned covered = 0;
+  for (size_t i = 0; i < len / 4; i++) {
+    if (switch_at(offset + i * 4)) covered++;
+    else assert(dst[i] == want[i]);
+  }
+  assert(covered == SWITCHES);
+  transfer_offset = offset;
+  transfer_bytes = len;
+  transfers++;
+  state.copy_seq++;
+  if (fail_pending) {
+    fail_pending = 0;
+    memcpy(staged, src, len);
+    return -2;
+  }
+  state.copy_done = state.copy_seq;
+  if (fail_partial) {
+    fail_partial = 0;
+    memcpy(dst, src, len / 2);
+    return -2;
+  }
+  memcpy(dst, src, len);
   return 0;
 }
 
 #define FSR_LEAN_TRIGGER lean_trigger
 #define FSR_FULL_TRIGGER full_trigger
+#define FSR_LEAN_AUTO_TRIGGER auto_trigger
 #include "leaninject.h"
 
-static void build_lists(uint32_t stream[8][MH_STREAM_SLOT / 4]) {
-  memset(stream, 0, sizeof source);
+static void build_lists(uint32_t stream[8][SLOT_WORDS]) {
+  memset(stream, 0, sizeof lists);
   for (int slot = 0; slot < 8; slot++) {
-    uint32_t ovn, ov[3], cap[2];
+    uint32_t ovn, ov[3] = {0}, cap[2];
     int solo = slot >= FSR_LEAN_SLOTS;
     state.slot_words[slot] = lp_build_stream(stream[slot], solo ? slot - 6 : slot / LP_NVAR,
                                              solo ? 0 : slot % LP_NVAR, solo, ov, &ovn, cap);
+    memcpy(state.slot_ov[slot], ov, sizeof ov);
+    memcpy(state.slot_cap[slot], cap, sizeof cap);
   }
 }
 
@@ -90,94 +123,191 @@ static void touch(const char *file) {
   assert(f && fclose(f) == 0);
 }
 
-static unsigned total_writes(void) {
-  unsigned n = 0;
-  for (unsigned s = 0; s < FSR_LEAN_SLOTS; s++)
-    for (unsigned i = 0; i < FSR_LEAN_SWITCHES; i++) n += writes[s][i];
-  return n;
-}
-
-/* copies: how often each switch is written in this tick (0: nothing to do, 1: a clean toggle) */
-static void tick(FILE *log, int copies) {
+static void tick(FILE *log, unsigned copies) {
   struct mh_state before = state;
-  memset(writes, 0, sizeof writes);
-  reads = 0; after_upload = 0;
-  fsr_lean_tick(1, log, &state, 42);
+  transfers = readbacks = 0;
+  now += 1000;
+  fsr_lean_triggers(log, 42);
+  fsr_lean_tick(1, log, &before, 42, (struct fsr_lean_decision){0});
+  assert(transfers == copies);
+  before.copy_seq = state.copy_seq;
+  before.copy_done = state.copy_done;
   assert(memcmp(&before, &state, sizeof state) == 0);
-  assert(access(lean_trigger, F_OK) != 0 && access(full_trigger, F_OK) != 0);
-  if (copies < 0) return;        /* a fault: the caller checks the outcome */
-  assert(reads == 2u * copies * FSR_LEAN_SLOTS * FSR_LEAN_SWITCHES);
-  for (unsigned s = 0; s < FSR_LEAN_SLOTS; s++)
-    for (unsigned i = 0; i < FSR_LEAN_SWITCHES; i++) assert(writes[s][i] == (unsigned)copies);
+  assert(access(lean_trigger, F_OK) != 0 && access(full_trigger, F_OK) != 0 && access(auto_trigger, F_OK) != 0);
 }
 
-static void test(FILE *log) {
-  state.va = g_va = 0x202200000ull;
-  state.off_stream = g_lp->off_stream;
-  state.stage = 5;
-  state.hist = 17;
-  g_fsr_lean_mode = 0; g_fsr_lean_restore = 0;
-  build_lists(source);
-  assert(!g_fsr_lean_mode);
+static void test_transfer(FILE *log) {
+  state = (struct mh_state){.magic = MH_MAGIC, .va = 0x202200000ull, .stage = 5, .hist = 17,
+                            .nvar = LP_NVAR, .solo0 = 6, .pipe_kind = LP_NPIPES, .size = g_lp->total,
+                            .off_stream = g_lp->off_stream};
+  g_va = state.va;
+  g_fsr_lean_mode = 0;
+  g_fsr_lean_live = FSR_LIST_FULL;
+  g_fsr_lean_request = FSR_LEAN_AUTO;
+  fsr_lean_start(log, now);
+  build_lists(lists);
   tick(log, 0);
+
   touch(lean_trigger);
   tick(log, 1);
-  assert(g_fsr_lean_mode);
-  build_lists(on);               /* a rebuild in lean mode gives the same words as the switched lists */
-  assert(memcmp(source, on, sizeof source) == 0);
-  for (unsigned s = 0; s < FSR_LEAN_SLOTS; s++)
-    for (unsigned i = 0; i < FSR_LEAN_SWITCHES; i++) {
-      uint32_t word = g_fsr_lean_switch[s][i].word, count = g_fsr_lean_switch[s][i].count;
-      assert(count > 1 && count <= 255 && on[s][word] == (0xc0001000u | (count << 16)) && on[s][word + 1] == 0);
-    }
-  touch(lean_trigger);
+  assert(g_fsr_lean_mode && readbacks == SWITCHES);
+  assert(g_fsr_lean_request == FSR_LEAN_FORCE_LEAN);
   tick(log, 0);
-  touch(full_trigger);
-  tick(log, 1);
-  assert(!g_fsr_lean_mode);
-  build_lists(on);
-  assert(memcmp(source, on, sizeof source) == 0);
+  build_lists(expected);
+  assert(memcmp(lists, expected, sizeof lists) == 0);
+  printf("test-leaninject: one %zu-byte transfer at offset %#zx, %u headers verified\n",
+         transfer_bytes, transfer_offset, (unsigned)SWITCHES);
+
   touch(lean_trigger);
-  tick(log, 1);
+  touch(auto_trigger);
+  tick(log, 0);
+  assert(g_fsr_lean_request == FSR_LEAN_FORCE_LEAN);
   touch(lean_trigger);
   touch(full_trigger);
-  tick(log, 1);                  /* both: full wins */
-  assert(!g_fsr_lean_mode && memcmp(source, on, sizeof source) == 0);
-  /* a wrong read-back: everything back to full */
-  fail_got = 1;
+  touch(auto_trigger);
+  tick(log, 1);
+  assert(g_fsr_lean_request == FSR_LEAN_FORCE_FULL && !g_fsr_lean_mode);
+  touch(auto_trigger);
+  tick(log, 0);
+  assert(g_fsr_lean_request == FSR_LEAN_AUTO);
+  build_lists(expected);
+  assert(memcmp(lists, expected, sizeof lists) == 0);
+
+  unsigned sw = g_fsr_lean_switch[1][0].word;
+  uint32_t original = lists[1][sw];
+  lists[1][sw] ^= 0x00100000;           /* a foreign NOP count */
   touch(lean_trigger);
-  tick(log, -1);
-  assert(!g_fsr_lean_mode && !g_fsr_lean_restore && memcmp(source, on, sizeof source) == 0);
-  assert(total_writes() == 2u * FSR_LEAN_SLOTS * FSR_LEAN_SWITCHES);
-  /* the words before a write are not a switch: that one is left alone, the rest back to full */
-  fail_was = 1;
+  tick(log, 0);
+  assert(lists[1][sw] != original && g_fsr_lean_live == FSR_LIST_UNKNOWN);
+  lists[1][sw] = original;
+  lists[2][sw + 1] ^= 1;               /* a drifted NOP body */
   touch(lean_trigger);
-  tick(log, -1);
-  assert(!g_fsr_lean_mode && !g_fsr_lean_restore && memcmp(source, on, sizeof source) == 0);
-  assert(writes[0][0] == 1 && total_writes() == 2u * FSR_LEAN_SLOTS * FSR_LEAN_SWITCHES - 1);
-  /* a foreign word where a switch should be is never written */
-  uint32_t keep = source[1][g_fsr_lean_switch[1][0].word + 1];
-  source[1][g_fsr_lean_switch[1][0].word + 1] = 0x12345678u;
+  tick(log, 0);
+  assert(!g_fsr_lean_mode && g_fsr_lean_live == FSR_LIST_FULL);
+  lists[2][sw + 1] ^= 1;
+  lists[3][0] ^= 1;                    /* outside the transfer's switches */
   touch(lean_trigger);
-  tick(log, -1);
-  assert(writes[1][0] == 0 && source[1][g_fsr_lean_switch[1][0].word + 1] == 0x12345678u && !g_fsr_lean_mode);
-  source[1][g_fsr_lean_switch[1][0].word + 1] = keep;
-  assert(memcmp(source, on, sizeof source) == 0);
-  /* the routine takes no copy: the first failure ends the writes (no 2-s wait per switch), the rollback too */
-  fail_upload = 2;
+  tick(log, 0);
+  assert(lists[3][0] != expected[3][0]);
+  lists[3][0] ^= 1;
+  lists[4][SLOT_WORDS - 1] = 1;         /* padding the transfer would overwrite */
   touch(lean_trigger);
-  tick(log, -1);
-  assert(total_writes() == 2 && !g_fsr_lean_mode && g_fsr_lean_restore);
-  assert(memcmp(source, on, sizeof source) == 0);
-  tick(log, 1);                  /* the rollback retried on the next tick */
-  assert(!g_fsr_lean_restore && !g_fsr_lean_mode && memcmp(source, on, sizeof source) == 0);
-  /* a failure after some switches went lean: the rollback brings every one back */
-  upload_ok_before_fail = FSR_LEAN_SLOTS * FSR_LEAN_SWITCHES / 2;
+  tick(log, 0);
+  assert(lists[4][SLOT_WORDS - 1] == 1);
+  lists[4][SLOT_WORDS - 1] = 0;
+  uint32_t *metadata[] = {state.slot_words, state.slot_ov[0], state.slot_rc, state.slot_cap[0]};
+  for (unsigned i = 0; i < sizeof metadata / sizeof metadata[0]; i++) {
+    *metadata[i] ^= 1;                 /* no change to GPU words */
+    touch(lean_trigger);
+    tick(log, 0);
+    *metadata[i] ^= 1;
+  }
+
+  fail_readback = 1;
   touch(lean_trigger);
-  tick(log, -1);
-  assert(upload_ok_before_fail < 0 && !g_fsr_lean_mode && !g_fsr_lean_restore);
-  assert(total_writes() == FSR_LEAN_SLOTS * FSR_LEAN_SWITCHES / 2 + 1 + FSR_LEAN_SLOTS * FSR_LEAN_SWITCHES);
-  assert(memcmp(source, on, sizeof source) == 0);
+  tick(log, 2);
+  assert(!g_fsr_lean_mode && !g_fsr_lean_restore && memcmp(lists, expected, sizeof lists) == 0);
+  fail_partial = 1;
+  touch(lean_trigger);
+  tick(log, 2);
+  assert(!g_fsr_lean_restore && memcmp(lists, expected, sizeof lists) == 0);
+  fail_pending = 1;
+  touch(lean_trigger);
+  tick(log, 1);
+  assert(g_fsr_lean_restore && g_fsr_lean_live == FSR_LIST_UNKNOWN);
+  tick(log, 0);                       /* the staging area still belongs to the first transfer */
+  assert(g_fsr_lean_restore);
+  memcpy((uint8_t *)lists + transfer_offset, staged, transfer_bytes);
+  state.copy_done = state.copy_seq;
+  tick(log, 1);
+  assert(!g_fsr_lean_mode && !g_fsr_lean_restore && memcmp(lists, expected, sizeof lists) == 0);
+  /* A policy decision uses the same transfer as a manual request. */
+  touch(auto_trigger);
+  tick(log, 0);
+  struct fsr_lean_decision decision = {0};
+  for (unsigned i = 0; i < 56; i++) {
+    now += 36;
+    decision = fsr_lean_policy_feed(&g_fsr_lean_policy, now, 36, 1);
+    assert((decision.reason == FSR_LEAN_HEAVY) == (i == 55));
+  }
+  fsr_lean_tick(1, log, &state, 59, decision);
+  assert(transfers == 1 && g_fsr_lean_mode && g_fsr_lean_request == FSR_LEAN_AUTO);
+  fsr_lean_report(log, 60, now);
+}
+
+struct simulation { struct fsr_lean_policy p; uint64_t us; unsigned changes; };
+
+static enum fsr_lean_reason interval(struct simulation *s, unsigned us, int eligible) {
+  s->us += us;
+  struct fsr_lean_decision d = fsr_lean_policy_feed(&s->p, s->us / 1000, us / 1000.0, eligible);
+  if (d.reason) {
+    assert(d.means[0] > 0 && d.means[1] > 0);
+    if (d.reason == FSR_LEAN_TRIAL) assert(d.means[2] <= FSR_LEAN_LIGHT_MS);
+    fsr_lean_policy_change(&s->p, d.reason != FSR_LEAN_TRIAL, s->us / 1000, d.reason);
+    s->changes++;
+  }
+  return d.reason;
+}
+
+static void intervals(struct simulation *s, unsigned n, unsigned us, int eligible) {
+  for (unsigned i = 0; i < n; i++) assert(!interval(s, us, eligible));
+}
+
+static void test_policy(void) {
+  struct simulation s = {.p.hold_s = FSR_LEAN_HOLD_S};
+  intervals(&s, 1798, 33300, 1);          /* steady 30 Hz */
+  intervals(&s, 55, 36000, 1);
+  assert(interval(&s, 36000, 1) == FSR_LEAN_HEAVY);
+  uint64_t lean_at = s.us;
+
+  intervals(&s, 896, 36000, 1);           /* still late in lean: no trial, even after H */
+  intervals(&s, 92, 33300, 1);            /* 3 consecutive 31-interval light windows */
+  assert(interval(&s, 33300, 1) == FSR_LEAN_TRIAL);
+  assert(s.us >= lean_at + 20000000);
+  intervals(&s, 1953, 33300, 1);          /* the trial passes */
+  assert(!s.p.lean && s.changes == 2 && s.p.hold_s == 20);
+
+  intervals(&s, 55, 36000, 1);
+  assert(interval(&s, 36000, 1) == FSR_LEAN_HEAVY);
+  const unsigned holds[] = {20, 40, 80, 160, 160};
+  for (unsigned i = 0; i + 1 < sizeof holds / sizeof holds[0]; i++) {
+    assert(s.p.hold_s == holds[i]);
+    uint64_t start = s.us;
+    while (s.us + 33300 < start + holds[i] * 1000000ull) assert(!interval(&s, 33300, 1));
+    enum fsr_lean_reason reason;
+    do { reason = interval(&s, 33300, 1); } while (!reason && s.us < start + (holds[i] + 2) * 1000000ull);
+    assert(reason == FSR_LEAN_TRIAL);
+    intervals(&s, 55, 36000, 1);
+    assert(interval(&s, 36000, 1) == FSR_LEAN_TRIAL_FAILED && s.p.hold_s == holds[i + 1]);
+  }
+  for (unsigned i = 0; i < 10; i++) {     /* alternating good and bad seconds stay lean */
+    intervals(&s, 31, 33300, 1);
+    intervals(&s, 28, 36000, 1);
+  }
+  while (!interval(&s, 33300, 1)) assert(s.us / 1000 - s.p.since <= 162000);
+  assert(!s.p.lean);
+  intervals(&s, 1802, 33300, 1);
+  assert(s.p.hold_s == 20);
+  assert(s.changes == 12);
+
+  s = (struct simulation){.p.hold_s = FSR_LEAN_HOLD_S};
+  for (unsigned i = 0; i < 40; i++) {      /* alternating windows never enter lean */
+    intervals(&s, 28, 36000, 1);
+    intervals(&s, 31, 33300, 1);
+  }
+  intervals(&s, 55, 36000, 1);
+  intervals(&s, 300, 36000, 0);            /* menu/capture/recovery resets the partial window and streak */
+  intervals(&s, 55, 36000, 1);
+  intervals(&s, 1, 200000, 1);            /* gap resets them again */
+  intervals(&s, 1, 0, 1);                 /* duplicate/non-increasing timestamps */
+  intervals(&s, 60, 66667, 1);            /* too few intervals per window */
+  intervals(&s, 55, 36000, 1);
+  assert(interval(&s, 36000, 1) == FSR_LEAN_HEAVY);
+  assert(s.changes == 1);
+  assert(fsr_lean_ring_count(3, UINT32_MAX - 2) == 6);
+  assert(fsr_lean_ring_count(10, 10) == 0 && fsr_lean_ring_count(10, 11) == 0);
+  assert(fsr_lean_ring_count(40, 10) == 30 && fsr_lean_ring_count(41, 10) == 0);
+  puts("test-leaninject: steady, heavy, hold, passing trial, capped backoff, oscillation, ineligibility, gaps and wrap passed");
 }
 
 int main(void) {
@@ -185,23 +315,20 @@ int main(void) {
   assert(mkdtemp(dir));
   snprintf(lean_trigger, sizeof lean_trigger, "%s/fsr_lean", dir);
   snprintf(full_trigger, sizeof full_trigger, "%s/fsr_full", dir);
+  snprintf(auto_trigger, sizeof auto_trigger, "%s/fsr_lean_auto", dir);
   FILE *log = tmpfile();
   assert(log);
   g_lp = &FT;
 #ifdef FSR_RES_TOGGLE
   assert(lp_ft_select(60));
 #endif
-  test(log);
+  test_transfer(log);
 #ifdef FSR_RES_TOGGLE
   assert(lp_ft_select(50));
-  test(log);
+  test_transfer(log);
 #endif
-  rewind(log);
-  char line[256];
-  while (fgets(line, sizeof line, log)) fputs(line, stdout);
   fclose(log);
   assert(rmdir(dir) == 0);
-  printf("test-leaninject: %zu switch bytes per toggle, trigger, rollback and rebuild checks passed\n",
-         FSR_LEAN_SLOTS * FSR_LEAN_SWITCHES);
+  test_policy();
   return 0;
 }

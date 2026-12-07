@@ -7094,3 +7094,53 @@ profiles while driving read 7.22 and 6.01 ms. The game's 30-s windows with no to
 The route varies more than the effect: adjacent phases differ by -0.5 to +4.5 ms. The 1.2 ms cut reaches the game's frame
 time, at about its own size; these windows cannot tell 70% from 100%. That differs from run 87's flow-off reading. Lean
 alone still misses 33.7 ms in heavy stretches (36.4 and 36.6).
+
+## The automatic lean policy (int34)
+
+int34 uses v1.1.1 with `FSR_PLACEGATE=1 FSR_PERF4=1 FSR_LEAN=1`. int34p adds `FSR_PROF=1` for the
+drive. Both start in auto with full lists. The outer tick consumes `/data/lpz/fsr_full`, `/data/lpz/fsr_lean`
+and `/data/lpz/fsr_lean_auto` in that priority order. A force request suspends automatic decisions until auto
+is selected again.
+
+The injector polls the 32-entry flip ring about every 50 ms. It checks the cursor around the snapshot,
+leaves out the entry the flip hook may still be writing and deduplicates by the unsigned cursor. Game
+submission intervals come from the ring's TSC timestamps. A policy window spans at least one second of
+intervals strictly between 0 and 200 ms, with a minimum of 20 intervals. Only frame generation with the
+FT lists, an armed or healthy copy, and fresh list records can contribute. A stale list, pause, copy
+watch or ladder, capture, rebuild, rate recovery, or ring gap clears the window and its consecutive
+window count. A change of frame generation or list mode also drops the boundary interval.
+
+- In full, two consecutive means at or above 34.2 ms enter lean.
+- In lean, hold for at least 20 s initially. With the last three means at or below 33.8 ms, try full
+  once the hold has elapsed. Sustained slow submissions in lean keep it there.
+- A full trial fails on two consecutive means at or above 34.2 ms in its first 6 s. Return to lean and
+  double the hold, up to 160 s. After 60 s in full, the hold returns to 20 s.
+
+The policy uses the window means. A log line at each transition gives the reason and the means behind
+an automatic decision. The 30-s game time report splits by frame generation on/off and full/lean. The
+10-s GPU list report splits by full/lean. The pair stamp counts completed GPU lists against the submission
+count read after a toggle, so samples awaiting a confirmed handover are left out. The 30-s lean summary gives
+the policy, elapsed time in each mode, transitions this period and total, and the current hold. The profile's
+full/lean/partial list count remains available with its per-pass timings.
+
+One transfer covers the switches, from the first switch in slot 0 to the last switch in slot 5, rounded
+outward to eight bytes. The injector rebuilds all six FT slots in the requested mode with `lp_build_stream`.
+It compares slot lengths and overlay, RCAS and capture offsets with the live metadata, and reads every
+word of the six slots in page-bounded requests. A switch header may have either of this build's two counts.
+All other words, including padding between lists, must compare exactly. A mismatch refuses the transfer.
+`mh_copy` takes the whole region before `mh_flip` copies a list, so each submitted list uses one mode and
+`hist` keeps advancing normally. The region is 164,328 bytes in int34 and 164,424 bytes in int34p at both
+render sizes, within the 1 MiB staging area. A successful transfer reads back all twelve headers. If the
+write or readback fails, a checked transfer restores full. If the first request is still pending, its staging
+bytes stay in place until the flip hook acknowledges it. A failed manual request can be issued again.
+
+`test-leaninject.c` exercises both builds at 60% and 50%. It checks one aligned upload, identical
+non-switch words, header readback, refusal on foreign or drifted words and metadata, rollback after
+partial writes or a bad readback, deferred rollback while a transfer is pending, and trigger priority.
+Synthetic intervals cover steady 33.3 ms, a heavy stretch, a passing trial, repeated failures through
+20/40/80/160 s, oscillating load, ineligible periods, gaps, cursor wrap and overrun, undersampled
+windows, and lean that stays late. The listlint dumps match int33 and int33p word for word, including
+the lists and tables at both render sizes. Both standalone sequences catch all 30 injected faults,
+and each selected sequence passes its 48 FT switch and capture replays.
+
+Not run on the console.

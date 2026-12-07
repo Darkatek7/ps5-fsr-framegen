@@ -261,13 +261,14 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   equal and every block read is marked. The lab drives mark 16 to 64% at both sizes. The model, from run 96's profiles, puts
   the gate while driving between about 0.25 ms saved and 0.4 ms lost; the need pass's cost while driving is not measured. So
   it may lengthen the list. int32gp against int32p decides (passes 90 to 94 against 90 to 92); "On v1.1.1" there.
-  - `FSR_LEAN=1` (int33 and int33p; on the console in run 106: lean took the list from 6.85 to 5.68 ms while driving and the
-    game from 36.6 to 34.9 ms a frame, the route's spread about as large) measures the pixel-light and place passes at 60% and 50%. The injector
-    consumes `/data/lpz/fsr_lean` and `/data/lpz/fsr_full` (full wins) and changes the count (byte 2) of a PM4 NOP header
-    before each group in the six FT lists, through the transfer area (`upload()`), so the routine in the game writes it
-    before it copies a list. Each group ends with an
-    unconditional barrier. Requires `FSR_SEQ=fg FSR_BARRIER=lean FSR_PXLIGHT=1 FSR_PLACE=1`. See "A lean list
-    switched by one byte (FSR_LEAN=1)" in stream-measure.md.
+  - `FSR_LEAN=1` switches off the pixel-light and place passes at 60% and 50%. In int33p (run 106, driving),
+    lean took the list from 6.85 to 5.68 ms and the game from 36.6 to 34.9 ms a frame. int34 and int34p start full with
+    automatic selection based on fresh game submission intervals. `/data/lpz/fsr_lean` and `/data/lpz/fsr_full` force a
+    mode until `/data/lpz/fsr_lean_auto` restores auto. The injector compares the six rebuilt FT lists and their metadata
+    to the live lists, uploads all twelve NOP switches in one transfer, and reads back the headers. The flip hook finishes
+    the transfer before it copies a list. Game and GPU times are reported per mode. Requires `FSR_SEQ=fg FSR_BARRIER=lean
+    FSR_PXLIGHT=1 FSR_PLACE=1`. See "The automatic lean policy (int34)" in stream-measure.md for thresholds, backoff and
+    host tests. int34 and int34p have yet to run on the console.
   `FSR_STILLLAND=1`, `2` or `3` (with `FSR_STILLFIELD=1`; 2026-12-04; int24 on the console in run 97, the owner driving):
   `ffx-stillland.patch` on top of `ffx-stillfield.patch`, against the followed vehicle's plate whose lower edge a fast turn
   draws stepped, with a block of another shade below. `FSR_STILLFIELD`'s still test looks at the target texel, where in a
