@@ -59,6 +59,7 @@ union, STRADDLE_PATCH below): int24's fi_interpolate and mask with the straddle 
 moved test on the larger side (FFX_FRAMEINTERPOLATION_STRADDLE_MOVED 3); its mask is FSR_STRADDLE=1's.
 "fihflightzscst2uim", "fihmflightzscst2uim" (and the fault "fihmflightzscst2uimk") are FSR_UIMOTION=1's fi_interpolate on top
 of those (ffx-uimotion.patch), <pass>..._straddle2_uim; "hcui" builds only tools/fsr/ui_motion.comp's kernels.
+"fihflightzscst2uimp4" is FSR_PERF4=1's console interpolation kernel, <pass>..._straddle2_uim_p4 (ffx-perf4.patch).
 
 Output: out/fsr/<pass>.{spv,json,txt,bin,cache} and a table. The exit status is 0 only if every pass is accepted.
 Nothing here runs on the console and nothing under lpz/ is written."""
@@ -371,6 +372,11 @@ GROUPS['fihmflightzscst2uim'] = dict(GROUPS['fihmflightzscst2'], suffix='_hudfal
                                      defs=GROUPS['fihmflightzscst2']['defs'] + UIMOTION_FI)
 GROUPS['fihmflightzscst2uimk'] = dict(GROUPS['fihmflightzscst2uim'], suffix='_hudfall_lightz_slide_hc_straddle2_uimk', optional=True,
                                       defs=GROUPS['fihmflightzscst2uim']['defs'] + ['-DFFX_FRAMEINTERPOLATION_UI_MOTION_KEEP_RULES=1'])
+# FSR_PERF4=1: fi_interpolate with batched interior colour taps, reuse for equal vectors and an early light gate
+# (ffx-perf4.patch). The PC's reference kernels stay as they were.
+GROUPS['fihflightzscst2uimp4'] = dict(GROUPS['fihflightzscst2uim'], suffix='_atlas_hudfall_lightz_slide_hc_straddle2_uim_p4',
+                                      patch=UIMOTION_PATCH + ('ffx-perf4.patch',), optional=True,
+                                      defs=GROUPS['fihflightzscst2uim']['defs'] + ['-DFFX_FRAMEINTERPOLATION_PERF4=1'])
 # FSR_PERF2=1: the optical flow's search with its sums of absolute differences on the masked SAD instruction and an exact
 # correction where a pixel byte is 0 (ffx-msad.patch): ofm, of_compute_optical_flow_advanced_v5_msad (the console). For
 # tools/fsr/check-same.py msad on lavapipe, the stock search and that one with their reductions through LDS (any wave size):

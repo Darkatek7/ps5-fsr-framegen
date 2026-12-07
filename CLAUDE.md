@@ -1442,6 +1442,12 @@ Still open before anything useful runs:
   takes 7 to 8 ms with the full flow, 5.4 to 6.0 with `FSR_OF=lite` (the release build), 4.3 to 4.7 without a flow.
   Where it goes is measured pass by pass (above, "GPU time in heavier scenes"); what is left is the interpolation
   (3.8 to 4.4 ms, `fi_interpolate` alone 1.8 to 2.0).
+  - **Cheaper interpolation** (`FSR_PERF4=1` with `FSR_UIMOTION=1`, int32f and int32fp): the `*_uim_p4` kernel
+    batches the four colour reads of each interior HUD-free sample, reuses the game samples for bit-identical optical
+    flow vectors and tests the light depth gate before the long path. Both render sizes keep the same passes, bindings
+    and barriers. `check-same.py perf4` compares the picture and inpainting mask on lavapipe, with SDR/HDR fuzz, held
+    and moving HUD, and lab scenes and captures. The release without it and the normal build reproduce their ELF hashes.
+    See "Cheaper interpolation (FSR_PERF4=1)" in stream-measure.md.
   - **Fewer barriers** (`FSR_BARRIER=lean`, l1, 2026-12-02; on the console in int2, run 80: the list 7.0 ms standing
     against int1's 7.4 to 7.9; in int4 and int5 (runs 82, 84) 5.8 to 6.1 standing and 6.6 to 6.8 turning, against int1's
     8.1 to 9.1 turning; the picture of a lean list equals the PC's in int5m's two captures, run 83). Every pass of

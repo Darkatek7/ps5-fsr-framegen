@@ -10,6 +10,7 @@ run on lavapipe on the same inputs, and every texel they write is compared byte 
   tools/fsr/check-same.py hcbatch [--huds N] [--neg]
   tools/fsr/check-same.py placefast [--fuzz N] [--big N] [--scenes DIR ...] [--neg]
   tools/fsr/check-same.py placegate [--fuzz N] [--big N] [--scenes DIR ...] [--neg]
+  tools/fsr/check-same.py perf4 [--fuzz N] [--big N] [--big50 N] [--scenes DIR ...] [--neg] [--trace]
   tools/fsr/check-same.py uimotion [--captures DIR ... --manifest M]
 
 Subjects (the old pass -> the new passes):
@@ -52,6 +53,10 @@ Subjects (the old pass -> the new passes):
             change, each must make the picture differ or leave a read block unmarked (light4's mark dropped cannot, by the
             proof), and a list without the bitmap's clear (a second case on the first's bitmap), which only adds bits and
             shows at the bitmap
+  perf4     FSR_PERF4=1: the console's fi_interpolate_*_uim against *_uim_p4 on the same atlas, in both display formats
+            with uncovered pixels, held and moving HUD, and light and straddle gates. Compare output and mask. --trace
+            reports path coverage with an instrumented copy of the old kernel. --fuzz uses 960 x 544. --scenes also accepts lab-converted
+            console captures. --neg checks faults in the tap order, gates, HUD and reuse of the game samples.
   uimotion  FSR_UIMOTION=1 (an addition, not a cheaper kernel): int26's chain against int26 + ui_pack, ui_tiles, ui_vote,
             fi_interpolate_*_uim and ui_draw, through fichain on lavapipe, with screen-fixed HUD only, where nothing may
             change: the output equal bit for bit, no tile MOVING, the ui_motion words and the draw equal to uimotion.py's
@@ -68,7 +73,7 @@ Inputs:
               layer with texels on both sides of its threshold and a kept coverage with LPZ's box marks (0.75). Made to
               drive every branch; the census says how many pixels each one took.
   --big N     N more fuzz cases at the console's size (3840 x 2160, render 2304 x 1296).
-  --big50 N   (pxsplit, placefast, placegate) N more at an FSR_RES_PCT=50 build's size (render 1920 x 1080), after those.
+  --big50 N   (pxsplit, placefast, placegate, perf4) N more at an FSR_RES_PCT=50 build's size (render 1920 x 1080), after those.
   --small50 N (placefast, placegate) N more at 1000 x 604 rendered at 500 x 302, FSR_RES_PCT=50's ratio at a size the
               negative controls take (placegate's --neg pool holds the small cases; run with --small50 alone, every
               control must be caught on 50% cases).
@@ -784,17 +789,19 @@ def sdk_tree(group, into):
     return tree
 
 
-def hlsl_variant(group, stem, header, change, name, into):
-    """a kernel of build.py's group (its pass <stem>.hlsl) with one text change in one header, compiled as build.py
+def hlsl_variant(group, stem, header, change, name, into, *extra_changes):
+    """a kernel of build.py's group (its pass <stem>.hlsl) with text changes in one header, compiled as build.py
     compiles that group (SPIR-V only: lavapipe runs the SPIR-V)"""
     import build
     g = build.GROUPS[group]
     kit = os.path.join(sdk_tree(group, into), 'Kits', 'FidelityFX')
     path = os.path.join(kit, g['dir'], 'include', 'gpu', header)
     text = open(path).read()
-    a, b = change
-    if text.count(a) != 1: raise SystemExit('%s: %r not found once' % (header, a))
-    open(path, 'w').write(text.replace(a, b))
+    changed = text
+    for a, b in (change,) + extra_changes:
+        if changed.count(a) != 1: raise SystemExit('%s: %r not found once' % (header, a))
+        changed = changed.replace(a, b)
+    open(path, 'w').write(changed)
     src = os.path.join(kit, g['dir'], 'internal', 'shaders', g['prefix'] + stem + '.hlsl')
     raw = os.path.join(into, name + '.raw.spv')
     cmd = [build.GLSLANG, '-D', '-V', '--source-entrypoint', 'CS', '-e', 'main', '-S', 'comp', '--target-env', 'vulkan1.1',
@@ -1529,9 +1536,218 @@ NEG['placegate'] = [
 ]
 
 
+# ---- perf4: FSR_PERF4's interpolation on the same atlas and inputs
+
+FI_OLD = 'fi_interpolate_atlas_hudfall_lightz_slide_hc_straddle2_uim'
+FI_NEW = FI_OLD + '_p4'
+FI_HEADER = os.path.join('frameinterpolation', 'ffx_frameinterpolation.h')
+
+
+def perf4_case(rng, dw, dh, rw, rh, hdr, hud_mode, frame_index):
+    """Pass inputs with long and short motion, field holes, and still and moving light and HUD."""
+    import struct
+    import fichain
+    fmt = 'rgb10a2' if hdr else 'rgba8'
+    prev = pack(rng.uniform(0, 1, (dh, dw, 3)).astype(F), hdr)
+    cur = pack(rng.uniform(0, 1, (dh, dw, 3)).astype(F), hdr)
+    # A thin still shadow between the two sample places, and a wide one with a light step.
+    prev[:, dw // 2 - 16:dw // 2 + 16] = cur[:, dw // 2 - 16:dw // 2 + 16] = 3 << 30 if hdr else [0, 0, 0, 255]
+    motion = np.zeros((rh, rw, 2), F)
+    motion[rh // 5:, :, 0] = 64
+    motion[3 * rh // 5:] = rng.uniform((-180, -96), (180, 96), size=2)
+    motion[rh // 5:2 * rh // 5, rw // 2:, 0] = 0.125
+    holes = rng.random((rh, rw)) < 0.025
+    gx, gy = field_words(rng, motion, rw, rh, dw, dh, holes)
+    fw, fh = cdiv(dw, 8), cdiv(dh, 8)
+    flow = rng.uniform(-12, 12, (fh, fw, 2)).astype(F)
+    flow[:fh // 5 - 1] = 0                      # exact matches with the valid zero game vectors
+    fx, fy = field_words(rng, flow, fw, fh, dw, dh, np.zeros((fh, fw), bool))
+    choices = np.array([[255, 255]] * 6 + [[0, 255], [255, 0], [0, 0], [128, 255], [255, 128]], np.uint8)
+    mask = np.repeat(np.repeat(choices[rng.integers(len(choices), size=(cdiv(rh, 16), cdiv(rw, 16)))], 16, 0), 16, 1)[:rh, :rw]
+    mask[:rh // 5] = 255
+    mask[:, :rw // 12] = 255                    # a usable previous tap on HUD, with the current one off screen
+    hud = np.zeros((dh, dw, 4), np.uint8)
+    kept = np.zeros((dh // 2, dw // 2), np.uint8)
+    if hud_mode:
+        hud[dh // 4:dh // 2, dw // 2 - 96:dw // 2 + 96, 3] = 255
+        hud[::29, :, 3] = 5
+        hud[:, ::137, 3] = 6
+        kept[dh // 8:dh // 4, 33:62] = 191
+        kept[::31, ::37] = 128
+
+    pitch = (cdiv(dw, 16) + 63) & ~63
+    lh = cdiv(dh, 16)
+    light = np.zeros(fichain.ui_motion_end(dw, dh, rw, rh), '<u4')
+    p = light[:pitch * lh].reshape(lh, pitch)
+    def light_pair(a, b):
+        return np.array([a, b], '<f2').view('<u4')[0]
+    p[:] = light_pair(0.65, 0.65)
+    p[:, dw // 32 - 1:dw // 32 + 1] = light_pair(0.06, 0.06)
+    p[:, dw // 64:dw // 64 + 5] = light_pair(0.20, 0.20)
+    p[3 * lh // 4:, :dw // 16] = rng.choice([light_pair(.18, .35), light_pair(.5, .5), light_pair(.5, .85)],
+                                          size=(lh - 3 * lh // 4, dw // 16))
+    gate = light[pitch * lh:pitch * lh + cdiv(rw, 8) * cdiv(rh, 8) * 2]
+    gate[:] = 0xffffffff
+    gate.reshape(-1, cdiv(rw, 8))[:, ::5] = 0
+    base = fichain.straddle_base(dw, dh, rw, rh)
+    plane = light[base:fichain.straddle_end(dw, dh, rw, rh)]
+    # Each straddle bit covers two rows and is set only when both light-gate bits can be set.
+    plane.reshape(-1, cdiv(rw, 8))[:] = np.where(gate.reshape(-1, cdiv(rw, 8))[::2] != 0, 0xffffffff, 0)
+    if hud_mode == 2:
+        light[fichain.ui_motion_base(dw, dh, rw, rh):] = 0x55555555
+    light_buf = ref.Buf(light.tobytes())
+    hud_img, kept_img = ref.Img('rgba8', hud), ref.Img('r8', kept)
+    cw, ch = cdiv(dw, 8), cdiv(dh, 8)
+    ref.run('hud_coarse_batch', (cdiv(cw, 16), ch, 1),
+            dict(hud_layer=hud_img, hud_prev=kept_img, rw_coarse=light_buf),
+            [dw, dh, fichain.hud_coarse_base(dw, dh, rw, rh), cdiv(cw, 16), cw, ch])
+    game = dict(fichain.GAME, render=(rw, rh), display=(dw, dh))
+    cb = fichain.uniform_members(FI_OLD)
+    constants = fichain.pack(cb['members'], cb['bytes'], fichain.fi_constants(game))
+    import fgcap
+    size, rects = fgcap.atlas_layout(dw, dh)
+    atlas = np.zeros((size[1], size[0], 4), np.float16)
+    # Some holes fill on the first level, some need the second, and the rest have no entry.
+    for level, (x, y, w, h) in enumerate(rects[:2]):
+        atlas[y:y + h, x:x + w, :2] = rng.uniform(-.02, .02, (h, w, 2))
+        atlas[y:y + h, x:x + w // (3 - level), 2:] = .5
+    return dict(r_game_motion_vector_field_x=ref.Img('r32ui', gx), r_game_motion_vector_field_y=ref.Img('r32ui', gy),
+                r_optical_flow_motion_vector_field_x=ref.Img('r32ui', fx), r_optical_flow_motion_vector_field_y=ref.Img('r32ui', fy),
+                r_previous_interpolation_source=ref.Img(fmt, prev), r_current_interpolation_source=ref.Img(fmt, cur),
+                r_disocclusion_mask=ref.Img('rg8', mask), r_inpainting_pyramid=ref.Img('rgba16f', atlas),
+                r_hud_layer=hud_img, r_hud_previous=kept_img, rw_output=ref.Img(fmt, size=(dw, dh)),
+                rw_inpainting_mask=ref.Img('r8', np.full((dh, dw), 165, np.uint8)), cb0=constants,
+                r_counters=ref.Buf(struct.pack('<2I', 0, frame_index)), r_light=light_buf)
+
+
+def perf4_run(kernel, res, groups):
+    r = dict(res)
+    for k in ('rw_output', 'rw_inpainting_mask'):
+        r[k] = ref.Img(res[k].fmt, res[k].levels[0].copy())
+    ref.run(kernel, groups, r)
+    return r
+
+
+FI_FAULTS = (
+    (('iBasePos + bilinearInfo.iOffsets[i]', 'iBasePos + bilinearInfo.iOffsets[(i + 1) % 4]'), 'interior taps reordered'),
+    (('LoadLightGate(iRenderPos))', 'false)'), 'depth gate vetoes every light correction'),
+    (('LoadLightGate(iRenderPos))', 'true)'), 'depth gate ignored'),
+    (('&& LoadStraddleGate(FfxInt32x2(fUvInUpscalerOutputSpace * FfxFloat32x2(RenderSize())))', '&& false'), 'straddle vetoed'),
+    (('if (bHudFallback)', 'if (false && bHudFallback)'), 'HUD fallback suppressed'),
+    (('else if (IsHudPixelHeld(iPxPos))', 'else if (IsHudPixelCoarse(iPxPos))'), 'moving UI held'),
+    (('!all(asuint(ofMv.fMotionVector) == asuint(gameMv.fMotionVector))', 'false'), 'reuse even for unequal vectors'),
+)
+
+# Path bits in an R32F image in place of the mask in an instrumented copy of the old kernel.
+FI_TRACE = [
+    ('struct InterpolationSourceColor', 'static FfxUInt32 s_uPath = 0;\n\nstruct InterpolationSourceColor'),
+    ('''    else
+#endif
+    for (FfxInt32 iSampleIndex = 0; iSampleIndex < 4; iSampleIndex++) {''',
+     '''    else
+    {
+        s_uPath |= 2u;
+#endif
+    for (FfxInt32 iSampleIndex = 0; iSampleIndex < 4; iSampleIndex++) {'''),
+    ('    //normalize colors', '    }\n\n    //normalize colors'),
+    ('    VectorFieldEntry gameMv;', '    s_uPath |= 1u | ((LoadHudCoarse(iPxPos) & 1u) != 0u ? 2u : 0u);\n    VectorFieldEntry gameMv;'),
+    ('    SampleOpticalFlowMotionVectorField(fUvInScreenSpace, ofMv);',
+     '''    SampleOpticalFlowMotionVectorField(fUvInScreenSpace, ofMv);
+    if (all(asuint(ofMv.fMotionVector) == asuint(gameMv.fMotionVector))) s_uPath |= 32u;
+    if (s_bUiGone) s_uPath |= 128u;'''),
+    ('            // what is painted: both samples where the mask keeps both, else the one it keeps',
+     '''            s_uPath |= 256u;
+            // what is painted: both samples where the mask keeps both, else the one it keeps'''),
+    ('                    FfxFloat32 fStillWorst = FFX_FI_LIGHT_STILL_AT(fUvInScreenSpace, fHere);',
+     '''                    s_uPath |= 512u;
+                    if (!LoadLightGate(FfxInt32x2(fUvInUpscalerOutputSpace * FfxFloat32x2(RenderSize())))) s_uPath |= 1024u;
+                    FfxFloat32 fStillWorst = FFX_FI_LIGHT_STILL_AT(fUvInScreenSpace, fHere);'''),
+    ('        // Inpaint in bi-directional disocclusion areas',
+     '''        if (all(fDisocclusionFactor > 0) && fPrevColorGame.fBilinearWeightSum > 0 && fCurrColorGame.fBilinearWeightSum > 0)
+            s_uPath |= 4u;
+        if (bHudFallback) s_uPath |= 64u;
+        if (fLightSel > 0) s_uPath |= 8u;
+        // Inpaint in bi-directional disocclusion areas'''),
+    ('        fInterpolatedColor = ffxLerp(ofColor, fInterpolatedColor, ffxSaturate(fGameMvBias));',
+     '''        if (fGameMvBias >= 1.0f) s_uPath |= 16u;
+        fInterpolatedColor = ffxLerp(ofColor, fInterpolatedColor, ffxSaturate(fGameMvBias));'''),
+    ('FfxFloat32x4(fColor, fInPaintingWeight)', 'FfxFloat32x4(fColor, FfxFloat32(s_uPath))'),
+]
+
+
+def perf4_compare(res, groups, what, tally, trace, faults, caught):
+    old = perf4_run(FI_OLD, res, groups)
+    new = perf4_run(FI_NEW, res, groups)
+    compare_fi(old, new, tally, what)
+    if trace:
+        mask = res['rw_inpainting_mask']
+        trace_res = dict(res, rw_inpainting_mask=ref.Img('r32f', size=(mask.w, mask.h)))
+        p = perf4_run(trace, trace_res, groups)['rw_inpainting_mask'].data.astype(np.uint32)
+        plain = (p & (1 | 2 | 4 | 8 | 64 | 128)) == (1 | 4)
+        counts = [('interpolating', (p & 1) != 0), ('plain with both game samples and no HUD cell', plain),
+                  ('plain with full game bias', plain & ((p & 16) != 0)), ('matching vectors', (p & 32) != 0),
+                  ('light rule', (p & 8) != 0), ('HUD fallback', (p & 64) != 0), ('moving UI', (p & 128) != 0),
+                  ('light sample tests', (p & 256) != 0), ('light path reads', (p & 512) != 0),
+                  ('light path with depth veto', (p & 1024) != 0)]
+        counts = [(k, int(v.sum())) for k, v in counts]
+        print('    ' + ', '.join('%s %d (%.1f%%)' % (k, n, 100 * n / p.size) for k, n in counts), flush=True)
+        for k, n in counts:
+            tally.add(k, n)
+    for kernel, why in faults:
+        if kernel in caught:
+            continue
+        bad = perf4_run(kernel, res, groups)
+        if any(old[k].data.tobytes() != bad[k].data.tobytes() for k in ('rw_output', 'rw_inpainting_mask')):
+            caught.add(kernel)
+            print('    negative control caught: ' + why, flush=True)
+
+
+def perf4_main(args, tally, neg):
+    real = ref.FSR_DIR
+    with tempfile.TemporaryDirectory() as tmp:
+        faults, caught = [], set()
+        trace = 'perf4_trace' if args.trace else None
+        for f in glob.glob(os.path.join(real, '*.json')) + glob.glob(os.path.join(real, '*.spv')):
+            os.symlink(os.path.abspath(f), os.path.join(tmp, os.path.basename(f)))
+        def variant(group, change, name, *extra):
+            hlsl_variant(group, 'pass', FI_HEADER, change, name, tmp, *extra)
+        if trace:
+            variant('fihflightzscst2uim', FI_TRACE[0], trace, *FI_TRACE[1:])
+        if args.neg:
+            for i, (change, why) in enumerate(FI_FAULTS):
+                name = 'perf4_fault%d' % i
+                variant('fihflightzscst2uimp4', change, name)
+                faults.append((name, why))
+        ref.FSR_DIR = tmp
+        try:
+            # Cycle display format, HUD state and MOVING bits independently of the size.
+            sizes = [(960, 544, 576, 326)] * max(args.fuzz, 3 if args.neg else 0)
+            sizes += [(3840, 2160, 2304, 1296)] * args.big + [(3840, 2160, 1920, 1080)] * args.big50
+            for i, (dw, dh, rw, rh) in enumerate(sizes):
+                hdr, hud = bool(i % 2), i % 3
+                frame_index = (10, 30, 30, 1, 0, 10, 9)[i % 7] if dw < 3840 else 30
+                res = perf4_case(np.random.default_rng(7630 + i), dw, dh, rw, rh, hdr, hud, frame_index)
+                desc = 'seed %d, %dx%d / %dx%d %s, %s, frame %d' % (7630 + i, dw, dh, rw, rh, 'HDR' if hdr else 'SDR',
+                       ('no HUD', 'held HUD', 'mixed held and moving HUD')[hud], frame_index)
+                perf4_compare(res, (cdiv(dw, 8), cdiv(dh, 8), 1), desc, tally, trace, faults, caught)
+                del res
+            for path in args.scenes:
+                taps, what = scene_inputs(path, ('fi_interpolate',), hudcoarse=True, straddle=2, uimotion=True, stillland=3)
+                _, groups, res, _ = taps.pop('fi_interpolate')
+                perf4_compare(atlas_res(res), groups, what, tally, trace, faults, caught)
+                del res
+        finally:
+            ref.FSR_DIR = real
+        neg.cases = len(faults)
+        neg.fails = len(faults) - len(caught)
+        for name, why in faults:
+            if name not in caught:
+                print('negative control NOT CAUGHT: ' + why, flush=True)
+
+
 def main(argv):
     ap = argparse.ArgumentParser()
-    ap.add_argument('subject', choices=['pxsplit', 'hudcoarse', 'msad', 'nodist', 'hcbatch', 'placefast', 'placegate', 'uimotion'])
+    ap.add_argument('subject', choices=['pxsplit', 'hudcoarse', 'msad', 'nodist', 'hcbatch', 'placefast', 'placegate', 'perf4', 'uimotion'])
     ap.add_argument('--captures', nargs='*', default=[], help='uimotion: folders of FSR_SEQ=in captures (frames whole)')
     ap.add_argument('--manifest', default=None, help='uimotion: the manifest of the build that took them (out/fsrtest_in3_manifest.json)')
     ap.add_argument('--huds', type=int, default=2)
@@ -1543,11 +1759,13 @@ def main(argv):
     ap.add_argument('--render50', action='store_true')
     ap.add_argument('--scenes', nargs='*', default=[])
     ap.add_argument('--neg', action='store_true')
+    ap.add_argument('--trace', action='store_true', help='perf4: census from an instrumented old kernel')
     args = ap.parse_args(argv)
     t0 = time.time()
     small = [(1920, 1080, 1152, 648)] * args.fuzz
     big = [(3840, 2160, 2304, 1296)] * args.big + [(3840, 2160, 1920, 1080)] * args.big50
-    assert not args.big50 or args.subject in ('pxsplit', 'placefast', 'placegate'), '--big50: only pxsplit, placefast, placegate have render sizes'
+    assert not args.big50 or args.subject in ('pxsplit', 'placefast', 'placegate', 'perf4'), \
+        '--big50: only pxsplit, placefast, placegate, perf4 have render sizes'
     assert not (args.small50 or args.chain != 'int18' or args.render50) or args.subject in ('placefast', 'placegate'), \
         '--small50, --chain, --render50: placefast and placegate only'
     tally = Tally()
@@ -1582,9 +1800,9 @@ def main(argv):
         n, f = uiselftest.identity(print, captures=args.captures, manifest=args.manifest)
         tally.cases += n; tally.fails += f
         neg = Tally()
-    if args.subject in ('msad', 'nodist', 'hcbatch', 'placefast', 'placegate'):
+    if args.subject in ('msad', 'nodist', 'hcbatch', 'placefast', 'placegate', 'perf4'):
         neg = Tally()
-        dict(msad=msad_main, nodist=nodist_main, hcbatch=hcbatch_main, placefast=placefast_main, placegate=placegate_main)[args.subject](args, tally, neg)
+        dict(msad=msad_main, nodist=nodist_main, hcbatch=hcbatch_main, placefast=placefast_main, placegate=placegate_main, perf4=perf4_main)[args.subject](args, tally, neg)
         print('census: %s' % ', '.join('%s %d' % kv for kv in tally.census.items()))
         args.neg = args.neg or neg.cases > 0
     ok =tally.fails == 0 and (not args.neg or neg.fails == 0)

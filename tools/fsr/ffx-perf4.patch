@@ -1,0 +1,136 @@
+--- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h
++++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h
+@@ -78,6 +78,31 @@
+     // after this one does what it does without them: the same colour code, no HUD fetch. Elsewhere the loop below.
+     [branch] if ((LoadHudCoarse(bilinearInfo.iBasePos) & (isCurrent ? 1u : 3u)) == 0u)
+     {
++#if defined(FFX_FRAMEINTERPOLATION_PERF4)
++        // An interior footprint needs one bounds test. Issue its four reads with no
++        // per-tap branches, keeping the old weights, accumulation order and division.
++        const FfxInt32x2 iBasePos = bilinearInfo.iBasePos;
++        [branch] if (IsInRect(iBasePos, ColorRectBase(), ColorRectSize()) &&
++                     IsInRect(iBasePos + FfxInt32x2(1, 1), ColorRectBase(), ColorRectSize()))
++        {
++            FfxFloat32x3 fTaps[4];
++            [unroll] for (FfxInt32 i = 0; i < 4; ++i)
++            {
++                const FfxInt32x2 iAt = iBasePos + bilinearInfo.iOffsets[i];
++                fTaps[i] = isCurrent ? LoadCurrentBackbuffer(iAt) : LoadPreviousBackbuffer(iAt);
++            }
++            // The edge loop's branches keep each weight product separate from the
++            // sum. Preserve that rounding when all four weights are summed together.
++            precise FfxFloat32 fInteriorWeight = 0.0f;
++            [unroll] for (FfxInt32 i = 0; i < 4; ++i)
++            {
++                fColor += fTaps[i] * bilinearInfo.fWeights[i];
++                fInteriorWeight += bilinearInfo.fWeights[i];
++            }
++            fWeightSum = fInteriorWeight;
++        }
++        else
++#endif
+         for (FfxInt32 iSampleIndex = 0; iSampleIndex < 4; iSampleIndex++) {
+ 
+             const FfxInt32x2 iOffset = bilinearInfo.iOffsets[iSampleIndex];
+@@ -262,15 +287,19 @@
+     gameMv.bNegOutside = gameMv.bNegOutside || !IsUvInsideEdge(fUvInScreenSpace - gameMv.fMotionVector * fUvLetterBoxScale);
+ #endif
+ 
++#if !defined(FFX_FRAMEINTERPOLATION_PERF4)
+     // OF is done on the back buffers which already have black bars
+     VectorFieldEntry ofMv;
+     SampleOpticalFlowMotionVectorField(fUvInScreenSpace, ofMv);
++#endif
+ 
+     // Binarize disucclusion factor
+     FfxFloat32x2 fDisocclusionFactor = FfxFloat32x2(FFX_EQUAL(ffxSaturate(SampleDisocclusionMask(fLrUvInUpscalerOutputSpace).xy), FfxFloat32x2(1.0, 1.0)));
+ 
++#if !defined(FFX_FRAMEINTERPOLATION_PERF4)
+     InterpolationSourceColor fPrevColorGame = SampleTextureBilinear(false, fUvInScreenSpace, +gameMv.fMotionVector * fUvLetterBoxScale, DisplaySize()); // Get in previous frame buffer, the color of interpolated pixel
+     InterpolationSourceColor fCurrColorGame = SampleTextureBilinear(true, fUvInScreenSpace, -gameMv.fMotionVector * fUvLetterBoxScale, DisplaySize()); // Get color in current framebuffer, of color of interpolated pixel
++#endif
+ 
+ #if defined(FFX_FRAMEINTERPOLATION_BIND_SRV_LIGHT)
+     // The light of the place (ffx-light.patch), part one. The low-frequency light (block means of 16 x 16 display pixels,
+@@ -288,7 +317,11 @@
+     FfxFloat32   fLightContrast = 0.0f;
+     {
+         const FfxFloat32x2 fHalfPx = gameMv.fMotionVector * fUvLetterBoxScale * FfxFloat32x2(DisplaySize());
++#if defined(FFX_FRAMEINTERPOLATION_PERF4)
++        [branch] if (!s_bUiGone && 2.0f * length(fHalfPx) >= FFX_FRAMEINTERPOLATION_LIGHT_MOTION && !(gameMv.bPosOutside && gameMv.bNegOutside))
++#else
+         if (2.0f * length(fHalfPx) >= FFX_FRAMEINTERPOLATION_LIGHT_MOTION && !(gameMv.bPosOutside && gameMv.bNegOutside))
++#endif
+         {
+             // what is painted: both samples where the mask keeps both, else the one it keeps
+             const FfxBoolean bPrevUsed = !gameMv.bPosOutside && fDisocclusionFactor.x > 0.0f;
+@@ -320,7 +353,14 @@
+             // FSR_STRADDLE's depth gate (the mask pass's second bit plane): the straddle term only where the current frame
+             // shows here the plane the field entry lies on. Elsewhere the rule is FSR_LIGHTZ's, early exit included.
+             const FfxBoolean bStraddleGate = bPrevUsed && bCurrUsed && LoadStraddleGate(FfxInt32x2(fUvInUpscalerOutputSpace * FfxFloat32x2(RenderSize())));
++#if defined(FFX_FRAMEINTERPOLATION_PERF4)
++            // A clear depth bit would zero fLightSel before either of its uses.
++            const FfxInt32x2 iRenderPos = FfxInt32x2(fUvInUpscalerOutputSpace * FfxFloat32x2(RenderSize()));
++            [branch] if ((!(bPrevUsed && bCurrUsed) || abs(fLogPrev - fLogCurr) > FFX_FRAMEINTERPOLATION_LIGHT_MARGIN_NONE || bStraddleGate) &&
++                         LoadLightGate(iRenderPos))
++#else
+             if (!(bPrevUsed && bCurrUsed) || abs(fLogPrev - fLogCurr) > FFX_FRAMEINTERPOLATION_LIGHT_MARGIN_NONE || bStraddleGate)
++#endif
+ #define FFX_FI_STRADDLE_ON bStraddleGate
+ #else
+ #define FFX_FI_STRADDLE_ON (bPrevUsed && bCurrUsed)
+@@ -556,6 +596,7 @@
+                                                            (FFX_FRAMEINTERPOLATION_LIGHT_MARGIN_FULL - FFX_FRAMEINTERPOLATION_LIGHT_MARGIN_NONE));
+                     fLightSel = fStill * fMargin;
+ #if defined(FFX_FRAMEINTERPOLATION_LIGHT_GATE)
++#if !defined(FFX_FRAMEINTERPOLATION_PERF4)
+                     // FSR_LIGHTZ (ffx-lightz.patch): where the current frame shows another surface here than the one the
+                     // field's vector belongs to (a trunk in front of the sky the samples are taken from, a fence slat in a
+                     // gap), the light standing still is a coincidence, and the current pixel would paint that surface
+@@ -563,7 +604,8 @@
+                     {
+                         fLightSel = 0.0f;
+                     }
+-                    // and where the light is the same over the whole vector (the current frame's light here within a margin
++#endif
++                    // Where the light is the same over the whole vector (the current frame's light here within a margin
+                     // of the previous frame's a whole vector away, and the previous frame's here of the current frame's a
+                     // whole vector back), the content here is what the vectors describe, whatever its light along the
+                     // path: a fence moving nearly one period a frame, foliage. A shadow standing still under moving vectors
+@@ -614,7 +656,7 @@
+         }
+     }
+ #endif
+-#if defined(FFX_FRAMEINTERPOLATION_UI_MOTION) && !defined(FFX_FRAMEINTERPOLATION_UI_MOTION_KEEP_RULES)
++#if defined(FFX_FRAMEINTERPOLATION_UI_MOTION) && !defined(FFX_FRAMEINTERPOLATION_UI_MOTION_KEEP_RULES) && !defined(FFX_FRAMEINTERPOLATION_PERF4)
+     // FSR_UIMOTION: at a gone pixel (the current frame's UI, moved away) this pixel is the icon, so no light rule: its fill
+     // and its choices take this pixel's own colour, and its reads of the light "here" are the icon's
+     if (s_bUiGone)
+@@ -623,8 +665,27 @@
+     }
+ #endif
+ 
++#if defined(FFX_FRAMEINTERPOLATION_PERF4)
++    InterpolationSourceColor fPrevColorGame = SampleTextureBilinear(false, fUvInScreenSpace, +gameMv.fMotionVector * fUvLetterBoxScale, DisplaySize()); // Get in previous frame buffer, the color of interpolated pixel
++    InterpolationSourceColor fCurrColorGame = SampleTextureBilinear(true, fUvInScreenSpace, -gameMv.fMotionVector * fUvLetterBoxScale, DisplaySize()); // Get color in current framebuffer, of color of interpolated pixel
++
++    // OF is done on the back buffers which already have black bars
++    VectorFieldEntry ofMv;
++    SampleOpticalFlowMotionVectorField(fUvInScreenSpace, ofMv);
++
++    // Both hypotheses see the same footprints, weights and HUD tests when their
++    // motion vectors match. Keep the final blend even when the colour taps agree.
++    InterpolationSourceColor fPrevColorOF = fPrevColorGame;
++    InterpolationSourceColor fCurrColorOF = fCurrColorGame;
++    [branch] if (!all(asuint(ofMv.fMotionVector) == asuint(gameMv.fMotionVector)))
++    {
++        fPrevColorOF = SampleTextureBilinear(false, fUvInScreenSpace, +ofMv.fMotionVector * fUvLetterBoxScale, DisplaySize());
++        fCurrColorOF = SampleTextureBilinear(true, fUvInScreenSpace, -ofMv.fMotionVector * fUvLetterBoxScale, DisplaySize());
++    }
++#else
+     InterpolationSourceColor fPrevColorOF = SampleTextureBilinear(false, fUvInScreenSpace, +ofMv.fMotionVector * fUvLetterBoxScale, DisplaySize());
+     InterpolationSourceColor fCurrColorOF = SampleTextureBilinear(true, fUvInScreenSpace, -ofMv.fMotionVector * fUvLetterBoxScale, DisplaySize());
++#endif
+ 
+     FfxFloat32 fDisoccludedFactor = 0.0f;
+ #if defined(FFX_FRAMEINTERPOLATION_HUD_FALLBACK)

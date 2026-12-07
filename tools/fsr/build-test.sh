@@ -126,6 +126,7 @@
 #   FSR_SEQ=fg ... FSR_PLACE=1 FSR_PERF3=1  and its two passes as pxl_place_mean[_hud]_fast and pxl_place[_hud]_fast
 #                                           (PLACE_FAST): the same bits for less work (stream-measure.md, "Cheaper
 #                                           place passes (FSR_PERF3=1)"; check-same.py placefast)
+#   FSR_SEQ=fg ... FSR_UIMOTION=1 FSR_PERF4=1   and fi_interpolate on its *_uim_p4 kernel, same outputs (check-same.py perf4)
 #   FSR_SEQ=fg ... FSR_PERF3=1 FSR_PLACEGATE=1  and the block light computed, and the apply run, only in the 16 x 16
 #                                           blocks the apply can read in the list (pxl_place_need first): the same picture
 #                                           (stream-measure.md, "Only the blocks the apply reads (FSR_PLACEGATE=1)";
@@ -400,6 +401,11 @@ case "${FSR_LIGHTMV:-}" in
   ''|0) ;;
   *) echo "FSR_LIGHTMV: 1 or nothing" >&2; exit 1 ;;
 esac
+case "${FSR_PERF4:-}" in
+  1) test "${FSR_UIMOTION:-}" = 1 || { echo "FSR_PERF4=1 needs FSR_UIMOTION=1" >&2; exit 1; } ;;
+  ''|0) ;;
+  *) echo "FSR_PERF4: 1 or nothing" >&2; exit 1 ;;
+esac
 case "${FSR_PERF3:-}" in
   1) test "${FSR_PLACE:-}" = 1 || { echo "FSR_PERF3=1 needs FSR_PLACE=1" >&2; exit 1; } ;;
   ''|0) ;;
@@ -522,6 +528,10 @@ HUD_BINS="fi_interpolate_atlas_hud fi_compute_inpainting_pyramid_atlas_hud fi_in
 # that variant's fault for tools/fsr/check-ui.py, so that the build's own folder runs every check of it)
 UI_BINS="ui_pack ui_tiles ui_vote ui_draw fi_interpolate_atlas_hudfall_lightz_slide_hc_straddle2_uim fi_interpolate_hudfall_lightz_slide_hc_straddle2_uim fi_interpolate_hudfall_lightz_slide_hc_straddle2_uimk"
 UI_GROUPS=; test "${FSR_UIMOTION:-}" != 1 || UI_GROUPS="fihflightzscst2uim fihmflightzscst2uim fihmflightzscst2uimk"
+if [ "${FSR_PERF4:-}" = 1 ]; then
+  UI_BINS="$UI_BINS fi_interpolate_atlas_hudfall_lightz_slide_hc_straddle2_uim_p4"
+  UI_GROUPS="$UI_GROUPS fihflightzscst2uimp4"
+fi
 rm -f "$ROOT/out/fsr/of_prepare_luma.bin" "$ROOT/out/fsr/fi_interpolate.bin" "$ROOT/out/fsr/fi_interpolate_atlas.bin" "$ROOT/out/fsr/lsfg_pipe_ft.h" "$ROOT/out/lpz_framegen_fsrtest.elf"
 rm -rf "$ROOT/out/fsr/r50"; rm -f "$ROOT/out/fsr/lsfg_pipe_ft_res.h"    # FSR_RES_PCT=toggle's
 for k in $HUD_BINS $UI_BINS; do rm -f "$ROOT/out/fsr/$k.bin" "$ROOT/out/fsr/$k.json"; done
@@ -539,7 +549,7 @@ if [ -n "$UI_GROUPS" ]; then for k in $UI_BINS; do test -s "$ROOT/out/fsr/$k.bin
 mklsfg_run() {   # <LSFG_OUT> [more docker arguments]: the sequence's generator, its files into LSFG_OUT
   out=$1; shift
   docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$ROOT:$ROOT" -w "$ROOT/lpz/source/lsfg" \
-    -e LSFG_FSRT="$ROOT/tools/fsr/sequence.py" -e FSR_SEQ="${FSR_SEQ:-of}" -e FSR_PAD_MIB="${FSR_PAD_MIB:-0}" -e FSR_CAP="${FSR_CAP:-}" -e FSR_WIN="${FSR_WIN:-}" -e FSR_WINY="${FSR_WINY:-}" -e FSR_WINX="${FSR_WINX:-}" -e FSR_GAME="${FSR_GAME:-}" -e FSR_HOOK="${FSR_HOOK:-}" -e FSR_MV="${FSR_MV:-}" -e FSR_HUD="${FSR_HUD:-}" -e FSR_EDGE="${FSR_EDGE:-}" -e FSR_INSET="${FSR_INSET:-}" -e FSR_DM="${FSR_DM:-}" -e FSR_SIL="${FSR_SIL:-}" -e FSR_STILL="${FSR_STILL:-}" -e FSR_SHADOW="${FSR_SHADOW:-}" -e FSR_PREVZ="${FSR_PREVZ:-}" -e FSR_HOLD="${FSR_HOLD:-}" -e FSR_SHADE="${FSR_SHADE:-}" -e FSR_EDGEFIELD="${FSR_EDGEFIELD:-}" -e FSR_LIGHT="${FSR_LIGHT:-}" -e FSR_LIGHTZ="${FSR_LIGHTZ:-}" -e FSR_SLIDE="${FSR_SLIDE:-}" -e FSR_STILLFIELD="${FSR_STILLFIELD:-}" -e FSR_STILLLAND="${FSR_STILLLAND:-}" -e FSR_STRADDLE="${FSR_STRADDLE:-}" -e FSR_PXLIGHT="${FSR_PXLIGHT:-}" -e FSR_PXBAND="${FSR_PXBAND:-}" -e FSR_PXSPLIT="${FSR_PXSPLIT:-}" -e FSR_HUDCOARSE="${FSR_HUDCOARSE:-}" -e FSR_PERF2="${FSR_PERF2:-}" -e FSR_PERF3="${FSR_PERF3:-}" -e FSR_PLACEGATE="${FSR_PLACEGATE:-}" -e FSR_LIGHTMV="${FSR_LIGHTMV:-}" -e FSR_PLACE="${FSR_PLACE:-}" -e FSR_OF="${FSR_OF:-}" -e FSR_PROF="${FSR_PROF:-}" -e FSR_BORDER="${FSR_BORDER:-}" -e FSR_HUDPREV="${FSR_HUDPREV:-}" -e FSR_HUDFALL="${FSR_HUDFALL:-}" -e FSR_CLEAR="${FSR_CLEAR:-}" -e FSR_AUTO="${FSR_AUTO:-}" -e FSR_GATE="${FSR_GATE:-}" -e FSR_CUT="${FSR_CUT:-}" -e FSR_MVCHECK="${FSR_MVCHECK:-}" -e FSR_UIMOTION="${FSR_UIMOTION:-}" -e FSR_OVCLEAN="${FSR_OVCLEAN:-}" ${RES_DEF:+-e FSR_RES_PCT=50} "$@" -e LSFG_NAME=FT -e LSFG_OUT="$out" -e LSFG_FSR_DIR="$ROOT/out/fsr" "$IMAGE" python3 -I -B mklsfg.py
+    -e LSFG_FSRT="$ROOT/tools/fsr/sequence.py" -e FSR_SEQ="${FSR_SEQ:-of}" -e FSR_PAD_MIB="${FSR_PAD_MIB:-0}" -e FSR_CAP="${FSR_CAP:-}" -e FSR_WIN="${FSR_WIN:-}" -e FSR_WINY="${FSR_WINY:-}" -e FSR_WINX="${FSR_WINX:-}" -e FSR_GAME="${FSR_GAME:-}" -e FSR_HOOK="${FSR_HOOK:-}" -e FSR_MV="${FSR_MV:-}" -e FSR_HUD="${FSR_HUD:-}" -e FSR_EDGE="${FSR_EDGE:-}" -e FSR_INSET="${FSR_INSET:-}" -e FSR_DM="${FSR_DM:-}" -e FSR_SIL="${FSR_SIL:-}" -e FSR_STILL="${FSR_STILL:-}" -e FSR_SHADOW="${FSR_SHADOW:-}" -e FSR_PREVZ="${FSR_PREVZ:-}" -e FSR_HOLD="${FSR_HOLD:-}" -e FSR_SHADE="${FSR_SHADE:-}" -e FSR_EDGEFIELD="${FSR_EDGEFIELD:-}" -e FSR_LIGHT="${FSR_LIGHT:-}" -e FSR_LIGHTZ="${FSR_LIGHTZ:-}" -e FSR_SLIDE="${FSR_SLIDE:-}" -e FSR_STILLFIELD="${FSR_STILLFIELD:-}" -e FSR_STILLLAND="${FSR_STILLLAND:-}" -e FSR_STRADDLE="${FSR_STRADDLE:-}" -e FSR_PXLIGHT="${FSR_PXLIGHT:-}" -e FSR_PXBAND="${FSR_PXBAND:-}" -e FSR_PXSPLIT="${FSR_PXSPLIT:-}" -e FSR_HUDCOARSE="${FSR_HUDCOARSE:-}" -e FSR_PERF2="${FSR_PERF2:-}" -e FSR_PERF3="${FSR_PERF3:-}" -e FSR_PERF4="${FSR_PERF4:-}" -e FSR_PLACEGATE="${FSR_PLACEGATE:-}" -e FSR_LIGHTMV="${FSR_LIGHTMV:-}" -e FSR_PLACE="${FSR_PLACE:-}" -e FSR_OF="${FSR_OF:-}" -e FSR_PROF="${FSR_PROF:-}" -e FSR_BORDER="${FSR_BORDER:-}" -e FSR_HUDPREV="${FSR_HUDPREV:-}" -e FSR_HUDFALL="${FSR_HUDFALL:-}" -e FSR_CLEAR="${FSR_CLEAR:-}" -e FSR_AUTO="${FSR_AUTO:-}" -e FSR_GATE="${FSR_GATE:-}" -e FSR_CUT="${FSR_CUT:-}" -e FSR_MVCHECK="${FSR_MVCHECK:-}" -e FSR_UIMOTION="${FSR_UIMOTION:-}" -e FSR_OVCLEAN="${FSR_OVCLEAN:-}" ${RES_DEF:+-e FSR_RES_PCT=50} "$@" -e LSFG_NAME=FT -e LSFG_OUT="$out" -e LSFG_FSR_DIR="$ROOT/out/fsr" "$IMAGE" python3 -I -B mklsfg.py
 }
 mklsfg_run "$ROOT/out/fsr"
 if [ -n "$RES_TOGGLE" ]; then   # FSR_RES_PCT=toggle: the 50% sequence as FSR_RES_PCT=50 generates it, from the same kernels

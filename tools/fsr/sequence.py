@@ -350,6 +350,10 @@ assert os.environ.get('FSR_UIMOTION', '') in ('', '0', '1'), 'FSR_UIMOTION: 1, 0
 assert not UIMOTION or (SEQ == 'fg' and HUD == 'layer' and HUDPREV and HUDFALL and STRADDLE == 2 and FEED and GATE and not SHADE), \
     'FSR_UIMOTION=1 is built on int26\'s chain: FSR_SEQ=fg FSR_HUD=layer FSR_HUDPREV=1 FSR_HUDFALL=1 FSR_STRADDLE=2 ' \
     'FSR_MV=copy FSR_GATE=1, not FSR_SHADE=1 (its kernel is fi_interpolate_atlas_hudfall_lightz_slide_hc_straddle2 with ffx-uimotion.patch)'
+# FSR_PERF4=1 swaps only the UIMOTION interpolation kernel (ffx-perf4.patch).
+assert os.environ.get('FSR_PERF4', '') in ('', '0', '1'), 'FSR_PERF4: 1, 0 or nothing'
+PERF4 = os.environ.get('FSR_PERF4') == '1'
+assert not PERF4 or UIMOTION, 'FSR_PERF4=1 needs FSR_UIMOTION=1'
 PLACE = os.environ.get('FSR_PLACE', '') not in ('', '0')  # FSR_PLACE=1: the light of the place below a still vehicle (pxl_place.comp)
 assert os.environ.get('FSR_PLACE', '') in ('', '0', '1'), 'FSR_PLACE: 1, 0 or nothing'
 assert not PLACE or SEQ == 'fg', 'FSR_PLACE=1 needs FSR_SEQ=fg'
@@ -959,6 +963,8 @@ else:
             """fichain's dispatch e as a pass of the console: the kernel (its *_atlas variant where the pyramid is bound)
             with the bindings in the order of its json, each the console's image of fichain's resource."""
             kern = perf2_kernel(fgcap.console_kernel(e['name']))
+            if PERF4 and e['label'] == 'fi_interpolate':
+                kern += '_p4'
             j = json.load(open(os.path.join(FSR_DIR, kern + '.json')))
             assert j['bindings'][[b['kind'] for b in j['bindings']].index('uniform')]['bytes'] == 192 and \
                 um(kern)['members'] == um('fi_interpolate')['members'], kern     # cbFI as fichain packs it
@@ -1595,6 +1601,7 @@ else:
         if LIGHTMV: INFO['lightmv'] = 1                  # FSR_LIGHTMV: fi_interpolate_atlas_hudfall_lightz_slide_mv[_hc] and pxl_apply*_mv (absent without it)
         if PERF2: INFO['perf2'] = 1                      # FSR_PERF2: the *_msad search, the *_nd passes, hud_coarse_batch (absent without it)
         if PERF3: INFO['perf3'] = 1                      # FSR_PERF3: pxl_place_mean[_hud]_fast and pxl_place[_hud]_fast (absent without it)
+        if PERF4: INFO['perf4'] = 1                      # FSR_PERF4: fi_interpolate_*_uim_p4 (absent without it)
         if PLACEGATE: INFO['placegate'] = 1              # FSR_PLACEGATE: pxl_place_need, pxl_place_mean[_hud]_gate, pxl_place[_hud]_gate (absent without it)
         if SLIDE: INFO['slide'] = 1                      # FSR_SLIDE: fi_interpolate_atlas_hudfall_lightz_slide (absent without it)
         if PREVZH: INFO['prevzh'] = PREVZH               # FSR_PREVZ=4, 5: fi_disocclusion_mask_atlas_dm_sil_still_lightz_prevzh, _prevzv on the kept image (absent without it)

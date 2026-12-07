@@ -6979,3 +6979,28 @@ icon carries the current frame's background with it. `check-hud.py`, `check-scre
 **Not shown:** int28b itself on the console; int28bm, so stage `ui` has never compared the console's kernels with the PC
 on a console capture; anything at 50% on the console (the release config's size); driving, subtitles and prompts in
 motion; how often a real marker passes other UI and is held.
+
+## Cheaper interpolation (FSR_PERF4=1)
+
+int32f adds `FSR_PERF4=1` to v1.1.1's defines, and int32fp also enables `FSR_PROF=1`. Both render sizes replace
+`fi_interpolate` with its `*_uim_p4` variant (group `fihflightzscst2uimp4`, `ffx-perf4.patch` behind
+`FFX_FRAMEINTERPOLATION_PERF4`). Interior HUD-free samples issue four colour reads in one clause and accumulate
+in the old order. The weight sum uses `precise` to preserve the separate multiplies and adds. Without it, lavapipe
+changed two SDR pixels by one code in the replay of `tri-d02`. ACO emits the original weight arithmetic and colour
+multiply and FMAs. Bit-identical flow and game vectors share the game samples, with the final blend still computed.
+A clear depth bit skips the long light path, and moving UI pixels skip the light rule. The game colours and flow
+vector are computed after the light decision. Passes, bindings, dispatches and barriers match the release.
+
+RADV 25.2.8 at gfx1030 wave32 gives 64 VGPRs, 128 SGPRs, 16 waves a SIMD and 0 LDS in both builds. ACO uses 49
+VGPRs before scheduling against 62. The static counts grow from 2841 to 2966 instructions and 151 to 167 VMEM
+because both the interior and edge paths are emitted. A plain pixel issues 27 image reads and five coarse reads
+in either build with different vectors, or 19 and three in `_p4` with equal vectors. The release kernel is byte
+for byte run 101's `_uim` kernel, which took 1.82 and 1.89 ms in its two 60% profiles. The estimated saving is
+0.05 to 0.20 ms a list from fewer dependent waits and repeated reads, with no change in occupancy.
+
+`check-same.py perf4 --fuzz 7 --big 6 --big50 6 --neg --trace` matched both output images in 19 fuzz cases, with
+all seven faults caught. Four lab scenes (one in PQ) and four SDR console captures (`tri-d01..d03` and `tri-foot1`)
+also matched. The ordinary path with two usable game samples, no HUD cell and no rule took 63 to 76% of the pixels
+in the driving captures. Exact game/flow vector matches were rare in those captures. The release without the option
+reproduces `7b16daa5e5f5` and the normal build `86478f3e0f52`. The two builds passed listlint and its 20 faults at
+both resolutions, with the injector's runtime selection checked too.
