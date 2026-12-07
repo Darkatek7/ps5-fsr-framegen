@@ -376,7 +376,9 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   controller only): one controller read 1.00 a flip, the slot ours, rc 0; both shortcuts open and close the menu (the
   longest hold seen 404 ms), 300 ms does not, both on/off shortcuts toggle; the game itself reacts to L3+R3 (a grey view
   with a person marked red); two 30 ms taps of Down gave one step in one try of four. Not met: a second controller, the
-  reporter's setup. Released as the prerelease v1.1.1-test.1 for the reporter. Seen, not changed: main.c's exit path writes
+  reporter's setup. Released as the prerelease v1.1.1-test.1 for the reporter; on the reporter's Fat 13.60 (kstuff-ng, ShadowMount+,
+  OnionHEN, PS Patch System) L1+R1+Right opened the menu at the first try, the controller read once a flip, the slot ours;
+  their logs not read here yet. int31b is **v1.1.1** (2026-12-07). Seen, not changed: main.c's exit path writes
   `pad_orig` back into the slot without checking that it still holds LPZ's routine.
   `FSR_PLACE=1` (with `FSR_SEQ=fg`, with `FSR_HUD=layer` also
   `FSR_HUDPREV=1`; int19 is int18 plus it, built 2026-12-03, not run on the console): `pxl_place.comp` after `pxl_apply`.
@@ -411,7 +413,7 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   FSR_SLIDE=1 FSR_STILLFIELD=1 FSR_STILLLAND=3 FSR_WAIT=1 FSR_GATE=1 FSR_CUT=1 FSR_BARRIER=lean FSR_PXLIGHT=1 FSR_PREVZ=6
   FSR_PXBAND=1 FSR_OVCLEAN=1 FSR_PXSPLIT=1 FSR_HUDCOARSE=1 FSR_PLACE=1 FSR_PERF2=1 FSR_PERF3=1 FSR_CAP=pair`; v0.4.0 (int27)
   adds `FSR_STRADDLE=2 FSR_MVCHECK=1 FSR_RES_PCT=toggle` (and so `FSR_DEPTH=hook`); v1.0.0 (int28b) adds `FSR_UIMOTION=1`
-  (without it the build is v0.4.0 byte for byte); v1.1.0 (int30) adds `FSR_LPZ13=1` (without it, v1.0.0 byte for byte). Every test build ends with `listlint.py`, which rebuilds
+  (without it the build is v0.4.0 byte for byte); v1.1.0 (int30) adds `FSR_LPZ13=1` (without it, v1.0.0 byte for byte); v1.1.1 (int31b) adds `FSR_PADFIX=2` (without it, v1.1.0 byte for byte). Every test build ends with `listlint.py`, which rebuilds
   the per-frame lists with the injector's own builder on the PC and checks packet framing, every address and every
   pass's descriptors against its kernel, and every hazard between two passes against the barriers between them
   (`--selftest`: 14 injected faults, 20 with `FSR_BARRIER=lean`). The default uses the original
