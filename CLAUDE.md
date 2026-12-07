@@ -253,6 +253,14 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   7.14), one capture at a turn `placeneed` ok (0 of the PC's blocks missing), `placemean` inconclusive (704 blocks, 100% by
   the rule), `place` ok; while driving it may cost from about 0.3 ms less to 0.1 ms more than int22 (16 to 64% of the
   blocks marked, not measured), so int22 stays the play build; "Only the blocks the apply reads (FSR_PLACEGATE=1)" in stream-measure.md.
+  On v1.1.1 (2026-12-07, PC only, not run): int32g (v1.1.1 + it) and int32gp (+ `FSR_PROF=1`) are built. listlint's
+  `placegate_check` and `--memory need` show that at 60% and at 50% only the clear, the need pass and the gated mean and apply
+  touch F1[0]'s memory (the selftest 25 faults, 5 of them the gate's). `pxl_mean` overwrites the stale block light before any
+  other pass reads it (`--memory 55`). `check-same.py placegate --chain v111 [--render50]` runs v1.1.1's chain, with the
+  render inputs resampled to 50% for the second. On 13 lab scenes at both sizes and on fuzz with 50% cases every picture is
+  equal and every block read is marked. The lab drives mark 16 to 64% at both sizes. The model, from run 96's profiles, puts
+  the gate while driving between about 0.25 ms saved and 0.4 ms lost; the need pass's cost while driving is not measured. So
+  it may lengthen the list. int32gp against int32p decides (passes 90 to 94 against 90 to 92); "On v1.1.1" there.
   `FSR_STILLLAND=1`, `2` or `3` (with `FSR_STILLFIELD=1`; 2026-12-04; int24 on the console in run 97, the owner driving):
   `ffx-stillland.patch` on top of `ffx-stillfield.patch`, against the followed vehicle's plate whose lower edge a fast turn
   draws stepped, with a block of another shade below. `FSR_STILLFIELD`'s still test looks at the target texel, where in a

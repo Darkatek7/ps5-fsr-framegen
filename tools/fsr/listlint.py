@@ -4,7 +4,7 @@
 the PC by the injector's own code (tools/fsr/listlint.c around lpz/source/mihawk/lsfg_build.h) and checked here.
 
   listlint.py <dir> [--cflags "-DFSR_HOOK_COPY ..."] [--sdr] [--diff <other dir>] [--dump <file>] [--quiet] [--selftest]
-               [--res 60|50]
+               [--res 60|50] [--memory <image index>|need[,...]]
 
 <dir> holds what tools/fsr/sequence.py generated for one build (lsfg_pipe_ft.h, fsr_manifest.json, fsr_copy.h);
 the kernels' json are read from out/fsr. The defines a build passes to the injector (FSR_HOOK_COPY, FSR_HUD_LAYER,
@@ -30,10 +30,17 @@ What it checks, for each of the eight lists (two display buffers k times three h
             uniform blocks inside the allocation with a range that covers the block, images that are one of the
             sequence's images (address, size, format, tiling), a display buffer, or a descriptor the game gave,
             verbatim; storage images not on the game's memory.
+  placegate FSR_PLACEGATE=1 (the manifest's 'placegate'): the need bitmap's memory (F1[0]'s with FSR_OF=lite) is touched
+            in every frame generation list by its clear, pxl_place_need*, pxl_place_mean*_gate and pxl_place*_gate alone,
+            once each, in this order, with the access each must have (placegate_check); not in the "game only" lists.
 With --diff it prints the packets one list has and the other has not, addresses normalised to the allocation.
+With --memory it prints, list by list, every dispatch (any binding, used or not) and CP packet that touches the memory
+of image <n> of the sequence, or of the need bitmap's host ('need').
 --selftest injects the faults the console's crashes of runs 39 and 40 were suspected of (a packet count off by one, an
 address without the allocation's base, a descriptor at 0x20000, another pass' table, bindings that are not the
 kernel's, a capture section off by a word, ...) into this build's lists and tables, one at a time: each must be caught.
+With FSR_PLACEGATE=1 also: another pass's buffer on the bitmap's memory, the bitmap's clear left out, and the barriers
+between the clear, the need pass, the gated block light and the gated apply, each left out.
 """
 import json, os, re, subprocess, sys, tempfile, difflib
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -195,8 +202,9 @@ def kernel_access(d, k):
         cache[k] = (acc, barrier.uniform_bytes(sid, FSR_DIR))
     return cache[k]
 
-def pass_memory(d, slot, i):
-    """[(lo, hi, access, binding type, what)]: the memory pass i of table slot `slot` touches, by its descriptors"""
+def pass_memory(d, slot, i, unused=False):
+    """[(lo, hi, access, binding type, what)]: the memory pass i of table slot `slot` touches, by its descriptors
+    (unused: also the bindings its kernel never touches, with access '')"""
     va, tsz, npass = d['va'], d['table_sz'], len(d['passes'])
     p = d['passes'][i]
     t = d['tables'][(slot * npass + i) * tsz // 4:(slot * npass + i + 1) * tsz // 4]
@@ -212,7 +220,7 @@ def pass_memory(d, slot, i):
         w = t[off[b] // 4: off[b] // 4 + 8]
         if c == 'U':
             n = ub[nu] if nu < len(ub) else 48; nu += 1
-        if c == 'P' or not a: continue
+        if c == 'P' or not (a or unused): continue
         if c in 'UB':
             lo = a64(w[0], w[1]); hi = lo + (n if c == 'U' else w[2])
             if lo >= va + d['off_const'] and hi <= va + d['off_const'] + d['consts_len']:
@@ -488,6 +496,115 @@ def check(d, man, lint, prof):
         co, cl = L['cap']
         if co: hazard_check(d, lint, nm + ' (no capture)', [x for x in P if not co <= x[0] < co + cl], sink, d.get('lean'), notes)
     d['_notes'] = sorted(notes)
+    if man.get('placegate'): placegate_check(d, man, lint)
+
+def memory_users(d, lo, hi):
+    """Everything of the lists that touches the memory [lo, hi): each dispatch with a descriptor in it (any binding of its
+    table, whether its kernel uses it or not, an alias counted as the image it lies in) and each CP packet address in it.
+    -> [dict(list, word, cap (in the capture section), pass (None for a CP packet), kernel, access, push)], push: the
+    dispatch's USER_DATA_3/4 (vg_clear's words a row and rows). A list that does not frame is left out (check() says so)."""
+    out = []
+    for s, L in enumerate(d['lists']):
+        try: P = packets(L['words'])
+        except ValueError: continue
+        co, cl = L['cap']
+        disp = {n: (slot, i) for n, slot, i in list_dispatches(d, P)}
+        regs = {}
+        for n, (o, op, w) in enumerate(P):
+            cap = bool(co) and co <= o < co + cl
+            if op == 0x76:
+                for q, v in enumerate(w[2:]): regs[0xb000 + 4 * (w[1] + q)] = v
+            elif op == 0x15:
+                slot, i = disp[n]
+                acc = [a for a_, b_, a, c, what in pass_memory(d, slot, i, unused=True) if a_ < hi and lo < b_]
+                if acc:
+                    out.append(dict(list=s, word=o, cap=cap, pass_=i, kernel=d['knames'][d['passes'][i]['k']],
+                                    access=''.join(sorted(set(''.join(acc)))) or '-', push=(regs.get(0xb90c), regs.get(0xb910))))
+            else:
+                addrs = []
+                if op == 0x49: addrs.append(a64(w[3], w[4]))
+                elif op == 0x3c: addrs.append(a64(w[2], w[3]))
+                elif op == 0x40:
+                    if w[1] & 0xf in (1, 2): addrs.append(a64(w[2], w[3]))
+                    if (w[1] >> 8) & 0xf in (2, 5): addrs.append(a64(w[4], w[5]))
+                elif op == 0x5f: addrs.append(a64(w[1], w[2]) + 4 * w[3])
+                if any(lo <= a < hi for a in addrs):
+                    out.append(dict(list=s, word=o, cap=cap, pass_=None, kernel=OPS[op], access='cp', push=None))
+    return out
+
+def list_label(s): return ('list k%d h%d' % (s // 3, s % 3)) if s < 6 else 'list k%d game only' % (s - 6)
+
+def memory_report(d, spec):
+    """--memory: who touches the memory of image <n> (an image of the sequence, its whole memory), or of the need
+    bitmap's host ('need'), in each list: the dispatches in list order with their access, and CP packets"""
+    va = d['va']
+    if spec == 'need':
+        hosts = placegate_host(d)
+        if not hosts: print('memory need: no pxl_place_need pass in this build'); return
+        (lo, hi, what), = hosts
+    else:
+        n = int(spec); im = d['images'][n]
+        lo, hi, what = va + d['off_images'] + im[0], va + d['off_images'] + im[0] + max(im[1], 1), 'image %d' % n
+        print('memory image %d: %dx%d format %d, %d bytes%s' % (n, im[2], im[3], im[4] & 0xffff, im[1], ', tiled' if im[5] else ''))
+    users = memory_users(d, lo, hi)
+    for s in range(len(d['lists'])):
+        mine = [u for u in users if u['list'] == s]
+        print('  %s, %s: %s' % (list_label(s), what, ', '.join('%s%s (%s%s)' % ('[cap] ' if u['cap'] else '', u['kernel'],
+              u['access'], '' if u['pass_'] is None else ', pass %d' % u['pass_']) for u in mine) or 'nothing'))
+
+# FSR_PLACEGATE=1: the passes that may touch the need bitmap's memory, in this order in every frame generation list
+NEED_ROLES = (('the bitmap\'s clear', lambda k: k == 'vg_clear', 'w'),
+              ('the need pass', lambda k: k.startswith('fsr_pxl_place_need'), 'rw'),
+              ('the gated block light', lambda k: k.startswith('fsr_pxl_place_mean') and k.endswith('_gate'), 'r'),
+              ('the gated apply', lambda k: k.startswith('fsr_pxl_place') and not k.startswith('fsr_pxl_place_mean') and k.endswith('_gate'), 'r'))
+
+def placegate_host(d):
+    """the memory the need bitmap lies in: the need pass's one buffer binding, widened to the image it lies in (F1[0] with
+    FSR_OF=lite, an image of its own otherwise) -> (lo, hi, what)"""
+    hosts = set()
+    for i, p in enumerate(d['passes']):
+        if not d['knames'][p['k']].startswith('fsr_pxl_place_need'): continue
+        for slot in range(6):
+            hosts |= {(lo, hi, what) for lo, hi, a, c, what in pass_memory(d, slot, i, unused=True) if c == 'B'}
+    return hosts
+
+def placegate_check(d, man, lint):
+    """FSR_PLACEGATE=1 (the manifest's 'placegate'): the need bitmap's memory, wherever the sequence put it, is touched in
+    every frame generation list by exactly the bitmap's clear (vg_clear, both buffers there, at least the bitmap's words),
+    pxl_place_need* (read-write: its atomics), pxl_place_mean*_gate and pxl_place*_gate (read only), once each and in this
+    order; in the capture section only by those kernels and capture copies reading it; in the "game only" lists and by CP
+    packets not at all. So no other pass binds, aliases or relies on that memory, and nothing reads a bitmap of another
+    list. (The barriers between them are hazard_check's.)"""
+    hosts = placegate_host(d)
+    if len(hosts) != 1: lint.bad('placegate', 'the need passes\' bitmap buffers: %s, not one memory' % sorted(hosts)); return
+    lo, hi, what = hosts.pop()
+    rows = -(-man['height'] // 16)                       # the need pass's words: 8 a row of 16 x 16 blocks
+    users = memory_users(d, lo, hi)
+    for s, L in enumerate(d['lists']):
+        try: packets(L['words'])
+        except ValueError: continue                      # (check() reports a list that does not frame)
+        nm = '%s, the need bitmap\'s memory (%s)' % (list_label(s), what)
+        mine = [u for u in users if u['list'] == s]
+        if s >= 6:
+            for u in mine: lint.bad(nm, 'word %d: %s (%s) in a "game only" list' % (u['word'], u['kernel'], u['access']))
+            continue
+        main = [u for u in mine if not u['cap']]
+        roles = []
+        for u in main:
+            r = [j for j, (_, f, _) in enumerate(NEED_ROLES) if f(u['kernel'])]
+            if not r or u['pass_'] is None: lint.bad(nm, 'word %d: %s (%s) touches it' % (u['word'], u['kernel'], u['access'])); continue
+            roles.append(r[0])
+            if u['access'] != NEED_ROLES[r[0]][2]: lint.bad(nm, 'word %d: %s %s it, %s expected' % (u['word'], u['kernel'], u['access'], NEED_ROLES[r[0]][2]))
+            if r[0] == 0:
+                ew, eh = u['push']
+                if not ew or ew * eh < 8 * rows: lint.bad(nm, 'word %d: the clear zeroes %s words, the bitmap has %d' % (u['word'], (ew or 0) * (eh or 0), 8 * rows))
+        if roles != list(range(len(NEED_ROLES))):
+            lint.bad(nm, 'its users are %s; expected %s, once each, in this order' % (
+                [NEED_ROLES[j][0] for j in roles], [x[0] for x in NEED_ROLES]))
+        for u in mine:
+            if not u['cap']: continue
+            if u['pass_'] is None or not (any(f(u['kernel']) for _, f, _ in NEED_ROLES[1:]) or (u['kernel'] == 'boxcopy' and u['access'] == 'r')):
+                lint.bad(nm, 'word %d (capture section): %s (%s) touches it' % (u['word'], u['kernel'], u['access']))
 
 def sig(d, o, op, w):
     """a packet as text, addresses normalised"""
@@ -595,6 +712,35 @@ def selftest(d, man):
             if after:
                 faults['lean: a barrier only frames without a capture need'] = lambda x: nop(x, P[after[0] + 1][0], 10)
                 want['lean: a barrier only frames without a capture need'] = lambda fs: fs and all('(no capture)' in f for f in fs) and any('no barrier between' in f for f in fs)
+    if man.get('placegate'):
+        # FSR_PLACEGATE=1: placegate_check must see another pass's buffer on the bitmap's memory and a list without the
+        # bitmap's clear; hazard_check each barrier between the clear, the need pass, the gated block light and the gated
+        # apply left out (the lean faults above take the list's first lean barrier, not these)
+        co0 = d['lists'][0]['cap'][0] or len(words)
+        disp0 = [(n, i, d['knames'][d['passes'][i]['k']]) for n, slot, i in list_dispatches(d, P) if P[n][0] < co0]
+        (hlo, hhi, hwhat), = placegate_host(d)
+        at = {o: n for n, (o, q, w) in enumerate(P)}       # the four passes on the bitmap's memory, as (packet, pass, kernel)
+        mine = [u for u in memory_users(d, hlo, hhi) if u['list'] == 0 and not u['cap']]
+        role = [next((at[u['word']], u['pass_'], u['kernel']) for u in mine if f(u['kernel'])) for _, f, _ in NEED_ROLES]
+        def nop_at(x, o, n): x['lists'][0]['words'][o:o + n] = [0xc0001000 | ((n - 2) << 16)] + [0] * (n - 1)
+        def no_barriers(a, b):
+            def f(x):
+                for o, q, w in P[role[a][0] + 1:role[b][0]]:
+                    if (q == 0x46 and w[1] == 0x407) or (q == 0x49 and (w[2] >> 29) == 1) or q in (0x3c, 0x58): nop_at(x, o, len(w))
+            return f
+        def pair_caught(ka, kb): return lambda fs: any('no barrier between' in f and '(%s)' % ka in f and '(%s)' % kb in f for f in fs)
+        for a in range(len(NEED_ROLES) - 1):
+            nmf = 'placegate: no barrier between %s and %s' % (NEED_ROLES[a][0], NEED_ROLES[a + 1][0])
+            faults[nmf] = no_barriers(a, a + 1); want[nmf] = pair_caught(role[a][2], role[a + 1][2])
+        faults['placegate: the bitmap\'s clear left out'] = lambda x: nop_at(x, P[role[0][0]][0], len(P[role[0][0]][2]))
+        want['placegate: the bitmap\'s clear left out'] = 'need bitmap\'s memory'
+        i_b, b_b = next((i, b) for n, i, k in disp0 if not any(f(k) for _, f, _ in NEED_ROLES)
+                        for b, c in enumerate(d['passes'][i]['type']) if c == 'B')
+        def foreign(x):
+            t = tword(i_b, b_b)
+            x['tables'][t] = hlo & 0xffffffff; x['tables'][t + 1] = (x['tables'][t + 1] & ~0xffff) | (hlo >> 32)
+        faults['placegate: another pass\'s buffer on the bitmap\'s memory'] = foreign
+        want['placegate: another pass\'s buffer on the bitmap\'s memory'] = 'touches it'
     bad = 0
     for name, f in faults.items():
         x = copy.deepcopy(d); f(x); L = Lint(name); check(x, man, L, man.get('prof'))
@@ -617,7 +763,7 @@ def main():
     cflags = opt('--cflags', '')
     sdr = opt('--sdr', flag=True); quiet = opt('--quiet', flag=True); st = opt('--selftest', flag=True)
     other = opt('--diff'); ocflags = opt('--diff-cflags', cflags); dump = opt('--dump')
-    res = opt('--res')
+    res = opt('--res'); mem = opt('--memory')
     if len(av) != 1 or res not in (None, '60', '50'): print(__doc__); sys.exit(2)
     gen = av[0]
     seq = gen
@@ -638,6 +784,7 @@ def main():
         len(d['passes']), 2 * 3 * len(d['passes']) * d['table_sz'], '/'.join(str(x) for x in d['_bars'][0]) if d.get('_bars') else '?',
         'ok' if not lint.findings else '%d FINDINGS' % len(lint.findings)))
     for f in lint.findings[:200 if not quiet else 20]: print('  ' + f)
+    for spec in (mem.split(',') if mem else []): memory_report(d, spec)
     if d.get('_notes'):
         print('  note: %d reads through the scalar cache of memory an earlier pass of the list wrote, without a K$ invalidation '
               'between (the barrier as before cannot: gfx10\'s RELEASE_MEM has no field for it; FSR_BARRIER=lean\'s do), e.g.' % len(d['_notes']))

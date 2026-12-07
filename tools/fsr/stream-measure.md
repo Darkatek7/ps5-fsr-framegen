@@ -6365,6 +6365,114 @@ the owner drives:
 
 int22 stays the play build.
 
+### On v1.1.1 (int32g, int32gp; 2026-12-07, PC only)
+
+int32g is v1.1.1 (int31b) plus `FSR_PLACEGATE=1`; int32gp adds `FSR_PROF=1`. The place kernels are int23's, byte for byte,
+and one kernel set serves both sequences of `FSR_RES_PCT=toggle`. Not run on the console.
+
+**The bitmap's memory** (`listlint.py`, which decodes every list of both sequences):
+
+- In int32g, F1[0]'s memory (image 24, 480 x 270 `16_16_SINT`, 768 KiB) is touched in each of the six FSR lists, at 60% and
+  at 50%, by four passes and nothing else: the bitmap's `vg_clear` (w), the need pass (rw), the gated mean (r) and the gated
+  apply (r). No CP packet and neither "game only" list touches it. In int31b nothing touches it.
+- `--memory <image>|need` prints that report. `placegate_check` runs in every build with the gate. A list fails unless:
+  - those four passes touch the memory once each, in this order and with that access, outside the capture section;
+  - the clear covers 8 x ceil(H / 16) words;
+  - in the capture section only the gated passes or a capture copy read it.
+- The selftest injects five more faults, all caught (25 in all): each of the three barriers between the four passes removed,
+  the clear left out, another pass's buffer moved onto the bitmap.
+- The clear's third binding is the `DUMMY` buffer every `vg_clear` zeroes 8 words of.
+- The images stay 205.4 MiB at 60% and 171.6 MiB at 50%, and the pool cut 256 MiB.
+
+**The block light outside the marked blocks** is the other memory whose contents the gate changes. `--memory 55`
+(`pxl_mean`'s memory, which holds `place4` and `place16`) gives the same order in every FSR list at both sizes:
+
+- `pxl_mean_rgb_ov` (w), then `pxl_apply_rgb` (r), `pxl_band` (r), the gated mean (w) and the gated apply (r);
+- no "game only" list touches it.
+
+`pxl_mean_rgb` writes every texel of its 1920 x 540 image in every list: 120 x 68 groups of 8 x 8 for 960 x 540 blocks, two
+texels each, unconditionally. `place4` and `place16` lie in its 64 KiB blocks 0 to 77 (block rows 0 to 5, inside its 540
+rows). So what the gated mean leaves stale is overwritten before any other pass reads it, as in int31b.
+
+**The lists.** Against int31b's, every dispatch of listlint's dumps compared with the memory each binding touches as
+image offsets, the push constants and the barrier after it:
+
+- the bitmap's clear and the need pass are added, each with a lean barrier;
+- the mean pass and the apply take their `_gate` kernels;
+- the barrier after `pxl_band` goes, since the clear does not touch what the band wrote and the clear's own lean barrier
+  drains both.
+
+Nothing else changes. The lists are 2933 words (int31b 2869), with 129 passes. The barriers after the passes are 18 none,
+47 lean and 12 full (int31b 17 / 46 / 12). listlint is clean at 60%, at 50% and for both `--res`.
+
+**Byte identity.** The tree builds v1.1.1 without `FSR_PLACEGATE` (7b16daa5) and the normal build (86478f3e). The `FSR_PROF`
+fix this needed is a4ecdf1 (`g_fsr_prof_state`).
+
+**The picture** (`check-same.py placegate` on lavapipe: the ungated passes against the gated ones, every pixel of the
+picture, and the bitmap against the blocks the apply really reads). New options:
+
+- `--chain v111` runs fichain with v1.1.1's options. Those are int18's plus `pxsplit`, `hudcoarse`, `place`, `stillland=3`,
+  `straddle=2` and `uimotion`: 41 passes, `fi_interpolate`'s `_straddle2_uim` kernel and `ui_draw`.
+- `--render50` resamples a scene's render inputs to half the display size (nearest texel, the vectors scaled).
+- `--small50` adds fuzz cases at 1000 x 604 rendered at 500 x 302, a size the negative controls take.
+
+Results:
+
+- **Lab scenes**, v1.1.1's chain, both kernel sets: 13 scenes at 60% and the same 13 at 50%. Every picture is equal and
+  every block read is marked. The marked share is of the 32400 blocks, for the HUD kernels; the rows at 50% are the same
+  captures resampled.
+
+  | scene | 60%: read / marked | relit | 50%: read / marked | relit |
+  |---|---|---|---|---|
+  | run 62's drive-1 to drive-6, drive-4 in PQ | 5284 / 5325 (16.4%) to 13099 / 13159 (40.6%) | 72903 to 215155 | 5181 / 5235 (16.2%) to 12999 / 13082 (40.4%) | 71911 to 217831 |
+  | tri-d01, tri-d03 | 20602 / 20792 (64.2%), 19214 / 19329 (59.7%) | 280769, 1248979 | 19526 / 19751 (61.0%), 19291 / 19402 (59.9%) | 280311, 1250945 |
+  | chases (car, truck), run 69's sky-r2 | 991 / 993 to 1800 / 1800 (3.1 to 5.6%) | 16 to 139 | 978 / 978 to 1798 / 1798 | 24 to 110 |
+  | run 93's night1 (HDR) | 0 / 0 | 0 | 0 / 0 | 0 |
+
+- **Fuzz:** placefast's inputs (`--fuzz 12 --big 2 --big50 2 --small50 6`), 22 cases for each kernel set, every picture equal
+  and every block read marked. The cases: 6 at 1920 x 1080 and 6 at 1000 x 604 at 60%, 2 at 3840 x 2160 rendered at
+  2304 x 1296, 2 at 3840 x 2160 rendered at 1920 x 1080 (31% to 69% of their blocks marked) and 6 at 1000 x 604 rendered at
+  500 x 302 (0% to 96%). In all: 4630762 pixels relit, 9560399 past (6), 127230 blocks read and 130263 marked of 414576.
+- **Negative controls:** the thirteen of int23, run twice: with the fuzz above, and with `--small50 6` alone, so every
+  control meets only 50% cases. Both runs give int23's verdicts: twelve caught; light4's mark not, as proven.
+- **The `_fast` kernels at 50%** (`check-same.py placefast --big50 1 --small50 6 --neg`), which v1.1.1 runs and the gated
+  ones are built on: 28 cases equal, all 7 negative controls caught.
+
+**What none of this exercises:** a MOVING UI tile. The scenes' synthetic HUD stands still on screen, so `_uim` and
+`ui_draw` act as without UI motion. The place kernels bind nothing of the UI motion (their bindings: the field, the
+vectors, the depth, the mask, the frames, the picture, the HUD layer, the kept coverage, LPZ's UI words, the block light and
+the bitmap). The claim "the same picture" rests on the fuzz, which takes any picture. `ui_draw` runs after the place passes
+on the same picture.
+
+**What it should do while driving** (estimated, not measured; it may make the list longer). Only the place passes change.
+From run 96's turning profiles (int22mp against int23mp, about 2.5% of the blocks marked):
+
+- the ungated mean and apply together: 0.645 + 0.282 = 0.93 ms;
+- the gated mean and apply with almost nothing marked: 0.071 + 0.064 = 0.14 ms;
+- the need pass: 0.416 ms.
+
+With a share f of the blocks marked, the gate saves about S(f) = 0.79 (1 - f) - N, where N is the need pass's cost while
+driving. N was measured only on foot (0.23 standing, 0.42 turning). While driving its marking path runs for 0.6 to 3.3
+million pixels a frame (the lab drives' pixels past (6)), so N is probably larger. Break-even is f = 1 - N / 0.79: 47% at
+N = 0.42, 30% at N = 0.55, 11% at N = 0.70.
+
+| marked share | N = 0.42 | N = 0.55 | N = 0.70 |
+|---|---|---|---|
+| 16% (drive-5) | 0.24 ms saved | 0.11 saved | 0.04 lost |
+| 29% (drive-1, drive-3) | 0.14 saved | 0.01 saved | 0.14 lost |
+| 40% (drive-2, drive-4) | 0.05 saved | 0.08 lost | 0.23 lost |
+| 62% (tri-d01, tri-d03) | 0.12 lost | 0.25 lost | 0.40 lost |
+
+- **At 50%** the place passes cost about the same: they run on display blocks and pixels, and only the vectors and depth
+  they read are smaller. The lab's shares come out within 3.2 points of 60%'s. But those are the same captures resampled, one
+  vehicle (a pickup), so they say nothing new about other vehicles or roads.
+- **On foot** it saved 0.39 ms a list in run 96 (int23mp: 0.74 -> 0.35 standing, 0.93 -> 0.55 turning).
+- **While driving** expect between about 0.25 ms saved and 0.4 ms lost, likely near zero on roads like run 62's. That is
+  not enough to bring 60% to 33.3 ms while driving.
+- **int32gp's profile decides.** Compare the sum of passes 90 to 94 (`pxl_band`, the clear, the need pass, the gated mean
+  and apply) with passes 90 to 92 of int32p (v1.1.1 + `FSR_PROF=1`, the same lists otherwise). In int32gp `pxl_band` ends
+  without a barrier, so its time lands on the clear's line. Compare list totals only at the same place and motion.
+
 ## The plate's lower edge in a turn (FSR_STILLLAND)
 
 2026-12-04; int24 on the console in run 97 with the owner driving ("On the console" at the end of this section). The play build int22 still draws the lower corner of the followed pickup's

@@ -69,6 +69,14 @@ Inputs:
               drive every branch; the census says how many pixels each one took.
   --big N     N more fuzz cases at the console's size (3840 x 2160, render 2304 x 1296).
   --big50 N   (pxsplit, placefast, placegate) N more at an FSR_RES_PCT=50 build's size (render 1920 x 1080), after those.
+  --small50 N (placefast, placegate) N more at 1000 x 604 rendered at 500 x 302, FSR_RES_PCT=50's ratio at a size the
+              negative controls take (placegate's --neg pool holds the small cases; run with --small50 alone, every
+              control must be caught on 50% cases).
+  --chain C   (placefast, placegate) the chain --scenes run: int18 (default) or v111, v1.1.1's (int18 and FSR_PXSPLIT,
+              FSR_HUDCOARSE, FSR_PLACE, FSR_STILLLAND=3, FSR_STRADDLE=2, FSR_UIMOTION=1: the place passes on the inputs the
+              released chain gives them).
+  --render50  (placefast, placegate) --scenes with their render inputs resampled to 1920 x 1080 (nearest texel, vectors
+              scaled), as an FSR_RES_PCT=50 build renders; the kept image is then the stand-in.
   --scenes    lab scenes (the frame generation lab's format; its reader is imported from $LAB, default
               ~/ps5-framegen-testlab): the whole chain of int18 runs on the scene (tools/fsr/fichain.py, with a synthetic
               HUD layer, its kept coverage and LPZ's counter box drawn into the previous frame) and the old and new passes
@@ -317,12 +325,28 @@ def pxsplit_fuzz(args, tally, sizes):
 
 INT18 = dict(dm=True, sil=True, still=True, hud_fall=True, edgefield=True, stillfield=True, light=True, lightz=True,
              slide=True, pxlight=True, pxband=True, border=True, of='lite', prevz_test='k', ovclean=True)
+# v1.1.1's chain (int31b; its GPU lists are int28b's, v1.0.0): int18 and FSR_PXSPLIT, FSR_HUDCOARSE, FSR_PLACE, FSR_STILLLAND=3,
+# FSR_STRADDLE=2, FSR_UIMOTION=1 (uiselftest.INT26 and the UI motion). FSR_PERF2's and FSR_PERF3's console kernels are not
+# fichain's; each is proven to write what the kernel it replaces writes (msad, nodist, hcbatch, placefast)
+CHAINS = dict(int18=INT18, v111=dict(INT18, pxsplit=True, hudcoarse=True, place=True, stillland=3, straddle=2, uimotion=True))
 
 
-def scene_inputs(path, labels, **extra):
-    """The whole chain of int18 (and the chain options in extra) on a lab scene, with a synthetic HUD and LPZ's counter
-    box in the previous frame; -> {label: (kernel, groups, resources the pass was given, push)} for the labels asked, and
-    a description."""
+def render50(p, sc):
+    """A scene's pair with its render-size inputs resampled to an FSR_RES_PCT=50 build's render size (1920 x 1080 at 4K):
+    nearest texel, the vectors (render pixels) scaled by the size ratio. -> (pair, render size)"""
+    rh, rw = p['depth'].shape
+    nw, nh = sc.display[0] // 2, sc.display[1] // 2
+    ix = np.minimum(((np.arange(nw) + 0.5) * rw / nw).astype(int), rw - 1)
+    iy = np.minimum(((np.arange(nh) + 0.5) * rh / nh).astype(int), rh - 1)
+    mv = p['mv'][iy][:, ix].astype(F) * np.array([nw / rw, nh / rh], F)
+    return dict(p, mv=mv.astype(p['mv'].dtype), depth=np.ascontiguousarray(p['depth'][iy][:, ix])), (nw, nh)
+
+
+def scene_inputs(path, labels, chain='int18', half=False, **extra):
+    """The whole chain of int18 (chain='v111': v1.1.1's; and the chain options in extra) on a lab scene, with a synthetic HUD
+    and LPZ's counter box in the previous frame; half: its render inputs resampled to 50% (render50; the kept image then
+    the stand-in made from them); -> {label: (kernel, groups, resources the pass was given, push)} for the labels asked,
+    and a description."""
     lab = os.environ.get('LAB', os.path.expanduser('~/ps5-framegen-testlab'))
     sys.path.insert(0, lab)
     from lab import scene as S
@@ -330,6 +354,7 @@ def scene_inputs(path, labels, **extra):
     sc = S.Scene(path)
     p = sc.pair()
     dw, dh = sc.display; rw, rh = sc.render
+    if half: p, (rw, rh) = render50(p, sc)
     hdr = p['prev'].dtype == np.uint32
     rng = np.random.default_rng(7)
     hud = np.zeros((dh, dw, 4), np.uint8)                 # a minimap frame, an icon, a faint glow below the threshold
@@ -348,11 +373,12 @@ def scene_inputs(path, labels, **extra):
         kept[d[:2 * (dh // 2), :2 * (dw // 2)].reshape(dh // 2, 2, dw // 2, 2).any((1, 3))] = 191
     (x, y, w, h) = fichain.OV_RECTS[1]
     sv.append(prev[y:y + h, x:x + w].copy())
-    taps = {}
+    taps, seen = {}, []
 
     class Tap(fichain.Chain):
         def dispatch(self, kernel, groups, binds, label=None, src='', push=None):
             lab_ = label or kernel
+            seen.append(kernel)
             if lab_ in labels:
                 res = {}
                 for k, v in binds.items():
@@ -362,15 +388,18 @@ def scene_inputs(path, labels, **extra):
                 taps[lab_] = (kernel, tuple(groups) + (1,) * (3 - len(groups)), copy_res(res), push)
             return super().dispatch(kernel, groups, binds, label, src, push)
 
-    game = dict(render=tuple(sc.render), display=tuple(sc.display), **sc.camera)
-    kw = dict(INT18, **extra)
+    game = dict(render=(rw, rh), display=tuple(sc.display), **sc.camera)
+    kw = dict(CHAINS[chain], **extra)
     from lab import methods as M
     M._fichain = fichain                                  # this checkout's chain, not the lab's $LAB_SISTER
-    kept_img, how = M.kept_image(p, sc, game, None)
+    kept_img, how = M.kept_image(p, sc, game, 'standin' if half else None)
     c = Tap(prev, p['cur'], p['mv'], p['depth'], game=game, log=lambda *a: None, snapshots=False, hud=hud, hud_prev=kept,
             ov_saves=tuple(sv), prevz=kept_img, **kw)
     c.run()
-    return taps, '%s (%s%s)' % (sc.name, 'HDR' if hdr else 'SDR', ', kept image: ' + how if how else '')
+    fi = [k for k in seen if k.startswith('fi_interpolate')]
+    return taps, '%s (%s, %s\'s chain: %d passes, %s%s, render %dx%d%s)' % (
+        sc.name, 'HDR' if hdr else 'SDR', chain, len(seen), fi[-1] if fi else 'no fi_interpolate', ', ui_draw' if 'ui_draw' in seen else '',
+        rw, rh, ', kept image: ' + how if how else '')
 
 
 def pxsplit_scenes(args, tally):
@@ -1064,7 +1093,7 @@ def place_case(rng, dw, dh, rw, rh, hdr, kind):
                game_motion_vector_field_y=ref.Img('r32ui', fyw), disocclusion_mask=ref.Img('rg8', mask),
                dilated_depth=ref.Img('r32f', depth.astype(F)), hud_layer=ref.Img('rgba8', hud), hud_prev=ref.Img('r8', kept),
                ui=ref.Buf(np.array([0, 0, 1 if hdr else 0, 0], '<u4').tobytes()))
-    return res, 'fuzz %dx%d %s %s' % (dw, dh, 'HDR' if hdr else 'SDR', PLACE_KINDS[kind])
+    return res, 'fuzz %dx%d (render %dx%d) %s %s' % (dw, dh, rw, rh, 'HDR' if hdr else 'SDR', PLACE_KINDS[kind])
 
 
 def place_push(dw, dh, rw, rh):
@@ -1139,14 +1168,17 @@ def place_compare(pair, res, dims, tally, what, keep=None):
 
 
 def place_sizes(args):
-    """args.fuzz cases at 1920x1080 and 1000x604 (two of each in turn), then args.big at 3840x2160"""
+    """args.fuzz cases at 1920x1080 and 1000x604 (two of each in turn), then args.big at 3840x2160, args.big50 at 3840x2160
+    rendered at 50%, then args.small50 at 1000x604 rendered at 50% (500 x 302: FSR_RES_PCT=50's ratio at a size the
+    negative controls take)"""
     small = [(1920, 1080, 1152, 648), (1000, 604, 600, 362)]
-    return [small[(i // 2) % 2] for i in range(args.fuzz)] + [(3840, 2160, 2304, 1296)] * args.big + [(3840, 2160, 1920, 1080)] * args.big50
+    return [small[(i // 2) % 2] for i in range(args.fuzz)] + [(3840, 2160, 2304, 1296)] * args.big + [(3840, 2160, 1920, 1080)] * args.big50 + \
+        [(1000, 604, 500, 302)] * args.small50
 
 
 def placefast_main(args, tally, neg):
     keep = []
-    if args.fuzz or args.big or args.big50:
+    if args.fuzz or args.big or args.big50 or args.small50:
         print('fuzz (kernels from %s):' % ref.FSR_DIR)
         for pi, pair in enumerate(PLACE_PAIRS):
             for ci, (dw, dh, rw, rh) in enumerate(place_sizes(args)):
@@ -1157,7 +1189,7 @@ def placefast_main(args, tally, neg):
                 del res
     for path in args.scenes:
         t = time.time()
-        taps, what = scene_inputs(path, ('pxl_place_mean', 'pxl_place'), place=True)
+        taps, what = scene_inputs(path, ('pxl_place_mean', 'pxl_place'), chain=args.chain, half=args.render50, place=True)
         km, _, rm, pm = taps['pxl_place_mean']; ka, _, ra, pa = taps['pxl_place']
         pair = [p for p in PLACE_PAIRS if p[0] == km][0]
         assert pair[2] == ka and pm == pa, (km, ka, pm, pa)
@@ -1166,7 +1198,7 @@ def placefast_main(args, tally, neg):
                                          'disocclusion_mask', 'dilated_depth')},
                    **({'hud_prev': rm['hud_prev'], 'hud_layer': ra['hud_layer']} if pair[4] else {}))
         assert ra['rw_output'].data.tobytes() == rm['r_output'].data.tobytes(), 'the apply reads another picture than the mean'
-        print('%s, int18\'s chain with FSR_PLACE=1 (%.0f s):' % (what, time.time() - t))
+        print('%s, with FSR_PLACE=1 (%.0f s):' % (what, time.time() - t))
         place_compare(pair, res, tuple(pm[:4]), tally, '%s on the chain\'s inputs' % ka)
         other = PLACE_PAIRS[0]                          # and the kernels without the HUD layer on the same inputs
         place_compare(other, res, tuple(pm[:4]), tally, '%s on the same inputs (no HUD bindings)' % other[2])
@@ -1416,7 +1448,7 @@ def placegate_main(args, tally, neg):
         real = ref.FSR_DIR
         for f in glob.glob(os.path.join(real, '*.json')) + glob.glob(os.path.join(real, '*.spv')): os.symlink(f, os.path.join(tdir, os.path.basename(f)))
         traces = trace_kernels(tdir)
-        if args.fuzz or args.big or args.big50:
+        if args.fuzz or args.big or args.big50 or args.small50:
             print('fuzz (kernels from %s):' % real)
             for gi, gs in enumerate(GATE_SETS):
                 for ci, (dw, dh, rw, rh) in enumerate(sizes):
@@ -1428,13 +1460,13 @@ def placegate_main(args, tally, neg):
                     del res
         for path in args.scenes:
             t = time.time()
-            taps, what = scene_inputs(path, ('pxl_place_mean', 'pxl_place'), place=True)
+            taps, what = scene_inputs(path, ('pxl_place_mean', 'pxl_place'), chain=args.chain, half=args.render50, place=True)
             km, _, rm, pm = taps['pxl_place_mean']; ka, _, ra, pa = taps['pxl_place']
             assert km == 'pxl_place_mean_hud' and ka == 'pxl_place_hud' and pm == pa, (km, ka, pm, pa)
             res = dict(prev_color=rm['prev_color'], cur_color=rm['cur_color'], output=rm['r_output'], ui=rm['ui'], hud_prev=rm['hud_prev'],
                        **{k: ra[k] for k in ('dilated_motion_vectors', 'game_motion_vector_field_x', 'game_motion_vector_field_y',
                                              'disocclusion_mask', 'dilated_depth', 'hud_layer')})
-            print('%s, int18\'s chain with FSR_PLACE=1 (%.0f s):' % (what, time.time() - t))
+            print('%s, with FSR_PLACE=1 (%.0f s):' % (what, time.time() - t))
             for gs in (GATE_SETS[1], GATE_SETS[0]):
                 placegate_case(gs, res, tuple(pm[:4]), tally, '%s on the chain\'s inputs%s' % (gs[4], '' if gs[5] else ' (no HUD bindings)'),
                                traces, tdir, 77)
@@ -1506,6 +1538,9 @@ def main(argv):
     ap.add_argument('--fuzz', type=int, default=0)
     ap.add_argument('--big', type=int, default=0)
     ap.add_argument('--big50', type=int, default=0)
+    ap.add_argument('--small50', type=int, default=0)
+    ap.add_argument('--chain', choices=sorted(CHAINS), default='int18')
+    ap.add_argument('--render50', action='store_true')
     ap.add_argument('--scenes', nargs='*', default=[])
     ap.add_argument('--neg', action='store_true')
     args = ap.parse_args(argv)
@@ -1513,6 +1548,8 @@ def main(argv):
     small = [(1920, 1080, 1152, 648)] * args.fuzz
     big = [(3840, 2160, 2304, 1296)] * args.big + [(3840, 2160, 1920, 1080)] * args.big50
     assert not args.big50 or args.subject in ('pxsplit', 'placefast', 'placegate'), '--big50: only pxsplit, placefast, placegate have render sizes'
+    assert not (args.small50 or args.chain != 'int18' or args.render50) or args.subject in ('placefast', 'placegate'), \
+        '--small50, --chain, --render50: placefast and placegate only'
     tally = Tally()
     if args.subject == 'pxsplit':
         if small or big:
