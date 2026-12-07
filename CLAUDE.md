@@ -141,8 +141,9 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   after the upscaler call, `FSR_HOOK=copy` (with `FSR_SEQ=fg`) copies the game's vectors there, and with
   `FSR_MV=copy` on top FSR's passes read that copy (`stream-measure.md`, steps 2 to 4; host tests `test-mkhook.c`,
   `test-cphook.c`; `/data/lpz/fsr_copy_auto` arms it, `fsr_copy_off` ends it; `check-copy.py` and `check-fg.py`
-  judge a capture, `--hdr` for one taken in HDR). `FSR_HOOK=acb` (acb1, 2026-12-07, built, **not run**; default
-  sequence only): performance item 4's first step. `/data/lpz/fsr_acb` submits eleven label-only ACBs, one a second,
+  judge a capture, `--hdr` for one taken in HDR). `FSR_HOOK=acb` (acb1, a53eb2d8, 2026-12-07; default
+  sequence only; **passed on the console in run 108**: 11 of 11 ACBs ran on queue 0x27, rc 0, every label within
+  about 1.6 ms of the call's return, the call 3.7 to 5.5 us, the game unchanged at 33.3 to 33.4 ms, a clean close): performance item 4's first step. `/data/lpz/fsr_acb` submits eleven label-only ACBs, one a second,
   to the idle compute queue 0x27 (`FSR_ACB_QUEUE`) through the game's own `sceAgcDriverSubmitAcb`, called by the
   upscaler hook after apply, and the injector confirms each (rc, the driver's queue entry, three labels in the mark
   page from +0x400, which listlint now keeps every list out of) or sets the kill switch; nothing goes into the game's

@@ -7209,7 +7209,7 @@ failed transfer, every transfer read back.
   generation off the game took 33.4 to 33.5 ms.
 - The owner: "passt". Lean's light and fence artefacts (run 106) are accepted.
 
-## Async compute: a label-only ACB (FSR_HOOK=acb, acb1; built, not run)
+## Async compute: a label-only ACB (FSR_HOOK=acb, acb1; passed in run 108)
 
 Performance item 4 would move FSR's passes, or part of them, off the game's graphics queue onto an idle hardware compute
 queue. Step 1 is a feasibility test that changes nothing of LPZ's lists, the flips or the game's queues: can LPZ submit a
@@ -7300,9 +7300,32 @@ and `test-mkhook.c`, `test-uphook.c` and `test-cphook.c` pass with the changed h
 acb1 = `FSR_HOOK=acb tools/fsr/build-test.sh` (the default sequence, `FSR_SEQ=of`; build-test.sh refuses the variant
 with any other sequence, and `FSR_ACB_QUEUE` names another queue, checked against 0x21..0x47 and the game's queues).
 On screen it is the `of` sequence: FSR's optical flow runs on every game frame, the generated frame is a copy of the
-current one, so the game looks as at 30 frames a second, with LPZ's overlay. Not run on the console.
+current one, so the game looks as at 30 frames a second, with LPZ's overlay.
 
-Open: whether the hardware queue behind an idle entry is mapped at all (a queue the firmware never scheduled would leave
+### On the console (run 108, 2026-12-07, HDR, 60%, on foot at night, an agent at the controller)
+
+acb1 (a53eb2d8) sent with the game closed, the save loaded into play, the mode guard passed, the hook installed and
+called once a frame. `/data/lpz/fsr_acb` in play: **PASSED, 11 of 11 submissions to queue 0x27** (a1, a10 10/10).
+- The start: the resolved SubmitAcb (0x8005669d0) equal to the game's import slot; queues 0x26 and 0x27 idle (1
+  submission, write offset 8; sequences 7 and 8, so the driver's set-up submitted to every queue once in order), 0x28 the
+  game's (1573 submissions, write offset 0x128, about a minute into the session); the ACB area zero, then written by
+  upload().
+- Each submission: rc 0; the call 3.7 to 5.5 us of CPU time (mean 4.6); all three labels, WRITE_DATA's included, seen
+  0.4 to 1.6 ms after the call returned (the injector polls every millisecond, so that is the polling, not the GPU);
+  the arm taken by the next upscaler call 0.6 to 29 ms later (one game frame at most). The label's GPU clock lies 7.4 to 8.7
+  ms after the start of LPZ's last list (3.7 to 4.9 ms after its end): the queue ran the ACB within about 1.6 ms of the
+  call, while the game's graphics queue was busy with its own frame (not measured beside it yet).
+- The driver's entry: one submission more each time (1 -> 12), the write offset 8 bytes more each time (0x8 -> 0x60): a
+  ring of 8-byte entries, not of 16-byte INDIRECT_BUFFER packets; the global sequence about 463 more between two
+  submissions a second apart (all of the game's queues together, about 15 a game frame).
+- The game: 33.3 to 33.4 ms a frame before and after the ladder, LPZ's list 3.6 to 3.8 ms, no failed check; closed
+  about a minute later, `injector: session ended (rc=0)`, nothing sent after the close.
+
+So LPZ can submit its own ACB from inside the game, through the game's own import, to an idle hardware compute queue,
+and the GPU runs it within a frame. Next (item 4, step 2): a bounded compute dispatch in such an ACB, its result checked,
+and its overlap with the game's graphics measured against the same work in LPZ's list.
+
+Open before run 108 (answered there except the last point): whether the hardware queue behind an idle entry is mapped at all (a queue the firmware never scheduled would leave
 the labels missing: a FAILED, safe), whether the MEC takes this WRITE_DATA, whether the driver wants another alignment or
 size of an ACB, and what a GPU fault on that queue would do to the game. A submission that never ran stays in that
 queue's ring and points into LPZ's allocation; LPZ's teardown frees it.
