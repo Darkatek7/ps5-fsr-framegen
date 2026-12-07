@@ -1036,16 +1036,26 @@ static void fsr_ac_session_end(FILE *f) {
 }
 /* a check failed: the kill switch, the summary, the end of the ladder for this session */
 static int __attribute__((format(printf, 3, 4))) fsr_ac_fail(pid_t pid, FILE *f, const char *fmt, ...) {
-  char why[256]; va_list ap; va_start(ap, fmt); vsnprintf(why, sizeof why, fmt, ap); va_end(ap);
+  char why[400]; va_list ap; va_start(ap, fmt); vsnprintf(why, sizeof why, fmt, ap); va_end(ap);
   fprintf(f, "fsr: acb: %s FAILED: %s\n", g_ac.st == FSR_AC_NONE ? "start" : fsr_ac_step_name(g_ac.step), why);
   fsr_ac_kill(pid, f, "a check failed");
-  char v[400]; snprintf(v, sizeof v, "FAILED at %s (%s); nothing more until the payload is sent again",
+  char v[600]; snprintf(v, sizeof v, "FAILED at %s (%s); nothing more until the payload is sent again",
                         g_ac.st == FSR_AC_NONE ? "the start" : fsr_ac_step_name(g_ac.step), why);
   fsr_ac_summary(f, v);
   g_ac.st = FSR_AC_ENDED;
   return -1;
 }
 
+/* the game stopped (rest mode) or began to close while submission n was in the driver or on its way to the labels: no
+ * verdict, but no more submissions either (the kill switch, which the routine reads before anything else) */
+static int fsr_ac_incomplete(pid_t pid, FILE *f, uint32_t n) {
+  fprintf(f, "fsr: acb: %s INCOMPLETE: the game stopped or is closing while submission n=%u was under way\n", fsr_ac_step_name(g_ac.step), n);
+  fsr_ac_kill(pid, f, "the game stopped or is closing");
+  char v[120]; snprintf(v, sizeof v, "INCOMPLETE at %s (the game stopped or is closing); nothing more in this session", fsr_ac_step_name(g_ac.step));
+  fsr_ac_summary(f, v);
+  g_ac.st = FSR_AC_ENDED;
+  return -1;
+}
 /* Returns 1 ready, 0 refused for now (the trigger file may be touched again), -1 failed (the kill switch is set). */
 static int fsr_ac_start(pid_t pid, FILE *f, struct mh_state *s) {
   struct fsr_ac a;
@@ -1181,33 +1191,51 @@ static int fsr_ac_step(pid_t pid, FILE *f, struct mh_state *s) {
     return fsr_ac_fail(pid, f, "the routine refused: %s", r);
   }
   if (!entered) return fsr_ac_fail(pid, f, "the routine's n is %u, its record %u: %u expected", a.n, a.n_in, n);
-  /* the return */
+  /* The return, then the labels. Once the call is entered every outcome waits for the labels and says which of them
+   * arrived, with the queue's entry before and after: a failure that hid whether the ACB ran would leave the question
+   * open with the queue no longer idle. The game stopping or closing meanwhile is INCOMPLETE, never FAILED. */
   int64_t t_in = fsr_ac_ms();
-  while (a.n_out != n && fsr_ac_ms() - t_in < FSR_AC_WAIT_MS) { fsr_menu_idle(pid); usleep(1000); if (!fsr_ac_ctl(pid, &a)) a.n_out = 0; }
-  if (a.n_out != n)
-    return fsr_ac_fail(pid, f, "SubmitAcb has not returned %d ms after the routine called it (n=%u): a thread of the game is held in the driver",
-                       FSR_AC_WAIT_MS, n);
-  if (a.rc) return fsr_ac_fail(pid, f, "SubmitAcb returned %#x%s", (uint32_t)a.rc, (uint32_t)a.rc == 0x8a6d0003u ? " (the driver rejected the queue)" : "");
-  if (!fsr_ac_entries(pid, e2)) return fsr_ac_fail(pid, f, "the driver's queue table cannot be read after the call");
-  if ((why = fsr_ac_shapes((const uint8_t (*)[FSR_AC_ENTRY])e2, &j)))
-    return fsr_ac_fail(pid, f, "unexpected queue entry after the call: queue %#x: %s", g_ac.q + (uint32_t)j - 1, why);
-  uint64_t subs = fsr_ac_q64(e2[1], FSR_AC_E_SUBS), wr = fsr_ac_q64(e2[1], FSR_AC_E_WR);
-  if (subs != g_ac.subs + 1) {
-    fsr_ac_entry_log(f, "after the call", g_ac.entry, e2[1]);
-    return fsr_ac_fail(pid, f, "unexpected queue entry after the call: %lu submissions, %lu expected", (unsigned long)subs, (unsigned long)g_ac.subs + 1);
+  while (a.n_out != n && fsr_ac_ms() - t_in < FSR_AC_WAIT_MS) {
+    if (FSR_GAME_HELD(pid)) return fsr_ac_incomplete(pid, f, n);
+    fsr_menu_idle(pid); usleep(1000);
+    struct fsr_ac b; if (fsr_ac_ctl(pid, &b)) a = b;
   }
-  /* the labels: the clock, the tag, then n */
+  int returned = a.n_out == n;
   int64_t t_ret = fsr_ac_ms();
   for (;;) {
-    if (fsr_copyout(pid, fsr_ac_lab(i), &lab, sizeof lab)) memset(&lab, 0, sizeof lab);
-    if (lab.t && lab.t != tag) return fsr_ac_fail(pid, f, "the tag label holds %#lx, %#lx expected", (unsigned long)lab.t, (unsigned long)tag);
-    if (lab.w && lab.w != n) return fsr_ac_fail(pid, f, "WRITE_DATA's label holds %u, %u expected", lab.w, n);
+    if (FSR_GAME_HELD(pid)) return fsr_ac_incomplete(pid, f, n);
+    struct fsr_ac_lab l; if (!fsr_copyout(pid, fsr_ac_lab(i), &l, sizeof l)) lab = l;
+    if ((lab.t && lab.t != tag) || (lab.w && lab.w != n)) break;             /* a wrong value: nothing to wait for */
     if (lab.c && lab.t == tag && lab.w == n) break;
-    if (fsr_ac_ms() - t_ret >= FSR_AC_WAIT_MS)
-      return fsr_ac_fail(pid, f, "the labels %d ms after the call returned: clock %s, tag %s, WRITE_DATA %s", FSR_AC_WAIT_MS,
-                         lab.c ? "arrived" : "MISSING", lab.t ? "arrived" : "MISSING", lab.w ? "arrived" : "MISSING");
+    if (fsr_ac_ms() - t_ret >= FSR_AC_WAIT_MS) break;
     fsr_menu_idle(pid); usleep(1000);
   }
+  int eok = fsr_ac_entries(pid, e2);
+  char ls[120];
+  snprintf(ls, sizeof ls, "clock %s, tag %s, WRITE_DATA %s", lab.c ? "arrived" : "MISSING", lab.t ? "arrived" : "MISSING",
+           lab.w ? "arrived" : "MISSING");
+  uint64_t subs = eok ? fsr_ac_q64(e2[1], FSR_AC_E_SUBS) : 0, wr = eok ? fsr_ac_q64(e2[1], FSR_AC_E_WR) : 0;
+  const char *eshape = eok ? fsr_ac_shapes((const uint8_t (*)[FSR_AC_ENTRY])e2, &j) : "it cannot be read";
+  int ok = returned && !a.rc && eok && !eshape && subs == g_ac.subs + 1 && lab.c && lab.t == tag && lab.w == n;
+  if (!ok) {
+    fprintf(f, "fsr: acb: %s: n=%u: the call %s, rc %#x; within %d ms: %s (tag %#lx, WRITE_DATA %u)\n", nm, n,
+            returned ? "returned" : "has NOT returned", (uint32_t)a.rc, FSR_AC_WAIT_MS, ls, (unsigned long)lab.t, lab.w);
+    fsr_ac_entry_log(f, "before the arm", g_ac.entry, e[1]);
+    if (eok) fsr_ac_entry_log(f, "now", g_ac.entry, e2[1]);
+  }
+  if (!returned)
+    return fsr_ac_fail(pid, f, "SubmitAcb has not returned %d ms after the routine called it (n=%u): a thread of the game is held in the "
+                       "driver; the labels: %s", FSR_AC_WAIT_MS, n, ls);
+  if (a.rc) return fsr_ac_fail(pid, f, "SubmitAcb returned %#x%s; the labels: %s", (uint32_t)a.rc,
+                               (uint32_t)a.rc == 0x8a6d0003u ? " (the driver rejected the queue)" : "", ls);
+  if (!eok) return fsr_ac_fail(pid, f, "the driver's queue table cannot be read after the call; the labels: %s", ls);
+  if (eshape) return fsr_ac_fail(pid, f, "unexpected queue entry after the call: queue %#x: %s; the labels: %s", g_ac.q + (uint32_t)j - 1, eshape, ls);
+  if (subs != g_ac.subs + 1)
+    return fsr_ac_fail(pid, f, "unexpected queue entry after the call: %lu submissions, %lu expected; the labels: %s", (unsigned long)subs,
+                       (unsigned long)g_ac.subs + 1, ls);
+  if (lab.t && lab.t != tag) return fsr_ac_fail(pid, f, "the tag label holds %#lx, %#lx expected", (unsigned long)lab.t, (unsigned long)tag);
+  if (lab.w && lab.w != n) return fsr_ac_fail(pid, f, "WRITE_DATA's label holds %u, %u expected", lab.w, n);
+  if (!ok) return fsr_ac_fail(pid, f, "the labels %d ms after the call returned: %s", FSR_AC_WAIT_MS, ls);
   uint64_t k_seen = rd_tsc(), flips = 0, lc[3] = {0, 0, 0};
   kernel_proc_copyout(pid, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, calls), &flips, 8);
   fsr_copyout(pid, s->va + g_lp->off_mark + 0x200, lc, sizeof lc);   /* LPZ's last list: its start and end clocks (lsfg_build.h) */

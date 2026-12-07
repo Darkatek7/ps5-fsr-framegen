@@ -7268,7 +7268,10 @@ before the next: a1, then a10. A submission passed when the routine's record sho
 2 s, the queue's entry counts one submission more (its shape intact), and the slot's labels hold a clock, the tag and n
 within 2 s; before each arm the entry must be as the last submission left it and the slot as written. Anything else sets
 the kill switch for the session, names what was missing (which of the three labels, a refusal by reason, a call that did
-not return), and the ladder never retries. No upscaler call within 2 s of the arm submits nothing: the ladder waits, and
+not return), and the ladder never retries. Once the routine has entered the call, every outcome still waits for the
+labels and logs which of them arrived, with the queue's entry before the arm and after: a failed return code or an entry
+that does not count the submission as run 108's reading says must not hide whether the ACB ran. The game stopping (rest
+mode) or closing while a submission is under way ends the ladder INCOMPLETE, never FAILED (the kill switch is set too). No upscaler call within 2 s of the arm submits nothing: the ladder waits, and
 the trigger file goes on with the same step. Each passed step logs the call's time, how long after its return the labels
 were seen, the CPU flips, the label's GPU clock next to the clocks of LPZ's last list (mark + 0x200 and + 0x210) and the
 entry before and after; one summary line ends the ladder (PASSED, FAILED at a step, or INCOMPLETE when LPZ ends first).
@@ -7280,13 +7283,17 @@ SubmitAcb behind a trampoline with the driver's queue table at its + 0x1da90 tha
 the ACB's packets; the injector's ladder against a game thread calling the upscaler every 5 ms. It checks the ACB's 24
 words; the entry checks; six arguments, RAX:RDX and XMM0/XMM1 through; unarmed nothing; armed for one exactly one call,
 with n in the ACB and the record's first half before the call and the rest after it; armed for three, three; 0x8a6d0003
-recorded; every refusal by reason, one per arm; the kill switch; four threads at once armed for 50, 50 calls; the ladder
+recorded; every refusal by reason, one per arm (the block's magic and the kill switch changed while apply runs among
+them); the kill switch; four threads at once armed for 50, 50 calls; the ladder
 to PASSED with the ACBs written once through `upload()` and the injector writing nothing else but the routine's block;
 the retryable refusals at the start; seven failures at the start (the import, the table shifted, a neighbour's own
 address, another queue's id, our queue busy or used, the area not zero) and ten in the ladder (another submitter, a
 guard, 0x8a6d0003, no labels, no WRITE_DATA, a wrong tag, the entry not counting it, a call that does not return, the
-slot changed, LPZ's allocation moved), each the kill switch with no call after; no calls in the middle (waits, then
-goes on to PASSED), and LPZ ending in the middle (INCOMPLETE). Build and run as its header says (about 22 s).
+slot changed, LPZ's allocation moved), each the kill switch with no call after, those after the call with the labels'
+line; the game stopping while a submission is in the driver (INCOMPLETE, not FAILED); no calls in the middle (waits, then
+goes on to PASSED), and LPZ ending in the middle (INCOMPLETE). Build and run as its header says (about 22 s, 14 PASS
+lines). The other hook variants (default, measure, marker, copy with and without `FSR_CUT`) build byte for byte as before,
+and `test-mkhook.c`, `test-uphook.c` and `test-cphook.c` pass with the changed headers.
 
 ### The build
 

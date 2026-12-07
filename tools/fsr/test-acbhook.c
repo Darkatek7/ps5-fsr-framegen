@@ -86,6 +86,8 @@ static char trigger[64];
 #define FSR_AC_TRIGGER trigger
 #define FSR_AC_STEP_MS 30
 #define FSR_AC_WAIT_MS 400
+static volatile int g_held;              /* the game stopped or closing, as main.c's guard would say */
+#define FSR_GAME_HELD(pid) ((void)(pid), g_held)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-function"
 #include "upinject.h"
@@ -97,11 +99,13 @@ __attribute__((used)) uint64_t xmm_ret[4] = {0x1111111122222222, 0x3333333344444
 __attribute__((used)) uint64_t xmm_after[4];
 struct return_regs { uint64_t rax, rdx; };
 typedef struct return_regs (*apply_fn)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
-static volatile int apply_calls;
+static volatile int apply_calls, apply_side;   /* apply_side: 1 the block's magic gone, 2 the kill switch set, during apply */
 struct return_regs fake_apply_c(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f);
 struct return_regs fake_apply_c(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f) {
   args[0] = a; args[1] = b; args[2] = c; args[3] = d; args[4] = e; args[5] = f;
   __atomic_fetch_add(&apply_calls, 1, __ATOMIC_RELAXED);
+  if (apply_side == 1) ((struct fsr_pub *)FSR_PUB_ADDR)->magic = 0;
+  if (apply_side == 2) ((struct fsr_pub *)FSR_PUB_ADDR)->ac.kill = 1;
   return (struct return_regs){0x1234, 0x5678};
 }
 struct return_regs fake_apply(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
@@ -145,7 +149,7 @@ static void table_reset(void) {
   }
 }
 enum { GPU_RUN, GPU_NONE, GPU_NO_WD, GPU_BAD_TAG };
-static volatile int drv_rc, drv_gpu, drv_count_off, drv_sleep_ms, drv_racing;
+static volatile int drv_rc, drv_gpu, drv_count_off, drv_sleep_ms, drv_racing, drv_hold;
 static volatile uint32_t drv_calls, drv_last_q;
 static uint64_t gpu_clock = 5000000;
 static void gpu_run(const uint32_t *w, uint32_t nw) {
@@ -186,6 +190,7 @@ int fake_submit_c(uint32_t q, const struct pkt *k) {
     assert(n == pub->ac.n && pub->ac.n_out == 0 && pub->ac.rc == -1 && pub->ac.tsc0);
     for (unsigned i = 0; i < FSR_AC_NPATCH; i++) assert(w[pub->ac.patch[i]] == n);
   }
+  if (drv_hold) g_held = 1;              /* the game is stopped while its thread is in the driver */
   if (drv_sleep_ms) usleep(1000 * drv_sleep_ms);
   if (drv_rc) return drv_rc;
   uint8_t *e = entry_of(q);
@@ -256,7 +261,7 @@ static void ladder_fresh(void) {          /* a new payload: the injector's state
   memset(&pub->ac, 0, sizeof pub->ac);
   memset(alloc + FSR_AC_AREA, 0, FSR_AC_END);
   table_reset();
-  drv_rc = 0; drv_gpu = GPU_RUN; drv_count_off = 0; drv_sleep_ms = 0;
+  drv_rc = 0; drv_gpu = GPU_RUN; drv_count_off = 0; drv_sleep_ms = 0; drv_hold = 0; g_held = 0;
   st->magic = MH_MAGIC; st->stage = 5; st->req_stop = 0; st->va = (uintptr_t)alloc; st->size = ALLOC; st->pipe_kind = FSR_MK_PIPE;
   sym_ret = (intptr_t)fn_addr; *(uint64_t *)FSR_AC_IMPORT = fn_addr;
   uploads = 0;
@@ -314,9 +319,10 @@ static void tick_gpu(unsigned i) { if (i == 5) drv_gpu = GPU_NONE; }
 static void tick_wd(unsigned i) { if (i == 6) drv_gpu = GPU_NO_WD; }
 static void tick_tag(unsigned i) { if (i == 7) drv_gpu = GPU_BAD_TAG; }
 static void tick_count(unsigned i) { if (i == 8) drv_count_off = 1; }
-static void tick_hang(unsigned i) { if (i == 9) drv_sleep_ms = FSR_AC_WAIT_MS + 300; }
+static void tick_hang(unsigned i) { if (i == 9) drv_sleep_ms = FSR_AC_WAIT_MS + 150; }   /* labels before the wait for them ends */
 static void tick_slot(unsigned i) { if (i == 3) ((uint32_t *)slot(3))[1] ^= 1; }
 static void tick_va(unsigned i) { if (i == 2) st->va += 0x200000; }
+static void tick_hold(unsigned i) { if (i == 5) drv_hold = 1; }
 
 int main(int argc, char **argv) {
   setvbuf(stdout, NULL, _IONBF, 0);
@@ -429,11 +435,14 @@ int main(int argc, char **argv) {
   REFUSE("ACB unaligned", FSR_AC_IB, pub->ac.ib += 0x40, (void)0);
   REFUSE("ACB below the allocation", FSR_AC_IB, pub->ac.ib = (uintptr_t)alloc - 0x80, (void)0);
   REFUSE("ACB past the allocation", FSR_AC_IB, pub->ac.ib = (uintptr_t)alloc + ALLOC, (void)0);
+  REFUSE("the block's magic gone during apply", FSR_AC_MAGIC, apply_side = 1, (apply_side = 0, pub->magic = FSR_PUB_MAGIC));
+  REFUSE("the kill switch set during apply", FSR_AC_KILL, apply_side = 2, (apply_side = 0, pub->ac.kill = 0));
   /* the kill switch: the entry jumps to apply, the arm stays */
   ready(2); pub->ac.kill = 1; pub->ac.armed = 1;
   { uint32_t c0 = drv_calls; call_hook(); assert(drv_calls == c0 && pub->ac.armed == 1 && refused_total() == total); }
   pub->ac.kill = 0; pub->ac.armed = 0;
-  puts("PASS refusals, one per arm and none submitted: function (none, the kernel's half, the game's import not the block's),");
+  puts("PASS refusals, one per arm and none submitted: the block's magic and the kill switch changed during apply, function");
+  puts("     (none, the kernel's half, the game's import not the block's),");
   puts("     queue (0x20, the game's 0x28, gated 0x48), LPZ not live (magic, stage, stop request, mode), allocation (none,");
   puts("     moved), ACB (no or too many dwords, unaligned, outside); the kill switch");
 
@@ -525,12 +534,12 @@ int main(int argc, char **argv) {
   struct { const char *what; void (*tick)(unsigned); const char *line, *at; } runs[] = {
     {"another submitter", tick_busy, "unexpected queue entry before the arm: queue 0x27: its submissions are not the count our own ones left", "a10 1/10 FAILED"},
     {"a guard refuses", tick_req_stop, "the routine refused: LPZ's FSR sequence is not live (magic, stage, stop request or mode) (1)", "a10 2/10 FAILED"},
-    {"the driver rejects", tick_rc, "SubmitAcb returned 0x8a6d0003 (the driver rejected the queue)", "a10 4/10 FAILED"},
+    {"the driver rejects", tick_rc, "SubmitAcb returned 0x8a6d0003 (the driver rejected the queue); the labels: clock MISSING, tag MISSING, WRITE_DATA MISSING", "a10 4/10 FAILED"},
     {"the GPU never runs it", tick_gpu, "clock MISSING, tag MISSING, WRITE_DATA MISSING", "a10 5/10 FAILED"},
     {"WRITE_DATA not taken", tick_wd, "clock arrived, tag arrived, WRITE_DATA MISSING", "a10 6/10 FAILED"},
     {"a wrong tag", tick_tag, "the tag label holds 0x4142", "a10 7/10 FAILED"},
-    {"the entry does not count it", tick_count, "unexpected queue entry after the call: 9 submissions, 10 expected", "a10 8/10 FAILED"},
-    {"the call does not return", tick_hang, "SubmitAcb has not returned 400 ms after the routine called it", "a10 9/10 FAILED"},
+    {"the entry does not count it", tick_count, "unexpected queue entry after the call: 9 submissions, 10 expected; the labels: clock arrived, tag arrived, WRITE_DATA arrived", "a10 8/10 FAILED"},
+    {"the call does not return", tick_hang, "SubmitAcb has not returned 400 ms after the routine called it (n=10): a thread of the game is held in the driver; the labels: clock arrived, tag arrived, WRITE_DATA arrived", "a10 9/10 FAILED"},
     {"the slot overwritten", tick_slot, "slot 3 is not as written before its arm (words changed, labels zero)", "a10 3/10 FAILED"},
     {"LPZ's allocation moved", tick_va, "LPZ's sequence or allocation changed", "a10 2/10 FAILED"},
   };
@@ -543,6 +552,9 @@ int main(int argc, char **argv) {
     want_killed(runs[c].what);
     usleep(FSR_AC_WAIT_MS * 1000 + 400000);                     /* a hung call returns */
     uint32_t c0 = drv_calls;
+    if (c == 2 || c == 6) want(runs[c].what, "the call returned, rc ");   /* the line with the labels and the entry */
+    if (c == 7) want(runs[c].what, "the call has NOT returned, rc 0xffffffff");
+    if (c == 2 || c == 6 || c == 7) want(runs[c].what, "fsr: acb: before the arm: entry at");
     st->req_stop = 0; st->va = (uintptr_t)alloc; drv_sleep_ms = 0;
     usleep(50000);
     assert(drv_calls == c0);                                      /* killed: no call more */
@@ -552,6 +564,17 @@ int main(int argc, char **argv) {
   puts("PASS failures in the ladder, each the kill switch and nothing after: another submitter on the queue, a guard of the");
   puts("     routine, rc 0x8a6d0003, no labels, WRITE_DATA's missing, a wrong tag, the entry not counting it, a call that does not");
   puts("     return, the slot changed, LPZ's allocation moved");
+
+  /* the game stopped while a submission is in the driver: INCOMPLETE, never FAILED, and nothing after */
+  log_new(); ladder_fresh(); playing = 1;
+  touch(); run_loop(8000, 0, tick_hold);
+  want("held", "fsr: acb: a10 5/10 INCOMPLETE: the game stopped or is closing while submission n=6 was under way");
+  want("held", "summary: INCOMPLETE at a10 5/10 (the game stopped or is closing)");
+  want("held", "kill switch set (the game stopped or is closing)");
+  want_not("held", "FAILED");
+  assert(pub->ac.kill && g_ac.st == FSR_AC_ENDED);
+  g_held = 0; drv_hold = 0;
+  puts("PASS the game stopping while a submission is in the driver: INCOMPLETE (not FAILED), the kill switch, nothing after");
 
   /* no calls in the middle (a menu): the ladder waits, the trigger goes on with the same step; LPZ ends in the middle */
   log_new(); ladder_fresh(); playing = 1;
