@@ -1737,44 +1737,44 @@ static void fsr_cp_fresh_report(pid_t pid, FILE *f) {
 #define FSR_PROF_OUT "/data/lpz/fsr_prof.txt"
 #endif
 #define FSR_PROF_MAX   (0xc00u / 8u)
-static struct { int on; uint32_t lists, n[FSR_PROF_MAX]; uint64_t sum[FSR_PROF_MAX], max[FSR_PROF_MAX], total, tmax, last0; } g_pf;
+static struct { int on; uint32_t lists, n[FSR_PROF_MAX]; uint64_t sum[FSR_PROF_MAX], max[FSR_PROF_MAX], total, tmax, last0; } g_fsr_prof_state;
 static void fsr_prof_sample(pid_t pid, const struct mh_state *s) {
-  if (!g_pf.on) return;
+  if (!g_fsr_prof_state.on) return;
   static uint64_t c[FSR_PROF_MAX];
   uint64_t se[3], again = 0, mk = s->va + g_lp->off_mark; uint32_t np = g_lp->npasses < FSR_PROF_MAX ? g_lp->npasses : FSR_PROF_MAX;
-  if (kernel_proc_copyout(pid, mk + 0x200, se, sizeof se) || !se[0] || se[0] == g_pf.last0 || se[2] <= se[0] || se[2] - se[0] > 10000000ull) return;
+  if (kernel_proc_copyout(pid, mk + 0x200, se, sizeof se) || !se[0] || se[0] == g_fsr_prof_state.last0 || se[2] <= se[0] || se[2] - se[0] > 10000000ull) return;
   if (fsr_copyout(pid, mk + FSR_PROF_AREA, c, 8ull * np) || kernel_proc_copyout(pid, mk + 0x200, &again, 8) || again != se[0]) return;
   uint64_t e2 = 0; if (kernel_proc_copyout(pid, mk + 0x210, &e2, 8) || e2 != se[2]) return;   /* the next list began meanwhile */
-  g_pf.last0 = se[0];
+  g_fsr_prof_state.last0 = se[0];
   for (uint32_t i = 0; i < np; i++) {
     if (c[i] <= se[0] || c[i] > se[2]) continue;
     uint64_t before = se[0];
     for (uint32_t j = 0; j < np; j++) if (c[j] > se[0] && c[j] < c[i] && c[j] > before) before = c[j];
-    uint64_t d = c[i] - before; g_pf.n[i]++; g_pf.sum[i] += d; if (d > g_pf.max[i]) g_pf.max[i] = d;
+    uint64_t d = c[i] - before; g_fsr_prof_state.n[i]++; g_fsr_prof_state.sum[i] += d; if (d > g_fsr_prof_state.max[i]) g_fsr_prof_state.max[i] = d;
   }
-  g_pf.total += se[2] - se[0]; if (se[2] - se[0] > g_pf.tmax) g_pf.tmax = se[2] - se[0];
-  g_pf.lists++;
+  g_fsr_prof_state.total += se[2] - se[0]; if (se[2] - se[0] > g_fsr_prof_state.tmax) g_fsr_prof_state.tmax = se[2] - se[0];
+  g_fsr_prof_state.lists++;
 }
 static void fsr_prof_tick(FILE *f) {
-  if (!g_pf.on && !access(FSR_PROF_TRIGGER, F_OK)) {
-    remove(FSR_PROF_TRIGGER); memset(&g_pf, 0, sizeof g_pf); g_pf.on = 1;
+  if (!g_fsr_prof_state.on && !access(FSR_PROF_TRIGGER, F_OK)) {
+    remove(FSR_PROF_TRIGGER); memset(&g_fsr_prof_state, 0, sizeof g_fsr_prof_state); g_fsr_prof_state.on = 1;
     fprintf(f, "fsr: prof: started (%u lists, %u passes in the sequence)\n", FSR_PROF_LISTS, g_lp->npasses);
   }
-  if (!g_pf.on || g_pf.lists < FSR_PROF_LISTS) return;
+  if (!g_fsr_prof_state.on || g_fsr_prof_state.lists < FSR_PROF_LISTS) return;
   FILE *o = fopen(FSR_PROF_OUT, "w");
   double sum = 0;
   if (o) {
-    fprintf(o, "# FSR_PROF: %u lists; GPU clock at 100 MHz; per pass index of the FT sequence: lists it ran in, mean ms, max ms\n", g_pf.lists);
-    for (uint32_t i = 0; i < FSR_PROF_MAX && i < g_lp->npasses; i++) if (g_pf.n[i]) {
-      double m = g_pf.sum[i] / (double)g_pf.n[i] / 100000.0; sum += m * g_pf.n[i] / g_pf.lists;
-      fprintf(o, "pass %u %u %.4f %.4f\n", i, g_pf.n[i], m, g_pf.max[i] / 100000.0);
+    fprintf(o, "# FSR_PROF: %u lists; GPU clock at 100 MHz; per pass index of the FT sequence: lists it ran in, mean ms, max ms\n", g_fsr_prof_state.lists);
+    for (uint32_t i = 0; i < FSR_PROF_MAX && i < g_lp->npasses; i++) if (g_fsr_prof_state.n[i]) {
+      double m = g_fsr_prof_state.sum[i] / (double)g_fsr_prof_state.n[i] / 100000.0; sum += m * g_fsr_prof_state.n[i] / g_fsr_prof_state.lists;
+      fprintf(o, "pass %u %u %.4f %.4f\n", i, g_fsr_prof_state.n[i], m, g_fsr_prof_state.max[i] / 100000.0);
     }
-    fprintf(o, "total %u %.4f %.4f\nsum_of_passes_per_list %.4f\n", g_pf.lists, g_pf.total / (double)g_pf.lists / 100000.0, g_pf.tmax / 100000.0, sum);
+    fprintf(o, "total %u %.4f %.4f\nsum_of_passes_per_list %.4f\n", g_fsr_prof_state.lists, g_fsr_prof_state.total / (double)g_fsr_prof_state.lists / 100000.0, g_fsr_prof_state.tmax / 100000.0, sum);
     fclose(o);
   }
   fprintf(f, "fsr: prof: %s%s: %u lists, list %.3f ms mean (%.3f max), the passes' share %.3f ms\n", FSR_PROF_OUT, o ? "" : " NOT written",
-          g_pf.lists, g_pf.total / (double)g_pf.lists / 100000.0, g_pf.tmax / 100000.0, sum);
-  g_pf.on = 0;
+          g_fsr_prof_state.lists, g_fsr_prof_state.total / (double)g_fsr_prof_state.lists / 100000.0, g_fsr_prof_state.tmax / 100000.0, sum);
+  g_fsr_prof_state.on = 0;
 }
 #endif
 #endif

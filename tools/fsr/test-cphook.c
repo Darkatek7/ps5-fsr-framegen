@@ -766,8 +766,8 @@ static void test_prof(void) {
   int sim0 = sim; sim = 0;
   struct mh_state s = *st;
   char text[4096] = {0}; FILE *f = fmemopen(text, sizeof text - 1, "w"); setvbuf(f, NULL, _IONBF, 0);
-  fsr_prof_tick(f); assert(!g_pf.on);                            /* no trigger: nothing */
-  touch(prof_trigger); fsr_prof_tick(f); assert(g_pf.on && !exists(prof_trigger));
+  fsr_prof_tick(f); assert(!g_fsr_prof_state.on);                            /* no trigger: nothing */
+  touch(prof_trigger); fsr_prof_tick(f); assert(g_fsr_prof_state.on && !exists(prof_trigger));
   MUST("fsr: prof: started (200 lists, 5 passes in the sequence)");
   uint64_t c0[5] = {1100, 1300, 0, 0, 0}; prof_list(1000, c0, 5, 2000);
   uint64_t c[5] = {0};
@@ -777,12 +777,12 @@ static void test_prof(void) {
     if (l % 3) *(uint64_t *)(g_va + 0x80000 + 0x400 + 16) = b - 500000;   /* pass 2 ran in an earlier list only */
     prof_list(b, c, 5, b + 100000 + x);
     fsr_prof_sample(0, &s);
-    if (l == 3) { fsr_prof_sample(0, &s); assert(g_pf.lists == 4); }   /* read twice: once */
+    if (l == 3) { fsr_prof_sample(0, &s); assert(g_fsr_prof_state.lists == 4); }   /* read twice: once */
     if (l == 5) {                                                       /* torn: the end older than the start */
-      prof_list(b + 500000, c, 5, b + 400000); fsr_prof_sample(0, &s); assert(g_pf.lists == 6); prof_list(b, c, 5, b + 100000);
+      prof_list(b + 500000, c, 5, b + 400000); fsr_prof_sample(0, &s); assert(g_fsr_prof_state.lists == 6); prof_list(b, c, 5, b + 100000);
     }
   }
-  assert(g_pf.lists == 200); fsr_prof_tick(f); assert(!g_pf.on);
+  assert(g_fsr_prof_state.lists == 200); fsr_prof_tick(f); assert(!g_fsr_prof_state.on);
   MUST("fsr: prof: "); MUST(prof_out); MUST(": 200 lists, list 1.001 ms mean (1.200 max), the passes' share 0.901 ms");
   char out[2048] = {0}; FILE *o = fopen(prof_out, "r"); assert(o); size_t got = fread(out, 1, sizeof out - 1, o); fclose(o); (void)got;
   /* pass 3's time is from pass 2's clock where pass 2 ran in the list, else from pass 1's */
