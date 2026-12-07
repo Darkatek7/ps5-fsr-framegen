@@ -268,7 +268,11 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
     to the live lists, uploads all twelve NOP switches in one transfer, and reads back the headers. The flip hook finishes
     the transfer before it copies a list. Game and GPU times are reported per mode. Requires `FSR_SEQ=fg FSR_BARRIER=lean
     FSR_PXLIGHT=1 FSR_PLACE=1`. See "The automatic lean policy (int34)" in stream-measure.md for thresholds, backoff and
-    host tests. int34 and int34p have yet to run on the console.
+    host tests. int35 (99f49a54) and int35p (4ad2e0e8) are int34 and int34p with a row "GPU load" on the menu's Advanced page: Auto, Slim
+    (always lean) or Full (always full), saved as `fsr_lean=auto|slim|full` in the config (nothing or another value: auto,
+    said once in the log), applied by the injector's loop within a second; a trigger file wins in the same second and sets
+    the row too; in auto the row says which list runs ("Auto (slim)"). Host tests `test-menu.c` with `-DFSR_LEAN`,
+    `test-leaninject.c`. int34, int34p, int35 and int35p have yet to run on the console.
   `FSR_STILLLAND=1`, `2` or `3` (with `FSR_STILLFIELD=1`; 2026-12-04; int24 on the console in run 97, the owner driving):
   `ffx-stillland.patch` on top of `ffx-stillfield.patch`, against the followed vehicle's plate whose lower edge a fast turn
   draws stepped, with a block of another shade below. `FSR_STILLFIELD`'s still test looks at the target texel, where in a

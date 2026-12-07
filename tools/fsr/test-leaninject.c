@@ -101,6 +101,8 @@ static int upload(pid_t pid, uint64_t va, const void *src, uint64_t len, FILE *f
   return 0;
 }
 
+/* menu_logic.h's side of the advanced page's GPU load row (main.c includes it before leaninject.h) */
+static int g_lean_pick, g_lean_menu_owed, g_lean_live_shown = -1;
 #define FSR_LEAN_TRIGGER lean_trigger
 #define FSR_FULL_TRIGGER full_trigger
 #define FSR_LEAN_AUTO_TRIGGER auto_trigger
@@ -144,7 +146,9 @@ static void test_transfer(FILE *log) {
   g_fsr_lean_mode = 0;
   g_fsr_lean_live = FSR_LIST_FULL;
   g_fsr_lean_request = FSR_LEAN_AUTO;
+  g_lean_pick = 0;
   fsr_lean_start(log, now);
+  assert(g_fsr_lean_request == FSR_LEAN_AUTO && !g_fsr_lean_manual_pending && g_lean_live_shown == 0);
   build_lists(lists);
   tick(log, 0);
 
@@ -221,6 +225,33 @@ static void test_transfer(FILE *log) {
   state.copy_done = state.copy_seq;
   tick(log, 1);
   assert(!g_fsr_lean_mode && !g_fsr_lean_restore && memcmp(lists, expected, sizeof lists) == 0);
+  /* The menu's row: applied at the loop's next second, beaten by a trigger file in the same second, and shown as what
+   * runs; a trigger file sets the row too. */
+  g_lean_pick = FSR_LEAN_FORCE_LEAN; g_lean_menu_owed = 1;
+  tick(log, 1);
+  assert(g_fsr_lean_request == FSR_LEAN_FORCE_LEAN && g_fsr_lean_mode && g_lean_live_shown == 1 && !g_lean_menu_owed);
+  g_lean_pick = FSR_LEAN_FORCE_FULL; g_lean_menu_owed = 1;
+  touch(lean_trigger);
+  tick(log, 0);
+  assert(g_fsr_lean_request == FSR_LEAN_FORCE_LEAN && g_lean_pick == FSR_LEAN_FORCE_LEAN && g_fsr_lean_mode);
+  g_lean_pick = FSR_LEAN_FORCE_FULL; g_lean_menu_owed = 1;
+  tick(log, 1);
+  assert(g_fsr_lean_request == FSR_LEAN_FORCE_FULL && !g_fsr_lean_mode && g_lean_live_shown == 0);
+  g_lean_pick = FSR_LEAN_AUTO; g_lean_menu_owed = 1;
+  tick(log, 0);
+  assert(g_fsr_lean_request == FSR_LEAN_AUTO && !g_fsr_lean_manual_pending && !g_fsr_lean_mode);
+  g_lean_pick = FSR_LEAN_FORCE_LEAN;   /* changed without the menu's flag: nothing happens */
+  tick(log, 0);
+  assert(g_fsr_lean_request == FSR_LEAN_AUTO);
+  g_lean_pick = FSR_LEAN_AUTO;
+  touch(full_trigger);
+  tick(log, 0);
+  assert(g_fsr_lean_request == FSR_LEAN_FORCE_FULL && g_lean_pick == FSR_LEAN_FORCE_FULL);
+  touch(auto_trigger);
+  tick(log, 0);
+  assert(g_fsr_lean_request == FSR_LEAN_AUTO && g_lean_pick == FSR_LEAN_AUTO);
+  build_lists(expected);
+  assert(memcmp(lists, expected, sizeof lists) == 0);
   /* A policy decision uses the same transfer as a manual request. */
   touch(auto_trigger);
   tick(log, 0);
@@ -233,6 +264,75 @@ static void test_transfer(FILE *log) {
   fsr_lean_tick(1, log, &state, 59, decision);
   assert(transfers == 1 && g_fsr_lean_mode && g_fsr_lean_request == FSR_LEAN_AUTO);
   fsr_lean_report(log, 60, now);
+
+  /* A forced slim whose transfer fails is asked again once full is back (review of int35, finding 1), three times in a
+   * row at most; a new choice or a rebuild starts the count again. */
+  touch(full_trigger);
+  tick(log, 1);
+  assert(!g_fsr_lean_mode && g_fsr_lean_request == FSR_LEAN_FORCE_FULL);
+  touch(lean_trigger);
+  fail_readback = 1;
+  tick(log, 2);                       /* lean, its readback fails, full restored */
+  assert(!g_fsr_lean_mode && !g_fsr_lean_restore && g_fsr_lean_manual_pending && g_fsr_lean_forced_fails == 1);
+  tick(log, 1);                       /* asked again: lean */
+  assert(g_fsr_lean_mode && !g_fsr_lean_manual_pending && !g_fsr_lean_forced_fails && g_lean_live_shown == 1);
+  touch(full_trigger);
+  tick(log, 1);
+  touch(lean_trigger);
+  for (unsigned i = 1; i <= FSR_LEAN_FORCED_TRIES; i++) {
+    fail_readback = 1;
+    tick(log, 2);
+    assert(!g_fsr_lean_mode && !g_fsr_lean_restore && g_fsr_lean_forced_fails == i &&
+           g_fsr_lean_manual_pending == (i < FSR_LEAN_FORCED_TRIES));
+  }
+  tick(log, 0);                       /* given up: full until the next choice or rebuild */
+  assert(!g_fsr_lean_mode && g_fsr_lean_request == FSR_LEAN_FORCE_LEAN);
+  fsr_lean_rebuilt(1);                /* a rebuild in full under a forced slim asks for it again */
+  assert(g_fsr_lean_manual_pending && !g_fsr_lean_forced_fails && g_fsr_lean_live == FSR_LIST_FULL);
+  tick(log, 1);
+  assert(g_fsr_lean_mode && g_fsr_lean_live == FSR_LIST_LEAN);
+  fsr_lean_rebuilt(1);                /* a rebuild in the forced mode asks nothing */
+  assert(!g_fsr_lean_manual_pending);
+  tick(log, 0);
+
+  /* An unknown header refuses and leaves the lists' state unknown; auto then decides nothing until a rebuild makes the
+   * lists known again (finding 2), and after a refusal no automatic transfer is tried for 10 s. */
+  touch(auto_trigger);
+  tick(log, 0);
+  sw = g_fsr_lean_switch[2][1].word;
+  original = lists[2][sw];
+  lists[2][sw] ^= 0x00200000;
+  struct fsr_lean_decision trial = {.reason = FSR_LEAN_TRIAL};
+  fsr_lean_tick(1, log, &state, 70, trial);
+  assert(transfers == 0 && g_fsr_lean_live == FSR_LIST_UNKNOWN && g_lean_live_shown == -1 && g_fsr_lean_retry_ms > now);
+  lists[2][sw] = original;
+  fsr_lean_tick(1, log, &state, 71, trial);   /* within 10 s of the refusal: not tried */
+  assert(transfers == 0 && g_fsr_lean_mode);
+  fsr_lean_rebuilt(1);                        /* the lists are lean, as g_fsr_lean_mode built them */
+  assert(g_fsr_lean_live == FSR_LIST_LEAN && g_lean_live_shown == 1 && !g_fsr_lean_retry_ms && !g_fsr_lean_manual_pending);
+  fsr_lean_tick(1, log, &state, 72, trial);
+  assert(transfers == 1 && !g_fsr_lean_mode && g_fsr_lean_live == FSR_LIST_FULL);
+  transfers = 0;
+
+  /* A session whose config asks for slim: the lists are built full, and the first tick on the FT lists makes them lean. */
+  g_fsr_lean_mode = 0;
+  g_fsr_lean_live = FSR_LIST_FULL;
+  build_lists(lists);
+  g_lean_pick = FSR_LEAN_FORCE_LEAN;
+  fsr_lean_start(log, now);
+  assert(g_fsr_lean_request == FSR_LEAN_FORCE_LEAN && g_fsr_lean_manual_pending && g_lean_live_shown == 0);
+  tick(log, 1);
+  assert(g_fsr_lean_mode && g_lean_live_shown == 1 && !g_fsr_lean_manual_pending);
+  tick(log, 0);
+  /* and one that asks for full: nothing to write */
+  g_fsr_lean_mode = 0;
+  g_fsr_lean_live = FSR_LIST_FULL;
+  build_lists(lists);
+  g_lean_pick = FSR_LEAN_FORCE_FULL;
+  fsr_lean_start(log, now);
+  tick(log, 0);
+  assert(!g_fsr_lean_mode && g_fsr_lean_request == FSR_LEAN_FORCE_FULL && !g_fsr_lean_manual_pending);
+  g_lean_pick = 0;
 }
 
 struct simulation { struct fsr_lean_policy p; uint64_t us; unsigned changes; };

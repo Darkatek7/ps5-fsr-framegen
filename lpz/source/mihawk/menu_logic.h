@@ -155,7 +155,26 @@ static int cfg_int(const char *l, const char *key, int *out) {
 #define FSR_RES_STR2(x) #x
 #define FSR_RES_STR(x) FSR_RES_STR2(x)
 static struct { char modo[24]; int preset, res, ib, has_modo, has_preset, has_res, has_ib; } g_fsr_cfg;   /* as the file has them */
-static char g_fsr_cfg_note[4][112]; static int g_fsr_cfg_notes;
+#ifdef FSR_LEAN
+#define FSR_CFG_NMAX 5
+#else
+#define FSR_CFG_NMAX 4
+#endif
+static char g_fsr_cfg_note[FSR_CFG_NMAX][112]; static int g_fsr_cfg_notes;
+#ifdef FSR_LEAN
+/* FSR_LEAN=1: the advanced page's "GPU load" row and the config key fsr_lean (auto, slim or full; nothing or another value:
+ * auto). 0 auto (tools/fsr/leaninject.h's policy: the slim list only while the game runs late), 1 slim (always the lean
+ * list), 2 full (always the full list): the order of leanpolicy.h's enum fsr_lean_request. The menu sets g_lean_menu_owed
+ * and the injector's loop applies the choice within a second (fsr_lean_triggers); a trigger file sets g_lean_pick as well,
+ * so the row shows what runs, and the file gets it at the next save. g_lean_live_shown: the list auto runs now (0 full,
+ * 1 slim, -1 not confirmed), written by leaninject.h. */
+static int g_lean_pick, g_lean_menu_owed, g_lean_live_shown = -1;
+static const char *const LEAN_PICK_CFG[] = {"auto", "slim", "full"};
+static const char *const LEAN_PICK_NAME[] = {"Auto", "Slim", "Full"};
+static const char *const LEAN_PICK_MSG[] = {"  Slim only while the game runs late", "  Always slim: faster, fewer light fixes",
+                                            "  Always full: every pass, slower"};
+static struct { char raw[16]; int pick, has; } g_lean_cfg;   /* as the file has it; pick -1: not a known value */
+#endif
 static void fsr_cfg_seen(const char *l) {
   int v;
   if (!strncmp(l, "modo=", 5)) {
@@ -165,8 +184,17 @@ static void fsr_cfg_seen(const char *l) {
   if (cfg_int(l, "preset", &v)) { g_fsr_cfg.preset = v; g_fsr_cfg.has_preset = 1; }
   if (cfg_int(l, "res_pct", &v)) { g_fsr_cfg.res = v; g_fsr_cfg.has_res = 1; }
   if (cfg_int(l, "lista_ib", &v)) { g_fsr_cfg.ib = v; g_fsr_cfg.has_ib = 1; }
+#ifdef FSR_LEAN
+  if (!strncmp(l, "fsr_lean=", 9)) {
+    size_t n = strcspn(l + 9, "\r\n");
+    g_lean_cfg.has = 1; g_lean_cfg.pick = -1;
+    for (int i = 0; i < 3; i++) if (n == strlen(LEAN_PICK_CFG[i]) && !strncmp(l + 9, LEAN_PICK_CFG[i], n)) g_lean_cfg.pick = i;
+    if (n >= sizeof g_lean_cfg.raw) n = sizeof g_lean_cfg.raw - 1;
+    memcpy(g_lean_cfg.raw, l + 9, n); g_lean_cfg.raw[n] = 0;
+  }
+#endif
 }
-#define FSR_CFG_NOTE(...) do { if (g_fsr_cfg_notes < 4) snprintf(g_fsr_cfg_note[g_fsr_cfg_notes++], sizeof g_fsr_cfg_note[0], __VA_ARGS__); } while (0)
+#define FSR_CFG_NOTE(...) do { if (g_fsr_cfg_notes < FSR_CFG_NMAX) snprintf(g_fsr_cfg_note[g_fsr_cfg_notes++], sizeof g_fsr_cfg_note[0], __VA_ARGS__); } while (0)
 static void fsr_cfg_pin(void) {   /* the end of settings_load: what the file asked for has been parsed */
   if (g_fsr_cfg.has_modo && strncmp(g_fsr_cfg.modo, "fsrteste", 8))
     FSR_CFG_NOTE("config: modo %s is not supported by the FSR build, using fsrteste", g_fsr_cfg.modo);
@@ -182,6 +210,10 @@ static void fsr_cfg_pin(void) {   /* the end of settings_load: what the file ask
 #endif
   if (g_fsr_cfg.has_ib && g_fsr_cfg.ib != 0)
     FSR_CFG_NOTE("config: lista_ib %d is not supported by the FSR build, using 0", g_fsr_cfg.ib);
+#ifdef FSR_LEAN
+  g_lean_pick = g_lean_cfg.has && g_lean_cfg.pick >= 0 ? g_lean_cfg.pick : 0;
+  if (g_lean_cfg.has && g_lean_cfg.pick < 0) FSR_CFG_NOTE("config: fsr_lean %s is not known, using auto", g_lean_cfg.raw);
+#endif
   int fila = g_set.fila;                               /* the queue (fila_max) stays the file's: it is not the generator's */
   preset_apply(PRESET_FSR); g_set.fila = fila; g_ib = 0;
 #ifdef FSR_RES_TOGGLE
@@ -241,6 +273,9 @@ static void settings_save(void) {
   if (c) {
     fprintf(c, "frame_gen=%d\npreset=%d\nmodo=%s\nres_pct=%d\ngraficos_nativos=%d\nnitidez=%d\nfila_max=%d\nfps_na_tela=%d\natalho_menu=%d\natalho_fg=%d\nfluxo=%d\nlista_ib=%d\nvg_etapa=%d\nhdr=%d\n",
             g_set.fg, g_set.preset, MODO_CFG[g_modo_saved], RES_VAL[g_set.res], g_set.gfx, g_set.sharp, g_set.fila, g_set.fps, g_set.c_menu, g_set.c_fg, g_fluxo_saved, g_ib, g_vg_stage, g_hdr_fg);
+#if defined(LPZ_FSR) && defined(FSR_LEAN)
+    fprintf(c, "fsr_lean=%s\n", LEAN_PICK_CFG[g_lean_pick]);
+#endif
     fclose(c);
   }
 }
@@ -285,7 +320,11 @@ static int g_hdr;   /* main.c's: the display buffers are HDR (2:10:10:10, PQ). T
 #endif
 /* two pages: 0 = main (presets), 1 = advanced */
 enum { IT_FG, IT_PRESET, IT_FPS, IT_ADV, IT_CLOSE, NMAIN };
-enum { AV_MODO, AV_FLUXO, AV_RES, AV_GFX, AV_SHARP, AV_FILA, AV_CMENU, AV_CFG, AV_BACK, NADV };
+enum { AV_MODO, AV_FLUXO, AV_RES,
+#if defined(LPZ_FSR) && defined(FSR_LEAN)
+       AV_LEAN,   /* FSR_LEAN=1: GPU load, Auto / Slim / Full */
+#endif
+       AV_GFX, AV_SHARP, AV_FILA, AV_CMENU, AV_CFG, AV_BACK, NADV };
 static int g_menu_open, g_sel, g_page;
 static char g_msg[64];
 
@@ -325,6 +364,11 @@ static void ui_build(void) {
     ui_item(r++, g_sel == AV_RES, "Render resolution", v);
 #else
     ui_item(r++, 0, "Render resolution", FSR_RES_STR(FSR_RES_PCT) "% (fixed)");
+#endif
+#ifdef FSR_LEAN   /* auto says which list it runs now; slim and full are what runs */
+    if (!g_lean_pick && g_lean_live_shown >= 0) snprintf(v, sizeof v, "Auto (%s)", g_lean_live_shown ? "slim" : "full");
+    else snprintf(v, sizeof v, "%s", LEAN_PICK_NAME[g_lean_pick]);
+    ui_item(r++, g_sel == AV_LEAN, "GPU load", v);
 #endif
     snprintf(v, sizeof v, "%s%s", g_set.gfx ? "Native" : "Performance", g_set.gfx != g_gfx_boot ? " (restart)" : "");
     ui_item(r++, g_sel == AV_GFX, "Graphics", v);
@@ -451,6 +495,12 @@ static void fsr_menu_change(int d, uint32_t pressed) {   /* left, right or X on 
   } else switch (g_sel) {
 #ifdef FSR_RES_TOGGLE
   case AV_RES: fsr_res_flip(); break;
+#endif
+#ifdef FSR_LEAN   /* applied by the injector's loop within a second, the file written at once (deferred inside a watch) */
+  case AV_LEAN: g_lean_pick = (g_lean_pick + 3 + (d < 0 ? -1 : 1)) % 3; g_lean_menu_owed = 1;
+    snprintf(g_msg, sizeof g_msg, "%s", LEAN_PICK_MSG[g_lean_pick]);
+    settings_save();
+    break;
 #endif
   case AV_GFX: g_set.gfx = !g_set.gfx;
     if (g_set.gfx != g_gfx_boot) snprintf(g_msg, sizeof g_msg, "  Graphics apply after game restart");

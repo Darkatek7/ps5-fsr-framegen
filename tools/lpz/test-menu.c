@@ -15,6 +15,10 @@
  * the render resolution row, its message and its toast; and everything above as before)
  *   cc -O2 -Wall -Wextra -Werror -DLPZ_FSR -DFSR_RES_TOGGLE -DFSR_LPZ13 -DFSR_PADFIX=1 tools/lpz/test-menu.c -lm -o /tmp/test-menu-pf1 && /tmp/test-menu-pf1
  *   cc -O2 -Wall -Wextra -Werror -DLPZ_FSR -DFSR_RES_TOGGLE -DFSR_LPZ13 -DFSR_PADFIX=2 tools/lpz/test-menu.c -lm -o /tmp/test-menu-pf2 && /tmp/test-menu-pf2
+ *   cc -O2 -Wall -Wextra -Werror -DLPZ_FSR -DFSR_RES_TOGGLE -DFSR_LPZ13 -DFSR_PADFIX=2 -DFSR_LEAN tools/lpz/test-menu.c -lm -o /tmp/test-menu-lean && /tmp/test-menu-lean
+ * (FSR_LEAN=1, int35: the advanced page's GPU load row, Auto / Slim / Full in both directions and by X, the file written at
+ * once or owed inside a watch, the injector's flag set; the config key fsr_lean read, an unknown value said once and the
+ * file written again, five corrections at once; "Auto (slim)" or "Auto (full)" as leaninject.h reports the lists)
  * (FSR_PADFIX, int31, lpz/source/mihawk/padfix.h: the game's pad modelled read by read, one controller or a second, idle
  * one read after it, before it or half a frame later, single reads without the buttons, presses one after another, loop
  * stalls, the clear's race; upstream's second shortcuts, the family rule over all 81 config pairs and v1.1.0's values,
@@ -119,6 +123,9 @@ static void reset(void) {   /* the injector's state at its start */
   g_hold_menu_ms = g_hold_fg_ms = g_repeat_ms = 0; g_combo_fired = 0;
 #ifdef LPZ_FSR
   memset(&g_fsr_cfg, 0, sizeof g_fsr_cfg); g_fsr_cfg_notes = 0; g_menu_defer = 0; g_menu_owed = 0;
+#endif
+#if defined(LPZ_FSR) && defined(FSR_LEAN)
+  memset(&g_lean_cfg, 0, sizeof g_lean_cfg); g_lean_pick = 0; g_lean_menu_owed = 0; g_lean_live_shown = -1;
 #endif
 #ifdef FSR_PADFIX   /* a fresh injector */
   memset(&g_pf_rd, 0, sizeof g_pf_rd); memset(&g_pf, 0, sizeof g_pf);
@@ -253,6 +260,54 @@ static void test_toggle(void) {
   settings_save(); CHECK(has_line(cfg_read(), "res_pct=50"));
   /* read back: 50 kept */
   load(cfg_read()); CHECK(RES_VAL[g_set.res] == 50 && g_log[0] == 0);
+}
+#endif
+#ifdef FSR_LEAN
+static void test_lean(void) {
+  /* the config: the three values kept without a word, nothing or another value auto, an unknown one said once */
+  static const char *const OK[] = {"fsr_lean=auto\n", "fsr_lean=slim\n", "fsr_lean=full\r\n"};
+  for (int i = 0; i < 3; i++) { load(OK[i]); CHECK(g_lean_pick == i && g_log[0] == 0); }
+  load(NULL); CHECK(g_lean_pick == 0 && g_log[0] == 0);
+  load("res_pct=60\n"); CHECK(g_lean_pick == 0 && g_log[0] == 0);
+  static const char *const BAD[] = {"lean", "slimmer", "", "Full", "2", "auto x"};
+  for (unsigned i = 0; i < sizeof BAD / sizeof BAD[0]; i++) {
+    char t[64], want[96]; snprintf(t, sizeof t, "fsr_lean=%s\n", BAD[i]); load(t);
+    snprintf(want, sizeof want, "config: fsr_lean %s is not known, using auto\n", BAD[i]);
+    CHECK(g_lean_pick == 0 && strstr(g_log, want) && strstr(g_log, "config: written again") && has_line(cfg_read(), "fsr_lean=auto"));
+  }
+  load("fsr_lean=slim\nfsr_lean=full\n"); CHECK(g_lean_pick == 2 && g_log[0] == 0);   /* the last line wins, as for every key */
+  /* five corrections at once: every one said */
+  load("preset=3\nmodo=guard\nres_pct=67\nlista_ib=1\nfsr_lean=x\n");
+  CHECK(strstr(g_log, "config: modo guard") && strstr(g_log, "config: preset 3") && strstr(g_log, "config: res_pct 67") &&
+        strstr(g_log, "config: lista_ib 1") && strstr(g_log, "config: fsr_lean x is not known"));
+  /* the row: reachable, Auto -> Slim -> Full -> Auto to the right and by X, back to the left; the file and the flag at once */
+  load("fsr_lean=auto\n");
+  g_menu_open = 1; g_page = 1; g_sel = AV_LEAN;
+  CHECK(fsr_row_live(1, AV_LEAN) && fsr_row_step(1, AV_RES, 1) == AV_LEAN && fsr_row_step(1, AV_LEAN, 1) == AV_GFX);
+  ui_build(); CHECK(strstr(row(3), "Render resolution") && strstr(row(4), "GPU load") && strstr(row(4), "< Auto >"));
+  static const uint32_t KEY[] = {BT_RIGHT, BT_CROSS, BT_RIGHT, BT_LEFT, BT_LEFT, BT_LEFT};
+  static const int AFTER[] = {1, 2, 0, 2, 1, 0};
+  uint64_t now = 7000;
+  for (int i = 0; i < 6; i++) {
+    g_lean_menu_owed = 0;
+    menu_tick(1, KEY[i], now, NULL); menu_tick(1, 0, now + 10, NULL); now += 20;
+    char want[32]; snprintf(want, sizeof want, "fsr_lean=%s", LEAN_PICK_CFG[AFTER[i]]);
+    CHECK(g_lean_pick == AFTER[i] && g_lean_menu_owed == 1 && has_line(cfg_read(), want) && !strcmp(g_msg, LEAN_PICK_MSG[AFTER[i]]));
+    ui_build(); CHECK(strstr(row(4), LEAN_PICK_NAME[AFTER[i]]) && strstr(row(15), LEAN_PICK_MSG[AFTER[i]] + 2));
+  }
+  for (int i = 0; i < 3; i++) CHECK(strlen(LEAN_PICK_MSG[i]) <= MH_UI_COLS);
+  /* auto names the list leaninject.h reports; slim and full do not */
+  g_lean_live_shown = 1; ui_build(); CHECK(strstr(row(4), "< Auto (slim) >"));
+  g_lean_live_shown = 0; ui_build(); CHECK(strstr(row(4), "< Auto (full) >"));
+  g_lean_pick = 1; ui_build(); CHECK(strstr(row(4), "< Slim >") && !strstr(row(4), "("));
+  g_lean_pick = 0; g_lean_live_shown = -1; ui_build(); CHECK(strstr(row(4), "< Auto >"));
+  /* inside a watch: the file owed (bit 1), the injector's flag set at once */
+  load("fsr_lean=auto\n"); g_menu_open = 1; g_page = 1; g_sel = AV_LEAN;
+  g_menu_defer = 1; menu_tick(1, BT_RIGHT, 8000, NULL); menu_tick(1, 0, 8010, NULL);
+  CHECK(g_lean_pick == 1 && g_lean_menu_owed == 1 && (g_menu_owed & 1) && has_line(cfg_read(), "fsr_lean=auto"));
+  g_menu_defer = 0; g_menu_owed = 0;
+  settings_save(); CHECK(has_line(cfg_read(), "fsr_lean=slim"));
+  load(cfg_read()); CHECK(g_lean_pick == 1 && g_log[0] == 0);
 }
 #endif
 #endif
@@ -693,6 +748,9 @@ static void test_buttons(void) {
       CHECK(!strncmp(row(0), g_page ? "  FSR Menu  >  Advanced" : "  FSR Menu", g_page ? 23 : 10));
       CHECK(!ui_has("MihawkGen") && !ui_has("Lossless") && !ui_has("Mode") && !ui_has("Preset") && !ui_has("Sharpness") && !ui_has("Motion detail"));
       CHECK(!ui_has(NOT_SHOWN) && !ui_has("55%") && !ui_has("65%") && !ui_has("67%"));
+#ifdef FSR_LEAN
+      if (g_page) CHECK(strstr(row(4), "GPU load") && strstr(row(4), LEAN_PICK_NAME[g_lean_pick]));
+#endif
 #ifdef FSR_RES_TOGGLE
       if (g_page) { char v[16]; snprintf(v, sizeof v, "%d%%", RES_VAL[g_set.res]);
         CHECK(strstr(row(3), "Render resolution") && strstr(row(3), v) && !strstr(row(3), "fixed")); }
@@ -710,16 +768,23 @@ static void test_buttons(void) {
 #ifdef LPZ_FSR
   /* every row that can change was reached, and no other */
   static const int WANT[2][16] = {{[IT_FG] = 1, [IT_FPS] = 1, [IT_ADV] = 1, [IT_CLOSE] = 1},
+                                  {
 #ifdef FSR_RES_TOGGLE                                  /* the render resolution row too */
-                                  {[AV_RES] = 1, [AV_GFX] = 1, [AV_FILA] = 1, [AV_CMENU] = 1, [AV_CFG] = 1, [AV_BACK] = 1}};
-#else
-                                  {[AV_GFX] = 1, [AV_FILA] = 1, [AV_CMENU] = 1, [AV_CFG] = 1, [AV_BACK] = 1}};
+                                   [AV_RES] = 1,
 #endif
+#ifdef FSR_LEAN                                        /* and the GPU load row */
+                                   [AV_LEAN] = 1,
+#endif
+                                   [AV_GFX] = 1, [AV_FILA] = 1, [AV_CMENU] = 1, [AV_CFG] = 1, [AV_BACK] = 1}};
   for (int pg = 0; pg < 2; pg++) for (int i = 0; i < (pg ? NADV : NMAIN); i++) CHECK(reached[pg][i] == WANT[pg][i]);
   char *c = cfg_read();
 #ifdef FSR_RES_TOGGLE                                  /* the file has what the menu left */
   char want_res[16]; snprintf(want_res, sizeof want_res, "res_pct=%d", RES_VAL[g_set.res]);
   CHECK(c && has_line(c, "modo=fsrteste") && has_line(c, "preset=4") && has_line(c, want_res) && has_line(c, "lista_ib=0"));
+#ifdef FSR_LEAN
+  char want_lean[32]; snprintf(want_lean, sizeof want_lean, "fsr_lean=%s", LEAN_PICK_CFG[g_lean_pick]);
+  CHECK(has_line(c, want_lean));
+#endif
 #else
   CHECK(c && has_line(c, "modo=fsrteste") && has_line(c, "preset=4") && has_line(c, "res_pct=" RES_S) && has_line(c, "lista_ib=0"));
 #endif
@@ -763,6 +828,9 @@ int main(int argc, char **argv) {
   test_vi_row();
 #endif
 #endif
+#ifdef FSR_LEAN
+  test_lean();
+#endif
 #else
   load("res_pct=67\nmodo=mihawkguard\npreset=2\n");   /* upstream keeps what the FSR build pins */
   CHECK(RES_VAL[g_set.res] == 67 && g_set.modo == 7 && g_set.preset == 2 && g_set.fila == 2);
@@ -778,7 +846,9 @@ int main(int argc, char **argv) {
 #endif
   unlink(g_cfg_tmp);
   printf("%s: %d checks, %d failed\n",
-#if defined(LPZ_FSR) && defined(FSR_RES_TOGGLE) && defined(FSR_LPZ13) && defined(FSR_PADFIX) && FSR_PADFIX == 1
+#if defined(LPZ_FSR) && defined(FSR_RES_TOGGLE) && defined(FSR_LPZ13) && defined(FSR_PADFIX) && defined(FSR_LEAN)
+         "menu (FSR build, FSR_RES_PCT=toggle, FSR_LPZ13=1, FSR_PADFIX=2, FSR_LEAN=1)",
+#elif defined(LPZ_FSR) && defined(FSR_RES_TOGGLE) && defined(FSR_LPZ13) && defined(FSR_PADFIX) && FSR_PADFIX == 1
          "menu (FSR build, FSR_RES_PCT=toggle, FSR_LPZ13=1, FSR_PADFIX=1)",
 #elif defined(LPZ_FSR) && defined(FSR_RES_TOGGLE) && defined(FSR_LPZ13) && defined(FSR_PADFIX)
          "menu (FSR build, FSR_RES_PCT=toggle, FSR_LPZ13=1, FSR_PADFIX=2)",

@@ -23,6 +23,12 @@ static uint64_t g_fsr_lean_accounted, g_fsr_lean_ms[4];
 static uint64_t g_fsr_lean_gpu_since, g_fsr_lean_gpu_after;
 static int g_fsr_lean_gpu_pending;
 static int g_fsr_lean_ring_reset;
+/* After a refused automatic or restoring transfer no other one is tried for 10 s (a refusal holds until the lists change;
+ * each try reads 192 KiB and logs); a transfer that went through, a new choice or a rebuild ends that. A forced slim whose transfer failed is asked again once full is back, three times in a row
+ * at most. A rebuild (fsr_lean_rebuilt) ends both. */
+enum { FSR_LEAN_RETRY_MS = 10000, FSR_LEAN_FORCED_TRIES = 3 };
+static uint64_t g_fsr_lean_retry_ms;
+static unsigned g_fsr_lean_forced_fails;
 
 static void fsr_lean_discontinuity(void) {
   g_fsr_lean_ring_reset = 1;
@@ -34,12 +40,19 @@ static void fsr_lean_account(uint64_t now) {
   g_fsr_lean_accounted = now;
 }
 
+/* The session starts with what the config's fsr_lean asked for (menu_logic.h's g_lean_pick, 0 auto); the lists are built
+ * full, so slim takes its first transfer once the FT lists run. */
 static void fsr_lean_start(FILE *f, uint64_t now) {
   fsr_lean_account(now);
   fsr_lean_policy_change(&g_fsr_lean_policy, 0, now, FSR_LEAN_NO_CHANGE);
-  fprintf(f, "fsr: lean: start in auto, full; %d ms windows, >= %d intervals, poll %d ms, gap %d ms; "
+  g_fsr_lean_request = g_lean_pick >= 0 && g_lean_pick <= FSR_LEAN_FORCE_FULL ? (enum fsr_lean_request)g_lean_pick : FSR_LEAN_AUTO;
+  g_lean_pick = g_fsr_lean_request;
+  g_fsr_lean_manual_pending = g_fsr_lean_request != FSR_LEAN_AUTO;
+  g_lean_menu_owed = 0;
+  g_lean_live_shown = g_fsr_lean_live <= FSR_LIST_LEAN ? (int)g_fsr_lean_live : -1;
+  fprintf(f, "fsr: lean: start in %s, full; %d ms windows, >= %d intervals, poll %d ms, gap %d ms; "
           "enter %d windows >= %.1f ms, trial %d windows <= %.1f ms, hold %d s (max %d), "
-          "trial %.0f s, reset hold after %.0f s full\n",
+          "trial %.0f s, reset hold after %.0f s full\n", FSR_LEAN_REQUEST_NAMES[g_fsr_lean_request],
           FSR_LEAN_WINDOW_MS, FSR_LEAN_WINDOW_MIN, FSR_LEAN_POLL_MS, FSR_LEAN_GAP_MS,
           FSR_LEAN_HEAVY_WINDOWS, FSR_LEAN_HEAVY_MS, FSR_LEAN_LIGHT_WINDOWS, FSR_LEAN_LIGHT_MS,
           FSR_LEAN_HOLD_S, FSR_LEAN_HOLD_MAX_S, FSR_LEAN_TRIAL_MS / 1000.0, FSR_LEAN_RESET_MS / 1000.0);
@@ -58,20 +71,29 @@ static void fsr_lean_report(FILE *f, int t, uint64_t now) {
   g_fsr_lean_reported = g_fsr_lean_transitions;
 }
 
+/* A trigger file wins over the menu's row in the same second (full > lean > auto > the menu); either sets the row's value. */
 static void fsr_lean_triggers(FILE *f, int t) {
   int auto_req = remove(FSR_LEAN_AUTO_TRIGGER) == 0;
   int lean = remove(FSR_LEAN_TRIGGER) == 0;
   int full = remove(FSR_FULL_TRIGGER) == 0;
-  if (!auto_req && !lean && !full) return;
-  enum fsr_lean_request request = full ? FSR_LEAN_FORCE_FULL : lean ? FSR_LEAN_FORCE_LEAN : FSR_LEAN_AUTO;
+  int menu = g_lean_menu_owed;
+  g_lean_menu_owed = 0;
+  if (!auto_req && !lean && !full && !menu) return;
+  int file = auto_req || lean || full;
+  enum fsr_lean_request request = full ? FSR_LEAN_FORCE_FULL : lean ? FSR_LEAN_FORCE_LEAN : auto_req ? FSR_LEAN_AUTO :
+                                  g_lean_pick >= 0 && g_lean_pick <= FSR_LEAN_FORCE_FULL ? (enum fsr_lean_request)g_lean_pick :
+                                  FSR_LEAN_AUTO;
   if (request != g_fsr_lean_request) {
-    fprintf(f, "t=%d fsr: lean: policy %s (lists %s)\n", t,
-            FSR_LEAN_REQUEST_NAMES[request], FSR_LEAN_MODE_NAMES[g_fsr_lean_live]);
+    fprintf(f, "t=%d fsr: lean: policy %s by %s (lists %s)\n", t, FSR_LEAN_REQUEST_NAMES[request],
+            file ? "trigger file" : "menu", FSR_LEAN_MODE_NAMES[g_fsr_lean_live]);
     fsr_lean_discontinuity();
     g_fsr_lean_policy.trial = 0;
   }
   g_fsr_lean_request = request;
+  g_lean_pick = request;
   g_fsr_lean_manual_pending = request != FSR_LEAN_AUTO;
+  g_fsr_lean_forced_fails = 0;
+  g_fsr_lean_retry_ms = 0;
 }
 
 static int fsr_lean_is_ft(const struct mh_state *s) {
@@ -178,6 +200,7 @@ static void fsr_lean_observe(enum fsr_lean_live live, uint64_t now, enum fsr_lea
   fsr_lean_account(now);
   if (live != g_fsr_lean_live) fsr_lean_discontinuity();
   g_fsr_lean_live = live;
+  g_lean_live_shown = live <= FSR_LIST_LEAN ? (int)live : -1;   /* the menu's "Auto (slim)" / "Auto (full)" */
   if (live > FSR_LIST_LEAN) return;
   if (g_fsr_lean_policy.lean != (int)live) {
     g_fsr_lean_transitions++;
@@ -203,14 +226,33 @@ static void fsr_lean_rollback(pid_t pid, FILE *f, const struct mh_state *s, int 
   if (rc == FSR_LEAN_OK || rc == FSR_LEAN_WRITE_FAILED) fsr_lean_after_transfer(pid, now);
   fsr_lean_observe(rc == FSR_LEAN_WRITE_FAILED ? FSR_LIST_UNKNOWN : live, now, FSR_LEAN_NO_CHANGE);
   g_fsr_lean_restore = rc != FSR_LEAN_OK;
-  fprintf(f, "t=%d fsr: lean: restore full %s\n", t, g_fsr_lean_restore ? "deferred" : "read back ok");
+  g_fsr_lean_retry_ms = rc == FSR_LEAN_REFUSED ? now + FSR_LEAN_RETRY_MS : rc == FSR_LEAN_OK ? 0 : g_fsr_lean_retry_ms;
+  fprintf(f, "t=%d fsr: lean: restore full %s\n", t,
+          !g_fsr_lean_restore ? "read back ok" : rc == FSR_LEAN_REFUSED ? "refused, next try in 10 s" : "deferred");
+  if (g_fsr_lean_restore || g_fsr_lean_request != FSR_LEAN_FORCE_LEAN || g_fsr_lean_manual_pending) return;
+  if (g_fsr_lean_forced_fails < FSR_LEAN_FORCED_TRIES) g_fsr_lean_manual_pending = 1;   /* the forced slim again */
+  else fprintf(f, "t=%d fsr: lean: forced lean given up after %d failed transfers, full until the next choice or rebuild\n",
+               t, FSR_LEAN_FORCED_TRIES);
+}
+
+/* lsfg_rebuild uploaded every list, built in g_fsr_lean_mode, so the lists are known again. A forced choice they do not
+ * match (its transfer was refused or given up) is asked again. */
+static void fsr_lean_rebuilt(pid_t pid) {
+  uint64_t now = fsr_lean_now_ms();
+  enum fsr_lean_live live = g_fsr_lean_mode ? FSR_LIST_LEAN : FSR_LIST_FULL;
+  if (live != g_fsr_lean_live) fsr_lean_after_transfer(pid, now);
+  fsr_lean_observe(live, now, FSR_LEAN_NO_CHANGE);
+  g_fsr_lean_retry_ms = 0;
+  g_fsr_lean_forced_fails = 0;
+  if (g_fsr_lean_request != FSR_LEAN_AUTO && (g_fsr_lean_request == FSR_LEAN_FORCE_LEAN) != (g_fsr_lean_mode != 0))
+    g_fsr_lean_manual_pending = 1;
 }
 
 static void fsr_lean_tick(pid_t pid, FILE *f, const struct mh_state *s, int t, struct fsr_lean_decision d) {
   if (!fsr_lean_is_ft(s)) return;
-  if (g_fsr_lean_restore) { fsr_lean_rollback(pid, f, s, t); return; }
-  int manual = g_fsr_lean_manual_pending;
-  if (!manual && (g_fsr_lean_request != FSR_LEAN_AUTO || !d.reason)) return;
+  int manual = g_fsr_lean_manual_pending, later = fsr_lean_now_ms() < g_fsr_lean_retry_ms;
+  if (g_fsr_lean_restore) { if (!later) fsr_lean_rollback(pid, f, s, t); return; }
+  if (!manual && (g_fsr_lean_request != FSR_LEAN_AUTO || !d.reason || later)) return;
   int want = manual ? g_fsr_lean_request == FSR_LEAN_FORCE_LEAN : d.reason != FSR_LEAN_TRIAL;
   enum fsr_lean_live was = g_fsr_lean_live, live;
   enum fsr_lean_write_result rc = fsr_lean_write(pid, f, s, t, want, &live);
@@ -218,6 +260,9 @@ static void fsr_lean_tick(pid_t pid, FILE *f, const struct mh_state *s, int t, s
   g_fsr_lean_manual_pending = 0;
   fsr_lean_discontinuity();
   uint64_t now = fsr_lean_now_ms();
+  if (rc == FSR_LEAN_REFUSED && !manual) g_fsr_lean_retry_ms = now + FSR_LEAN_RETRY_MS;
+  if (rc == FSR_LEAN_OK) g_fsr_lean_retry_ms = 0;
+  if (manual && want) g_fsr_lean_forced_fails = rc == FSR_LEAN_WRITE_FAILED ? g_fsr_lean_forced_fails + 1 : 0;
   if (rc == FSR_LEAN_WRITE_FAILED) {
     g_fsr_lean_restore = 1;
     fsr_lean_observe(FSR_LIST_UNKNOWN, now, FSR_LEAN_NO_CHANGE);

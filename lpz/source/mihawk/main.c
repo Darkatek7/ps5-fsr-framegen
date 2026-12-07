@@ -704,6 +704,9 @@ static int lsfg_rebuild(pid_t pid, FILE *f, struct mh_state *s) {
       s->slot_words[6 + k] = lp_build_stream((uint32_t *)(streams + (6 + k) * MH_STREAM_SLOT), k, 0, 1, s->slot_ov[6 + k], &ovn, s->slot_cap[6 + k]);
     }
     ok = upload(pid, g_va + g_lp->off_stream, streams, 8 * MH_STREAM_SLOT, f, "lists") == 0;
+#if defined(LPZ_FSR) && defined(FSR_LEAN)
+    if (ok && g_lp == &FT) fsr_lean_rebuilt(pid);   /* the lists are g_fsr_lean_mode's again (leaninject.h) */
+#endif
     if (ok && s->pipe_kind == 9) lp_dbl_setup(pid, f, s);
 #if defined(LPZ_FSR) && defined(FSR_PAIR_SLOT)
     if (ok) { fsr_pair_rebuilt(pid, f); g_pair_rebuild = 1; pipe_publish(pid, s); g_pair_rebuild = 0; }

@@ -7144,3 +7144,39 @@ the lists and tables at both render sizes. Both standalone sequences catch all 3
 and each selected sequence passes its 48 FT switch and capture replays.
 
 Not run on the console.
+
+### The menu's GPU load row (int35)
+
+The owner asked to choose the mode in LPZ's menu. int35 and int35p are int34 and int34p with one more row on the FSR
+menu's Advanced page, below the render resolution: "GPU load", Auto, Slim or Full. Right and X step Auto, Slim, Full;
+left steps back. The config file is written at once (inside a watch at its end, as every setting) with the key
+`fsr_lean=auto`, `slim` or `full`. A missing key means auto. Any other value means auto too; the log says so once and
+the file is written again, as for the other keys the FSR build corrects.
+
+The menu sets a flag; the injector's outer tick takes the choice within a second, through the same path as the trigger
+files (`fsr_lean_triggers`), so a transfer is checked and read back as before. A trigger file wins over the menu in the
+same second and sets the row as well, so the row always shows what runs; the file gets it at the next save. The session
+starts with the config's choice: the lists are built full, and slim takes its first transfer once the FT lists run.
+While the menu is open frame generation is paused, so auto makes no decision then; in auto the row says which list
+runs ("Auto (slim)", "Auto (full)"), as leaninject.h last confirmed it. The GPU lists are int34's word for word.
+
+`test-menu.c -DFSR_LEAN` covers the config values, an unknown value, five corrections at once, the row in both
+directions and by X, the file written at once or owed in a watch, the row's text, and the random walk with the new row
+reachable; seven faults injected into the menu code are each caught. `test-leaninject.c` adds the menu's request, a
+trigger file beating it, a session starting in slim (one transfer at the first tick) and one starting in full (none).
+
+An independent review of int34 and the row (2026-12-07) found two faults, both in leaninject.h, both fixed in int35:
+
+- A forced slim was lost after one failed transfer. `fsr_lean_tick` dropped the request whatever the result, so after a
+  failed write and the restore of full the lists stayed full for the session while the row said "Slim". Now the forced
+  slim is asked again once full is back, three times in a row at most ("forced lean given up after 3 failed transfers"
+  in the log then); a new choice or a rebuild starts the count again.
+- A refusal that saw an unknown switch header left the lists' state unknown, and auto then never decided again (its
+  windows need a known state). `lsfg_rebuild` builds every list in `g_fsr_lean_mode`, so after its upload
+  `fsr_lean_rebuilt` records that state; a forced choice the rebuilt lists do not match is asked again.
+
+Also: after a refused automatic or restoring transfer no other one is tried for 10 s (a refusal holds until the lists
+change, and every try reads 192 KiB and writes log lines); a transfer that went through, a new choice or a rebuild ends
+the pause. `test-leaninject.c` covers each case; seven faults injected into these paths are each caught. A trial whose
+heavy windows come after its 6 s counts as an ordinary heavy stretch, without backoff, so a borderline scene can change
+about every 27 s (20 s hold, 3 light and 2 heavy windows); left as designed.
