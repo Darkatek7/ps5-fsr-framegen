@@ -184,6 +184,78 @@ _Static_assert(sizeof(struct fsr_cp_rec) == 64 && __builtin_offsetof(struct fsr_
                FSR_CP_BLK + FSR_CP_NSLOT * FSR_CP_BLK_SZ <= FSR_CP_END && FSR_CP_MAXW * 4 <= FSR_CP_BLK_SZ, "the control area's layout");
 #endif
 
+#if (defined(FSR_HOOK_MEASURE) || defined(FSR_HOOK_MARKER) || defined(FSR_HOOK_COPY)) && defined(FSR_HOOK_ACB)
+#error "FSR_HOOK=acb is a variant of its own"
+#endif
+#if defined(FSR_HOOK_ACB) && defined(FSR_PROF)
+#error "FSR_PROF and FSR_HOOK=acb both use the mark page from 0x400"
+#endif
+#ifdef FSR_HOOK_ACB
+/* FSR_HOOK=acb (async compute, step 1: can LPZ submit an async compute command buffer at all?). While the injector has
+ * armed it, the routine calls apply instead of jumping to it and then, on the same thread, calls the game's own graphics
+ * driver function sceAgcDriverSubmitAcb once: an ACB of a few dwords in LPZ's allocation, which only writes three labels
+ * there, to a hardware compute queue the game never uses. Nothing goes into the game's command buffers, LPZ's lists or
+ * the game's queues. What run 108 measured (PPSA38500 01.002.001, firmware 13.00; stream-measure.md, "Async compute"):
+ *   SubmitAcb(uint32_t queue, const {uint64_t gpu_addr; uint32_t dwords; uint8_t flag; uint8_t pad[3];} *): blob.c's
+ *   struct agc_submit, the game passes flag 0; it returns 0, or 0x8a6d0003 for a rejected queue; below 0x20 it faults
+ *   the CPU (no lower bound); it tail-jumps to SubmitCommandBuffer, which locks the queue. The game's queues are 0x20 + 8 k
+ *   (k = 0..6); every other queue of 0x20..0x57 was idle since the driver set it up (1 submission, write offset 8).
+ *   The driver's table of queues lies at SubmitAcb + 0x1da90, an entry of 0x90 bytes per queue from 0x20 on. */
+#ifndef FSR_ACB_QUEUE
+#define FSR_ACB_QUEUE  0x27u
+#endif
+#define FSR_AC_QOK(q)  ((q) >= 0x21u && (q) <= 0x47u && ((q) & 7u) != 0)   /* never one of the game's, never below 0x20 */
+_Static_assert(FSR_AC_QOK(FSR_ACB_QUEUE), "FSR_ACB_QUEUE: a queue 0x21..0x47 that is not one of the game's (0x20 + 8 k)");
+#define FSR_MK_PIPE    10u               /* mh_state.pipe_kind of the FSR test sequence (LP_PIPES in lsfg_build.h) */
+#define FSR_AC_IMPORT  (0x400000ULL + 0xa3eb488ULL)   /* the game's import slot of sceAgcDriverSubmitAcb */
+#define FSR_AC_TABLE   0x1da90ULL        /* the driver's queue table, from SubmitAcb's address: the entry of queue 0x20 */
+#define FSR_AC_ENTRY   0x90ULL           /* bytes an entry */
+#define FSR_AC_E_ID    0x00u             /* uint64_t: the queue id */
+#define FSR_AC_E_38    0x08u             /* uint32_t: 0x38 */
+#define FSR_AC_E_ID32  0x0cu             /* uint32_t: the queue id again */
+#define FSR_AC_E_SEQ   0x28u             /* uint64_t: the driver's global sequence number of the queue's last submission */
+#define FSR_AC_E_SUBS  0x30u             /* uint64_t: submissions */
+#define FSR_AC_E_SELF  0x48u             /* uint64_t: the entry's own address */
+#define FSR_AC_E_RING  0x60u             /* uint64_t: its ring's GPU address (16 KiB) */
+#define FSR_AC_E_RSZ   0x78u             /* uint64_t: 0x0000400000000001 in run 108 (logged, not checked) */
+#define FSR_AC_E_WR    0x88u             /* uint64_t: the ring's write offset in bytes */
+/* In the mark page of the FSR test sequence (g_lp->off_mark), from FSR_AC_AREA on: LPZ's lists use +0..+0x217 of it
+ * (tools/fsr/listlint.py checks that no list packet reaches this area), FSR_PROF and FSR_HOOK=marker, which also use it
+ * from 0x400, are not built with this variant. One slot per step of the injector's ladder (a1, then a10), never written
+ * again in a session once submitted: slot i's words at +i * FSR_AC_SLOT, its labels at FSR_AC_LABELS + i * 32. */
+#define FSR_AC_AREA    0x400ULL
+#define FSR_AC_NSLOT   11u
+#define FSR_AC_SLOT    0x80ULL           /* 128-byte aligned, at most FSR_AC_MAXW dwords */
+#define FSR_AC_MAXW    32u
+#define FSR_AC_LABELS  0x580ULL
+#define FSR_AC_END     0x6e0ULL
+#define FSR_AC_WORDS   24u               /* clock, tag, WRITE_DATA and a NOP (acbcheck.h) */
+#define FSR_AC_NPATCH  2u                /* dwords of an ACB that receive n: the tag's low word and WRITE_DATA's data */
+#define FSR_AC_TAG     0x4143000000000000ULL   /* the tag: "AC" << 48 | n */
+enum { FSR_AC_MAGIC, FSR_AC_KILL, FSR_AC_FN, FSR_AC_QUEUE, FSR_AC_STATE, FSR_AC_ALLOC, FSR_AC_IB, FSR_AC_NREASON };
+struct fsr_ac_lab {                      /* the labels of one slot, written by its ACB in this order */
+  uint64_t c;                            /* RELEASE_MEM: the GPU clock (100 MHz) */
+  uint64_t t;                            /* RELEASE_MEM: the tag FSR_AC_TAG | n */
+  uint32_t w, pad[3];                    /* WRITE_DATA: n */
+};
+struct fsr_ac {
+  uint64_t fn, va, ib;                   /* SubmitAcb (the game's import holds it), LPZ's allocation (mh_state.va), the ACB in it */
+  uint32_t queue, nwords;                /* the queue; the ACB's dwords */
+  uint32_t armed, kill, n;               /* submissions still allowed; kill != 0: pure pass-through; submissions made */
+  uint16_t patch[FSR_AC_NPATCH];         /* dwords of the ACB that receive n before the call */
+  uint32_t refused[FSR_AC_NREASON];      /* arms used up without a call, by reason */
+  /* the record of the last submission: n_in, flips and tsc0 right before the call, then rc, tsc1 and last n_out */
+  uint32_t n_in, n_out;
+  int32_t rc; uint32_t pad;
+  uint64_t tsc0, tsc1, flips;            /* rdtsc around the call; LPZ's flip count (mh_state.calls) */
+  uint64_t ret;                          /* where apply returns to in the game, from the last armed call */
+};
+_Static_assert(sizeof(struct fsr_ac_lab) == 32 && FSR_AC_NSLOT * FSR_AC_SLOT <= FSR_AC_LABELS &&
+               FSR_AC_LABELS + FSR_AC_NSLOT * sizeof(struct fsr_ac_lab) <= FSR_AC_END && FSR_AC_AREA + FSR_AC_END <= 0x1000 &&
+               FSR_AC_MAXW * 4 <= FSR_AC_SLOT && FSR_AC_WORDS <= FSR_AC_MAXW && FSR_AC_SLOT % 128 == 0 && FSR_AC_AREA % 128 == 0 &&
+               FSR_AC_END % 8 == 0 && FSR_AC_AREA >= 0x218, "the ACB area: inside the mark page, behind LPZ's own words");
+#endif
+
 struct fsr_pub {
   uint64_t magic;                        /* written by the injector; the routine publishes only while it is there */
   uint64_t seq, calls;                   /* seq is odd while the routine writes */
@@ -204,6 +276,9 @@ struct fsr_pub {
 #endif
 #ifdef FSR_HOOK_COPY
   struct fsr_cp cp;
+#endif
+#ifdef FSR_HOOK_ACB
+  struct fsr_ac ac;
 #endif
 };
 _Static_assert(sizeof(struct fsr_pub) <= 0x200, "fsr_pub does not fit behind LPZ's state");

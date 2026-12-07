@@ -25,7 +25,7 @@ _Static_assert(MH_BLOB_ADDR + sizeof BLOB <= FSR_HOOK_ADDR && FSR_HOOK_ADDR + FS
 _Static_assert(MH_STATE_ADDR + sizeof(struct mh_state) <= FSR_PUB_ADDR && FSR_PUB_ADDR + sizeof(struct fsr_pub) <= MH_STATE_ADDR + 0xF00,
                "the hook's block must lie behind LPZ's state, inside the bytes LPZ checks");
 
-#if defined(FSR_HOOK_MEASURE) || defined(FSR_HOOK_MARKER) || defined(FSR_HOOK_COPY)
+#if defined(FSR_HOOK_MEASURE) || defined(FSR_HOOK_MARKER) || defined(FSR_HOOK_COPY) || defined(FSR_HOOK_ACB)
 #define FSR_HOOK_CALLS   /* the routine calls apply, publishes only the input block, and the injector follows its pointers */
 #endif
 static int g_fsr_up;                                              /* the table's entry is ours */
@@ -113,6 +113,22 @@ static void fsr_cp_kill(pid_t pid, FILE *f, const char *why) {
   fprintf(f, "fsr: copy: kill switch set (%s)%s\n", why, rc ? ": a write FAILED" : "");
 }
 #endif
+#ifdef FSR_HOOK_ACB
+#define FSR_AC_FIELD(field) (FSR_PUB_ADDR + __builtin_offsetof(struct fsr_pub, ac.field))
+static int fsr_ac_put(pid_t pid, uint64_t addr, uint64_t v, size_t size) { return kernel_proc_copyin(pid, &v, addr, size); }
+/* unarmed, no allocation: the routine is the default's pass-through jump; the kill switch is cleared, n is kept */
+static int fsr_ac_reset(pid_t pid) {
+  return fsr_ac_put(pid, FSR_AC_FIELD(armed), 0, 4) || fsr_ac_put(pid, FSR_AC_FIELD(va), 0, 8) ||
+         fsr_ac_put(pid, FSR_AC_FIELD(ib), 0, 8) || fsr_ac_put(pid, FSR_AC_FIELD(kill), 0, 4);
+}
+/* kill switch: from the next call on the routine jumps to apply as the default does; the arm and the allocation go too */
+static void fsr_ac_kill(pid_t pid, FILE *f, const char *why) {
+  int rc = fsr_ac_put(pid, FSR_AC_FIELD(kill), 1, 4);
+  rc |= fsr_ac_put(pid, FSR_AC_FIELD(armed), 0, 4);
+  rc |= fsr_ac_put(pid, FSR_AC_FIELD(va), 0, 8);
+  fprintf(f, "fsr: acb: kill switch set (%s)%s\n", why, rc ? ": a write FAILED" : "");
+}
+#endif
 
 static uint64_t fsr_dbase(const uint32_t *d) { return ((uint64_t)d[0] << 8) | ((uint64_t)(d[1] & 0xff) << 40); }
 static void fsr_dlog(FILE *f, const char *what, uint64_t where, const uint32_t *d) {
@@ -177,6 +193,9 @@ static void fsr_up_install(pid_t pid, FILE *f) {
 #ifdef FSR_HOOK_COPY
     if (fsr_cp_reset(pid)) { fprintf(f, "fsr: upscaler hook already there but its copy could not be disarmed\n"); return; }
 #endif
+#ifdef FSR_HOOK_ACB
+    if (fsr_ac_reset(pid)) { fprintf(f, "fsr: upscaler hook already there but its ACB submission could not be disarmed\n"); return; }
+#endif
     g_fsr_up = 1; fprintf(f, "fsr: upscaler hook already there from an earlier start\n"); return;
   }
   memset(&pub, 0, sizeof pub); pub.magic = FSR_PUB_MAGIC;
@@ -192,6 +211,9 @@ static void fsr_up_install(pid_t pid, FILE *f) {
   fprintf(f, "fsr: upscaler hook: %zu bytes at %#llx, entry rc=%d, now %#lx: %s\n", sizeof UPHOOK, FSR_HOOK_ADDR, rc, entry, g_fsr_up ? "installed" : "NOT installed");
 }
 
+#ifdef FSR_HOOK_ACB
+static void fsr_ac_session_end(FILE *f);   /* the ladder's summary when LPZ ends in its midst (below) */
+#endif
 static void fsr_up_remove(pid_t pid, FILE *f) {
   if (!g_fsr_up) return;
 #ifdef FSR_HOOK_MEASURE
@@ -202,6 +224,10 @@ static void fsr_up_remove(pid_t pid, FILE *f) {
 #endif
 #ifdef FSR_HOOK_COPY
   fsr_cp_kill(pid, f, "LPZ ends");
+#endif
+#ifdef FSR_HOOK_ACB
+  fsr_ac_kill(pid, f, "LPZ ends");
+  fsr_ac_session_end(f);
 #endif
   uint64_t entry = kernel_proc_getlong(pid, FSR_UP_SLOT), orig = FSR_UP_APPLY; int rc = -2;
   if (entry == FSR_HOOK_ADDR) rc = write_code(pid, FSR_UP_SLOT, &orig, 8);
@@ -923,6 +949,309 @@ static int fsr_marker_poll(pid_t pid, FILE *f, struct mh_state *s) {
   for (unsigned i = 0; i < sizeof T / sizeof T[0]; i++)
     if (!access(T[i].path, F_OK)) { remove(T[i].path); fsr_marker(pid, f, s, T[i].want); return 1; }
   return 0;
+}
+#endif
+
+#ifdef FSR_HOOK_ACB
+/* ---- FSR_HOOK=acb: the ladder a1, a10 (uphook.h; stream-measure.md, "Async compute: a label-only ACB (acb1)") ----
+ * /data/lpz/fsr_acb (deleted when read) checks the driver's function against the game's import and the queue's entry
+ * in the driver's table, writes the eleven ACBs into the mark page through upload() (once, before any arm), and then
+ * submits one each second of the main loop, each armed alone and confirmed before the next: a1, then a10. A submission
+ * passed when the routine called SubmitAcb (its record), the call returned 0, the queue's entry counts it, and the
+ * ACB's labels hold the clock, the tag and n within 2 s. Any failure sets the kill switch for the rest of the session,
+ * and nothing is tried again: a refused guard, a return code, a call that does not return, a label missing or wrong,
+ * an entry of the driver's that is not what our own submissions left. No call of the upscaler for 2 s (a menu,
+ * loading) submits nothing: the ladder waits, and the trigger file goes on with the same step. Everything here only
+ * reads the game, except the routine's block (copyin) and the ACB area (upload). */
+#include <stdarg.h>
+#include "acbcheck.h"
+#ifndef FSR_AC_TRIGGER                   /* the host test (test-acbhook.c) uses a file of its own and shorter steps */
+#define FSR_AC_TRIGGER "/data/lpz/fsr_acb"
+#endif
+#ifndef FSR_AC_STEP_MS
+#define FSR_AC_STEP_MS 1000              /* between two arms at least */
+#endif
+#ifndef FSR_AC_WAIT_MS
+#define FSR_AC_WAIT_MS 2000              /* for the routine's call, for its return, for the labels */
+#endif
+#define FSR_AC_ID(i) ((i) ? "a10" : "a1")
+static const char *const fsr_ac_reason[FSR_AC_NREASON] = {
+  [FSR_AC_MAGIC] = "the routine's block lost its magic",
+  [FSR_AC_KILL] = "the kill switch was set meanwhile",
+  [FSR_AC_FN] = "the game's import of SubmitAcb is not the address checked at the start",
+  [FSR_AC_QUEUE] = "the queue is outside 0x21..0x47 or one of the game's",
+  [FSR_AC_STATE] = "LPZ's FSR sequence is not live (magic, stage, stop request or mode)",
+  [FSR_AC_ALLOC] = "LPZ's allocation is not the one the ACB was written into",
+  [FSR_AC_IB] = "the ACB lies outside LPZ's allocation, is not 128-byte aligned, or has no or too many dwords",
+};
+enum { FSR_AC_NONE, FSR_AC_RUNNING, FSR_AC_WAITING, FSR_AC_ENDED };
+static struct {
+  int st;                                /* NONE until a start; RUNNING; WAITING (no call of the upscaler); ENDED */
+  unsigned step, passed;                 /* the next slot (0 a1, 1..10 a10); submissions that passed */
+  uint32_t q, n0;                        /* the queue; the routine's n before the ladder */
+  uint64_t fn, entry, area;              /* SubmitAcb, the queue's entry in the driver's table, the ACB area */
+  uint64_t subs, wr, subs0, wr0;         /* the entry as our last submission left it; before the first */
+  int64_t last_ms;                       /* the last arm */
+  uint16_t patch[FSR_AC_NPATCH];
+  uint32_t words[FSR_AC_NSLOT][FSR_AC_WORDS];
+  double call_us[3], seen_ms[3];         /* min, sum, max */
+} g_ac;
+static int64_t fsr_ac_ms(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000; }
+static int fsr_ac_ctl(pid_t pid, struct fsr_ac *a) { return !kernel_proc_copyout(pid, FSR_AC_FIELD(fn), a, sizeof *a); }
+static uint64_t fsr_ac_slot(unsigned i) { return g_ac.area + (uint64_t)i * FSR_AC_SLOT; }
+static uint64_t fsr_ac_lab(unsigned i) { return g_ac.area + FSR_AC_LABELS + (uint64_t)i * sizeof(struct fsr_ac_lab); }
+static const char *fsr_ac_step_name(unsigned i) {
+  static char b[24];
+  if (i) snprintf(b, sizeof b, "a10 %u/10", i); else snprintf(b, sizeof b, "a1");
+  return b;
+}
+/* the queue's entry with its two neighbours, read at once (they may cross a page) */
+static int fsr_ac_entries(pid_t pid, uint8_t e[3][FSR_AC_ENTRY]) { return !fsr_copyout(pid, g_ac.entry - FSR_AC_ENTRY, e, 3 * FSR_AC_ENTRY); }
+static void fsr_ac_entry_log(FILE *f, const char *what, uint64_t at, const uint8_t *e) {
+  fprintf(f, "fsr: acb: %s: entry at %#lx: id %#lx, submissions %lu, write offset %#lx, sequence %lu, ring %#lx, +0x78 %#lx\n", what,
+          (unsigned long)at, (unsigned long)fsr_ac_q64(e, FSR_AC_E_ID), (unsigned long)fsr_ac_q64(e, FSR_AC_E_SUBS),
+          (unsigned long)fsr_ac_q64(e, FSR_AC_E_WR), (unsigned long)fsr_ac_q64(e, FSR_AC_E_SEQ), (unsigned long)fsr_ac_q64(e, FSR_AC_E_RING),
+          (unsigned long)fsr_ac_q64(e, FSR_AC_E_RSZ));
+}
+/* NULL when the three entries have the shape of queues q - 1, q and q + 1 at their addresses */
+static const char *fsr_ac_shapes(const uint8_t e[3][FSR_AC_ENTRY], int *which) {
+  for (int j = 0; j < 3; j++) {
+    const char *why = fsr_ac_entry_shape(e[j], g_ac.entry + (uint64_t)(j - 1) * FSR_AC_ENTRY, g_ac.q + (uint32_t)j - 1);
+    if (why) { *which = j; return why; }
+  }
+  return NULL;
+}
+static void fsr_ac_summary(FILE *f, const char *verdict) {
+  fprintf(f, "fsr: acb: summary: %s: %u of %u submissions to queue %#x passed (a1 %s, a10 %u/10)", verdict, g_ac.passed, FSR_AC_NSLOT, g_ac.q,
+          g_ac.passed ? "passed" : "not passed", g_ac.passed ? g_ac.passed - 1 : 0);
+  if (g_ac.passed)
+    fprintf(f, "; the call %.1f / %.1f / %.1f us, the labels seen %.3f / %.3f / %.3f ms after it returned (min / mean / max)",
+            g_ac.call_us[0], g_ac.call_us[1] / g_ac.passed, g_ac.call_us[2], g_ac.seen_ms[0], g_ac.seen_ms[1] / g_ac.passed, g_ac.seen_ms[2]);
+  if (g_ac.entry) fprintf(f, "; the queue's entry: submissions %lu -> %lu, write offset %#lx -> %#lx", (unsigned long)g_ac.subs0,
+                          (unsigned long)g_ac.subs, (unsigned long)g_ac.wr0, (unsigned long)g_ac.wr);
+  fprintf(f, "\n");
+}
+static void fsr_ac_session_end(FILE *f) {
+  if (g_ac.st == FSR_AC_RUNNING || g_ac.st == FSR_AC_WAITING) { fsr_ac_summary(f, "INCOMPLETE (LPZ ended first)"); g_ac.st = FSR_AC_ENDED; }
+}
+/* a check failed: the kill switch, the summary, the end of the ladder for this session */
+static int __attribute__((format(printf, 3, 4))) fsr_ac_fail(pid_t pid, FILE *f, const char *fmt, ...) {
+  char why[256]; va_list ap; va_start(ap, fmt); vsnprintf(why, sizeof why, fmt, ap); va_end(ap);
+  fprintf(f, "fsr: acb: %s FAILED: %s\n", g_ac.st == FSR_AC_NONE ? "start" : fsr_ac_step_name(g_ac.step), why);
+  fsr_ac_kill(pid, f, "a check failed");
+  char v[400]; snprintf(v, sizeof v, "FAILED at %s (%s); nothing more until the payload is sent again",
+                        g_ac.st == FSR_AC_NONE ? "the start" : fsr_ac_step_name(g_ac.step), why);
+  fsr_ac_summary(f, v);
+  g_ac.st = FSR_AC_ENDED;
+  return -1;
+}
+
+/* Returns 1 ready, 0 refused for now (the trigger file may be touched again), -1 failed (the kill switch is set). */
+static int fsr_ac_start(pid_t pid, FILE *f, struct mh_state *s) {
+  struct fsr_ac a;
+  if (!g_fsr_up) { fprintf(f, "fsr: acb: refused: the upscaler hook is not installed\n"); return 0; }
+  if (s->stage != 5 || s->pipe_kind != FSR_MK_PIPE || s->pipe_kind > LP_NPIPES || LP_PIPES[s->pipe_kind - 1] != &FT || g_lp != &FT) {
+    fprintf(f, "fsr: acb: refused: only with modo=fsrteste running (stage %d, pipe %u)\n", s->stage, s->pipe_kind); return 0; }
+  if (FSR_GAME_HELD(pid) || !fsr_ac_ctl(pid, &a)) { fprintf(f, "fsr: acb: refused: the routine's block cannot be read\n"); return 0; }
+  if (a.kill || a.armed) { fprintf(f, "fsr: acb: refused: the routine is %s\n", a.kill ? "killed" : "still armed"); return 0; }
+  g_ac.q = FSR_ACB_QUEUE;
+  /* 1. the driver's function, as the game's own import holds it */
+  intptr_t fn = sym(pid, "libSceAgcDriver.sprx", "sceAgcDriverSubmitAcb");
+  uint64_t imp = 0;
+  int irc = kernel_proc_copyout(pid, FSR_AC_IMPORT, &imp, sizeof imp);
+  fprintf(f, "fsr: acb: sceAgcDriverSubmitAcb resolves to %#lx; the game's import slot %#llx (rc=%d) holds %#lx\n", (unsigned long)fn,
+          FSR_AC_IMPORT, irc, (unsigned long)imp);
+  if (fn <= 0 || irc || imp != (uint64_t)fn) return fsr_ac_fail(pid, f, "the game's import of SubmitAcb is not the driver's function");
+  g_ac.fn = (uint64_t)fn;
+  g_ac.entry = g_ac.fn + FSR_AC_TABLE + (uint64_t)(g_ac.q - 0x20u) * FSR_AC_ENTRY;
+  /* 2. the queue's entry and its neighbours: the table where run 108 found it, the queue idle since the driver set it up */
+  uint8_t e[3][FSR_AC_ENTRY]; int j = 0;
+  if (!fsr_ac_entries(pid, e)) return fsr_ac_fail(pid, f, "the driver's queue table cannot be read at %#lx", (unsigned long)g_ac.entry);
+  for (int k = 0; k < 3; k++) { char w[40]; snprintf(w, sizeof w, "queue %#x%s", g_ac.q + (uint32_t)k - 1, k == 1 ? " (ours)" : "");
+    fsr_ac_entry_log(f, w, g_ac.entry + (uint64_t)(k - 1) * FSR_AC_ENTRY, e[k]); }
+  const char *why = fsr_ac_shapes((const uint8_t (*)[FSR_AC_ENTRY])e, &j);
+  if (why) return fsr_ac_fail(pid, f, "the driver's table is not as run 108 found it: queue %#x's entry: %s", g_ac.q + (uint32_t)j - 1, why);
+  if ((why = fsr_ac_entry_count(e[1], 1, 8))) return fsr_ac_fail(pid, f, "queue %#x: %s", g_ac.q, why);
+  /* 3. the game calls its upscaler (in a menu or while loading it does not) */
+  uint64_t c0 = 0, c1 = 0;
+  kernel_proc_copyout(pid, FSR_PUB_FIELD(calls), &c0, 8);
+  for (int64_t t0 = fsr_ac_ms(); fsr_ac_ms() - t0 < 400;) { fsr_menu_idle(pid); usleep(2000); }
+  fsr_menu_pay(f);
+  kernel_proc_copyout(pid, FSR_PUB_FIELD(calls), &c1, 8);
+  if (c1 - c0 < 3) { fprintf(f, "fsr: acb: refused: %lu calls of the upscaler in 0.4 s (a menu, loading?); touch the file again in play\n",
+                             (unsigned long)(c1 - c0)); return 0; }
+  /* 4. the area: still the zeros lsfg_upload wrote, then the eleven ACBs with their labels zero */
+  static uint8_t buf[FSR_AC_END], back[FSR_AC_END];
+  g_ac.area = s->va + g_lp->off_mark + FSR_AC_AREA;
+  if (fsr_copyout(pid, g_ac.area, back, sizeof back)) { fprintf(f, "fsr: acb: refused: the ACB area cannot be read\n"); return 0; }
+  for (size_t k = 0; k < sizeof back; k++)
+    if (back[k]) return fsr_ac_fail(pid, f, "the ACB area (mark page +%#llx) is not zero at +%#zx: something else writes there", FSR_AC_AREA, k);
+  memset(buf, 0, sizeof buf);
+  for (unsigned i = 0; i < FSR_AC_NSLOT; i++) {
+    uint16_t pt[FSR_AC_NPATCH];
+    uint32_t nw = fsr_ac_build((uint32_t *)(buf + i * FSR_AC_SLOT), fsr_ac_lab(i), pt);
+    if (nw != FSR_AC_WORDS || (i && memcmp(pt, g_ac.patch, sizeof pt))) return fsr_ac_fail(pid, f, "an ACB of %u dwords", nw);
+    memcpy(g_ac.patch, pt, sizeof pt);
+    memcpy(g_ac.words[i], buf + i * FSR_AC_SLOT, sizeof g_ac.words[i]);
+  }
+  if (upload(pid, g_ac.area, buf, sizeof buf, f, "fsr acb") || fsr_copyout(pid, g_ac.area, back, sizeof back) || memcmp(buf, back, sizeof buf))
+    return fsr_ac_fail(pid, f, "the ACBs could not be written (or read back as written)");
+  /* 5. everything in the routine's block but the arm */
+  if (kernel_proc_copyin(pid, g_ac.patch, FSR_AC_FIELD(patch), sizeof g_ac.patch) || fsr_ac_put(pid, FSR_AC_FIELD(fn), g_ac.fn, 8) ||
+      fsr_ac_put(pid, FSR_AC_FIELD(queue), g_ac.q, 4) || fsr_ac_put(pid, FSR_AC_FIELD(nwords), FSR_AC_WORDS, 4) ||
+      fsr_ac_put(pid, FSR_AC_FIELD(ib), 0, 8) || fsr_ac_put(pid, FSR_AC_FIELD(va), s->va, 8))
+    return fsr_ac_fail(pid, f, "the routine's block could not be written");
+  if (!g_tsc_mhz) {                      /* the TSC's rate, for the call's time */
+    struct timespec t0, t1; clock_gettime(CLOCK_MONOTONIC, &t0); uint64_t k0 = rd_tsc(); usleep(200000);
+    uint64_t k1 = rd_tsc(); clock_gettime(CLOCK_MONOTONIC, &t1);
+    g_tsc_mhz = (double)(k1 - k0) / ((t1.tv_sec - t0.tv_sec) * 1e6 + (t1.tv_nsec - t0.tv_nsec) / 1e3);
+  }
+  g_ac.n0 = a.n; g_ac.subs = g_ac.subs0 = 1; g_ac.wr = g_ac.wr0 = 8; g_ac.step = g_ac.passed = 0;
+  g_ac.call_us[0] = g_ac.seen_ms[0] = 1e30; g_ac.call_us[1] = g_ac.call_us[2] = g_ac.seen_ms[1] = g_ac.seen_ms[2] = 0;
+  fprintf(f, "fsr: acb: ready: queue %#x, %u ACBs of %u dwords from %#lx (LPZ va %#lx, mark page +%#llx), labels from %#lx, n patched at "
+          "dwords %u and %u; the routine's n so far %u; TSC %.1f MHz; one submission a second: a1, then a10\n", g_ac.q, FSR_AC_NSLOT,
+          FSR_AC_WORDS, (unsigned long)g_ac.area, (unsigned long)s->va, FSR_AC_AREA, (unsigned long)fsr_ac_lab(0), g_ac.patch[0],
+          g_ac.patch[1], a.n, g_tsc_mhz);
+  return 1;
+}
+
+/* One submission. Returns 1 passed, 0 nothing submitted (no call of the upscaler, or not now), -1 failed. */
+static int fsr_ac_step(pid_t pid, FILE *f, struct mh_state *s) {
+  unsigned i = g_ac.step;
+  const char *nm = fsr_ac_step_name(i);
+  uint32_t n = g_ac.n0 + i + 1;
+  uint64_t tag = FSR_AC_TAG | n;
+  struct fsr_ac a0, a;
+  uint8_t e[3][FSR_AC_ENTRY], e2[3][FSR_AC_ENTRY];
+  int j = 0;
+  const char *why;
+  if (s->stage != 5 || FSR_GAME_HELD(pid)) return 0;     /* LPZ or the game not running: the next second */
+  if (s->pipe_kind != FSR_MK_PIPE || s->va + g_lp->off_mark + FSR_AC_AREA != g_ac.area)
+    return fsr_ac_fail(pid, f, "LPZ's sequence or allocation changed (pipe %u, va %#lx)", s->pipe_kind, (unsigned long)s->va);
+  if (!fsr_ac_ctl(pid, &a0)) return 0;
+  if (a0.kill || a0.armed) return fsr_ac_fail(pid, f, "the routine is %s before the arm", a0.kill ? "killed" : "still armed");
+  if (a0.n != n - 1) return fsr_ac_fail(pid, f, "the routine's n is %u, %u expected: a submission not of this ladder", a0.n, n - 1);
+  /* the queue as our last submission left it, nobody else's */
+  if (!fsr_ac_entries(pid, e)) return fsr_ac_fail(pid, f, "the driver's queue table cannot be read");
+  if ((why = fsr_ac_shapes((const uint8_t (*)[FSR_AC_ENTRY])e, &j)))
+    return fsr_ac_fail(pid, f, "unexpected queue entry before the arm: queue %#x: %s", g_ac.q + (uint32_t)j - 1, why);
+  if ((why = fsr_ac_entry_count(e[1], g_ac.subs, g_ac.wr))) {
+    fsr_ac_entry_log(f, "before the arm", g_ac.entry, e[1]);
+    return fsr_ac_fail(pid, f, "unexpected queue entry before the arm: queue %#x: %s", g_ac.q, why);
+  }
+  /* the slot as written: its words (n not in them yet) and its labels zero */
+  uint32_t w[FSR_AC_WORDS]; struct fsr_ac_lab lab;
+  if (fsr_copyout(pid, fsr_ac_slot(i), w, sizeof w) || fsr_copyout(pid, fsr_ac_lab(i), &lab, sizeof lab)) return 0;
+  if (memcmp(w, g_ac.words[i], sizeof w) || lab.c || lab.t || lab.w)
+    return fsr_ac_fail(pid, f, "slot %u is not as written before its arm (words %s, labels %s)", i, memcmp(w, g_ac.words[i], sizeof w) ? "changed" : "as written",
+                       lab.c || lab.t || lab.w ? "not zero" : "zero");
+  /* arm: the ACB's address, then one submission */
+  if (fsr_ac_put(pid, FSR_AC_FIELD(ib), fsr_ac_slot(i), 8) || fsr_ac_put(pid, FSR_AC_FIELD(armed), 1, 4)) {
+    fsr_ac_put(pid, FSR_AC_FIELD(armed), 0, 4); return fsr_ac_fail(pid, f, "arming failed"); }
+  int64_t t_arm = fsr_ac_ms(); uint64_t k_arm = rd_tsc(), flips_arm = 0;
+  g_ac.last_ms = t_arm;
+  kernel_proc_copyout(pid, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, calls), &flips_arm, 8);
+  /* the call: the routine's record of it */
+  int got = 0, entered = 0, refused = 0;
+  for (;;) {
+    if (fsr_ac_ctl(pid, &a)) { got = 1;
+      for (int r = 0; r < FSR_AC_NREASON; r++) refused |= a.refused[r] != a0.refused[r];
+      if (refused || a.n_in == n) break; }
+    if (fsr_ac_ms() - t_arm >= FSR_AC_WAIT_MS || FSR_GAME_HELD(pid)) break;
+    fsr_menu_idle(pid); usleep(1000);
+  }
+  entered = got && !refused && a.n_in == n;
+  if (!entered && !refused) {            /* disarmed, then a look whether a call took the arm right before */
+    fsr_ac_put(pid, FSR_AC_FIELD(armed), 0, 4);
+    for (int64_t t0 = fsr_ac_ms(); fsr_ac_ms() - t0 < 200;) { fsr_menu_idle(pid); usleep(2000); }
+    if (!fsr_ac_ctl(pid, &a)) return fsr_ac_fail(pid, f, "the routine's block cannot be read after the disarm");
+    for (int r = 0; r < FSR_AC_NREASON; r++) refused |= a.refused[r] != a0.refused[r];
+    entered = !refused && a.n_in == n;
+    if (!entered && !refused && a.n == n - 1) {
+      fprintf(f, "fsr: acb: %s: no call of the upscaler within %d ms%s: nothing submitted, the ladder waits; touch %s again in play to go on "
+              "with %s\n", nm, FSR_AC_WAIT_MS, FSR_GAME_HELD(pid) ? " (the game is stopped or closing)" : " (a menu, loading?)", FSR_AC_TRIGGER, nm);
+      g_ac.st = FSR_AC_WAITING;
+      return 0;
+    }
+  }
+  if (refused) {
+    char r[200] = ""; size_t k = 0;
+    for (int q = 0; q < FSR_AC_NREASON; q++) if (a.refused[q] != a0.refused[q])
+      k += (size_t)snprintf(r + k, k < sizeof r ? sizeof r - k : 0, "%s%s (%u)", k ? "; " : "", fsr_ac_reason[q], a.refused[q] - a0.refused[q]);
+    return fsr_ac_fail(pid, f, "the routine refused: %s", r);
+  }
+  if (!entered) return fsr_ac_fail(pid, f, "the routine's n is %u, its record %u: %u expected", a.n, a.n_in, n);
+  /* the return */
+  int64_t t_in = fsr_ac_ms();
+  while (a.n_out != n && fsr_ac_ms() - t_in < FSR_AC_WAIT_MS) { fsr_menu_idle(pid); usleep(1000); if (!fsr_ac_ctl(pid, &a)) a.n_out = 0; }
+  if (a.n_out != n)
+    return fsr_ac_fail(pid, f, "SubmitAcb has not returned %d ms after the routine called it (n=%u): a thread of the game is held in the driver",
+                       FSR_AC_WAIT_MS, n);
+  if (a.rc) return fsr_ac_fail(pid, f, "SubmitAcb returned %#x%s", (uint32_t)a.rc, (uint32_t)a.rc == 0x8a6d0003u ? " (the driver rejected the queue)" : "");
+  if (!fsr_ac_entries(pid, e2)) return fsr_ac_fail(pid, f, "the driver's queue table cannot be read after the call");
+  if ((why = fsr_ac_shapes((const uint8_t (*)[FSR_AC_ENTRY])e2, &j)))
+    return fsr_ac_fail(pid, f, "unexpected queue entry after the call: queue %#x: %s", g_ac.q + (uint32_t)j - 1, why);
+  uint64_t subs = fsr_ac_q64(e2[1], FSR_AC_E_SUBS), wr = fsr_ac_q64(e2[1], FSR_AC_E_WR);
+  if (subs != g_ac.subs + 1) {
+    fsr_ac_entry_log(f, "after the call", g_ac.entry, e2[1]);
+    return fsr_ac_fail(pid, f, "unexpected queue entry after the call: %lu submissions, %lu expected", (unsigned long)subs, (unsigned long)g_ac.subs + 1);
+  }
+  /* the labels: the clock, the tag, then n */
+  int64_t t_ret = fsr_ac_ms();
+  for (;;) {
+    if (fsr_copyout(pid, fsr_ac_lab(i), &lab, sizeof lab)) memset(&lab, 0, sizeof lab);
+    if (lab.t && lab.t != tag) return fsr_ac_fail(pid, f, "the tag label holds %#lx, %#lx expected", (unsigned long)lab.t, (unsigned long)tag);
+    if (lab.w && lab.w != n) return fsr_ac_fail(pid, f, "WRITE_DATA's label holds %u, %u expected", lab.w, n);
+    if (lab.c && lab.t == tag && lab.w == n) break;
+    if (fsr_ac_ms() - t_ret >= FSR_AC_WAIT_MS)
+      return fsr_ac_fail(pid, f, "the labels %d ms after the call returned: clock %s, tag %s, WRITE_DATA %s", FSR_AC_WAIT_MS,
+                         lab.c ? "arrived" : "MISSING", lab.t ? "arrived" : "MISSING", lab.w ? "arrived" : "MISSING");
+    fsr_menu_idle(pid); usleep(1000);
+  }
+  uint64_t k_seen = rd_tsc(), flips = 0, lc[3] = {0, 0, 0};
+  kernel_proc_copyout(pid, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, calls), &flips, 8);
+  fsr_copyout(pid, s->va + g_lp->off_mark + 0x200, lc, sizeof lc);   /* LPZ's last list: its start and end clocks (lsfg_build.h) */
+  double call_us = (double)(a.tsc1 - a.tsc0) / g_tsc_mhz, seen_ms = (double)(int64_t)(k_seen - a.tsc1) / g_tsc_mhz / 1000.0;
+  double arm_ms = (double)(int64_t)(a.tsc0 - k_arm) / g_tsc_mhz / 1000.0;
+  fprintf(f, "fsr: acb: %s passed: n=%u, queue %#x, ACB %#lx (%u dwords), rc 0; called %.3f ms after the arm (CPU flip %lu, armed at %lu), the "
+          "call %.1f us; labels seen %.3f ms after it returned (polled every ms), CPU flip %lu; GPU clock %lu, LPZ's last list from %lu to "
+          "%lu (GPU clocks, 100 MHz)\n", nm, n, g_ac.q, (unsigned long)fsr_ac_slot(i), FSR_AC_WORDS, arm_ms, (unsigned long)a.flips,
+          (unsigned long)flips_arm, call_us, seen_ms, (unsigned long)flips, (unsigned long)lab.c, (unsigned long)lc[0], (unsigned long)lc[2]);
+  fprintf(f, "fsr: acb: %s: queue %#x's entry: submissions %lu -> %lu, write offset %#lx -> %#lx, sequence %lu -> %lu\n", nm, g_ac.q,
+          (unsigned long)g_ac.subs, (unsigned long)subs, (unsigned long)g_ac.wr, (unsigned long)wr,
+          (unsigned long)fsr_ac_q64(e[1], FSR_AC_E_SEQ), (unsigned long)fsr_ac_q64(e2[1], FSR_AC_E_SEQ));
+  if (call_us < g_ac.call_us[0]) g_ac.call_us[0] = call_us;
+  if (call_us > g_ac.call_us[2]) g_ac.call_us[2] = call_us;
+  if (seen_ms < g_ac.seen_ms[0]) g_ac.seen_ms[0] = seen_ms;
+  if (seen_ms > g_ac.seen_ms[2]) g_ac.seen_ms[2] = seen_ms;
+  g_ac.call_us[1] += call_us; g_ac.seen_ms[1] += seen_ms;
+  g_ac.subs = subs; g_ac.wr = wr; g_ac.passed++; g_ac.step++;
+  return 1;
+}
+
+/* the trigger file and the ladder's next step, from the injector's main loop (once an iteration, a second or more) */
+static int fsr_acb_poll(pid_t pid, FILE *f, struct mh_state *s) {
+  int trig = !access(FSR_AC_TRIGGER, F_OK), r;
+  if (trig) {
+    remove(FSR_AC_TRIGGER);
+    if (g_ac.st == FSR_AC_NONE) {
+      r = fsr_ac_start(pid, f, s);
+      fsr_menu_pay(f);
+      if (r <= 0) return 1;
+      g_ac.st = FSR_AC_RUNNING; g_ac.last_ms = 0;
+    } else if (g_ac.st == FSR_AC_WAITING) {
+      fprintf(f, "fsr: acb: going on with %s\n", fsr_ac_step_name(g_ac.step)); g_ac.st = FSR_AC_RUNNING; g_ac.last_ms = 0;
+    } else if (g_ac.st == FSR_AC_RUNNING) fprintf(f, "fsr: acb: the ladder runs already (next: %s)\n", fsr_ac_step_name(g_ac.step));
+    else { fprintf(f, "fsr: acb: refused: the ladder ran in this session; send the payload again (with the game closed) to run it again\n"); return 1; }
+  }
+  if (g_ac.st != FSR_AC_RUNNING || fsr_ac_ms() - g_ac.last_ms < FSR_AC_STEP_MS) return trig;
+  r = fsr_ac_step(pid, f, s);
+  fsr_menu_pay(f);
+  if (r > 0 && g_ac.step == FSR_AC_NSLOT) {
+    fsr_ac_summary(f, "PASSED");
+    g_ac.st = FSR_AC_ENDED;
+  }
+  return 1;
 }
 #endif
 

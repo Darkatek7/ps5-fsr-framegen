@@ -19,6 +19,9 @@
 #   FSR_HOOK=measure ...                    experimental: record the game's command buffer (uphook.c)
 #   FSR_HOOK=marker ...                     experimental: append a GPU marker after the upscaler call when armed
 #                                           (stream-measure.md, step 2)
+#   FSR_HOOK=acb ...                        experimental: one label-only ACB a second to an idle compute queue through the
+#                                           game's own SubmitAcb, on /data/lpz/fsr_acb (FSR_ACB_QUEUE, 0x27 by default;
+#                                           stream-measure.md, "Async compute: a label-only ACB (acb1)")
 #   FSR_SEQ=fg FSR_HOOK=copy ...            experimental: copy the game's motion vectors right after the upscaler call
 #                                           when armed, in stages (stream-measure.md, step 3; check-copy.py)
 #   FSR_SEQ=fg FSR_HOOK=copy FSR_MV=copy ...  and FSR's passes read that copy instead of the texture at the flip
@@ -240,8 +243,12 @@ case "${FSR_HOOK:-}" in
   marker) HOOK_DEF=-DFSR_HOOK_MARKER ;;
   copy) HOOK_DEF=-DFSR_HOOK_COPY HOOK_LD=--defsym=FSR_HOOK_ADDR=0x936B750 HOOK_MAX=0x4B0     # uphook.h
         test "${FSR_SEQ:-}" = fg || { echo "FSR_HOOK=copy needs FSR_SEQ=fg" >&2; exit 1; } ;;
+  acb) HOOK_DEF="-DFSR_HOOK_ACB${FSR_ACB_QUEUE:+ -DFSR_ACB_QUEUE=$FSR_ACB_QUEUE}"     # uphook.h; queue 0x27 by default
+       case "${FSR_SEQ:-of}" in of) ;; *) echo "FSR_HOOK=acb runs with the default sequence (FSR_SEQ=of) only" >&2; exit 1 ;; esac
+       case "${FSR_ACB_QUEUE:-0x27}" in 0x2[1-7]|0x2[9a-f]|0x3[1-7]|0x3[9a-f]|0x4[1-7]) ;;
+         *) echo "FSR_ACB_QUEUE: 0x21..0x47, not one of the game's queues 0x20, 0x28, 0x30, 0x38, 0x40 (lower-case hex)" >&2; exit 1 ;; esac ;;
   '') ;;
-  *) echo "FSR_HOOK: measure, marker, copy or nothing" >&2; exit 1 ;;
+  *) echo "FSR_HOOK: measure, marker, copy, acb or nothing" >&2; exit 1 ;;
 esac
 case "${FSR_MV:-}" in
   copy) test "${FSR_HOOK:-}" = copy || { echo "FSR_MV=copy needs FSR_SEQ=fg FSR_HOOK=copy" >&2; exit 1; } ;;
@@ -530,7 +537,7 @@ PROF_DEF=
 case "${FSR_PROF:-}" in
   1) PROF_DEF=-DFSR_PROF
      test "${FSR_SEQ:-}" = fg || { echo "FSR_PROF=1 needs FSR_SEQ=fg" >&2; exit 1; }
-     test "${FSR_HOOK:-}" != marker || { echo "FSR_PROF=1 and FSR_HOOK=marker both use the mark page from 0x400" >&2; exit 1; } ;;
+     test "${FSR_HOOK:-}" != marker && test "${FSR_HOOK:-}" != acb || { echo "FSR_PROF=1 and FSR_HOOK=marker or acb both use the mark page from 0x400" >&2; exit 1; } ;;
   ''|0) ;;
   *) echo "FSR_PROF: 1 or nothing" >&2; exit 1 ;;
 esac

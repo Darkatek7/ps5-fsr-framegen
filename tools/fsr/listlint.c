@@ -5,7 +5,7 @@
  * written as JSON for tools/fsr/listlint.py, which checks them. Addresses the console supplies are stand-ins (the
  * values of a run's log); listlint.py names them so that a check can tell the sequence's memory from the game's.
  * Built and run by listlint.py; not part of any payload.
- *   cc -DLPZ_FSR [-DFSR_HOOK_COPY -DFSR_HUD_LAYER -DFSR_PROF] -I<generated dir> -I<helpers dir> -Ilpz/source/lsfg
+ *   cc -DLPZ_FSR [-DFSR_HOOK_COPY -DFSR_HOOK_ACB -DFSR_HUD_LAYER -DFSR_PROF] -I<generated dir> -I<helpers dir> -Ilpz/source/lsfg
  *      -Ilpz/source/mihawk -Itools/fsr tools/fsr/listlint.c
  */
 #include <stdint.h>
@@ -21,6 +21,9 @@ static int g_hdr;
 static uint32_t g_disp_fmt = 56;
 static int g_vg_stage = 2;
 #include "lint_helpers.h"             /* tdesc, sh, barrier, g_push_at: main.c's text (listlint.py) */
+#ifdef FSR_HOOK_ACB
+#include "uphook.h"                   /* FSR_HOOK=acb: the ACB area in the mark page, which no list may touch */
+#endif
 #include "lsfg_build.h"
 static int upload(pid_t pid, uint64_t va, const void *src, uint64_t len, FILE *f, const char *what) {
   (void)pid; (void)va; (void)src; (void)len; (void)f; (void)what; return -1;
@@ -107,6 +110,9 @@ int main(int argc, char **argv) {
   printf("],\n\"tables\": [");
   for (uint64_t i = 0; i < tbl_bytes / 4; i++) printf("%s%u", i ? ", " : "", ((const uint32_t *)tables)[i]);
   printf("]");
+#ifdef FSR_HOOK_ACB
+  printf(",\n\"acb\": {\"area\": %llu, \"end\": %llu}", (unsigned long long)FSR_AC_AREA, (unsigned long long)FSR_AC_END);
+#endif
 #ifdef FSR_HOOK_COPY
   printf(",\n\"copy\": {\"ctl_img\": %d, \"img0\": %d, \"img1\": %d, \"pass0\": %d, \"pass1\": %d, \"end\": %llu, \"cleared\": %llu, \"fresh\": %llu, "
          "\"flip\": %llu, \"caprec\": %llu, \"caplist\": %llu, \"gpu\": %llu, \"feed\": %d}",

@@ -128,7 +128,13 @@ def regions(d, man):
     def add(name, off, size, kind): R.append((va + off, va + off + size, name, kind))
     add('code', 0, d['code_len'], 'code')
     add('tables', d['off_tables'], d['off_mark'] - d['off_tables'], 'tables')
-    add('marks', d['off_mark'], 0x1000, 'mark')
+    if 'acb' in d:                                        # FSR_HOOK=acb: the ACBs and their labels, the injector's alone
+        a, e = d['acb']['area'], d['acb']['area'] + d['acb']['end']
+        add('marks', d['off_mark'], a, 'mark')
+        add('ACB area', d['off_mark'] + a, e - a, 'acb')
+        add('marks', d['off_mark'] + e, 0x1000 - e, 'mark')
+    else:
+        add('marks', d['off_mark'], 0x1000, 'mark')
     add('constants', d['off_const'], d['consts_len'], 'const')
     add('lists', d['off_stream'], 8 * d['stream_slot'], 'lists')
     add('ui', d['off_ui'], 4096 + d['font_len'], 'ui')
@@ -544,6 +550,7 @@ def check(d, man, lint, prof):
                     a = a64(w[0], w[1]); n = w[2]
                     nm, kind = where(R, a, max(n, 1))
                     if nm is None: lint.bad(bw, 'buffer %#x + %d not inside the allocation' % (a, n))
+                    if kind == 'acb': lint.bad(bw, 'buffer %s + %d in FSR_HOOK=acb\'s ACB area' % (norm(d, a), n))
                     if c == 'U':
                         if kind != 'const': lint.bad(bw, 'uniform block at %s, not in the constants' % norm(d, a))
                         if j is not None:
@@ -808,6 +815,12 @@ def selftest(d, man):
         'a pass whose bindings differ from its kernel': lambda x: x['passes'][i_rev].__setitem__('type', x['passes'][i_rev]['type'][::-1]),
     }
     if not any(q == 0x40 and w[1] & 0xf in (1, 2) for o, q, w in P): del faults['COPY_DATA source unrelocated (no base)']
+    if 'acb' in d:                                        # FSR_HOOK=acb: a list's label inside the ACB area
+        aa = va + d['off_mark'] + d['acb']['area'] + 0x180
+        def into_acb(x, o=first(0x49)):
+            x['lists'][0]['words'][o + 3] = aa & 0xffffffff
+            x['lists'][0]['words'][o + 4] = (x['lists'][0]['words'][o + 4] & ~0xffff) | (aa >> 32)
+        faults['acb: a RELEASE_MEM into the ACB area'] = into_acb
     if d['lists'][0]['cap'][0]:
         faults['the capture section one word long'] = lambda x: x['lists'][0]['cap'].__setitem__(1, x['lists'][0]['cap'][1] + 1)
     if d['lists'][0]['ov'][0]:

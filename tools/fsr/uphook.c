@@ -23,13 +23,19 @@
  * jumping to it and then appends three RELEASE_MEM packets to the command buffer apply has just recorded into
  * (tools/fsr/stream-measure.md, step 2). Unarmed or killed it is the default's pass-through jump.
  *
+ * FSR_HOOK=acb publishes like the marker and, only while armed, calls apply and then submits a label-only ACB the
+ * injector wrote into LPZ's allocation to an idle compute queue, through the driver's sceAgcDriverSubmitAcb ("Async
+ * compute: a label-only ACB" in tools/fsr/stream-measure.md). That call is the one call here not to a fixed address: it
+ * goes through the game's own import slot of that function, which the game calls through itself, and only when the slot
+ * holds the address the injector checked and wrote into the block. Nothing goes into the game's command buffers.
+ *
  * Flat code for the free bytes behind LPZ's own routine (tools/fsr/uphook.ld), built like lpz/source/mihawk/blob.c.
  * It writes its own block (struct fsr_pub). */
 #include "uphook.h"
 
 static inline int plausible(uint64_t p) { return p >= 0x10000ull && (p & 7ull) == 0 && p < 0x0000800000000000ull; }
 
-#if !defined(FSR_HOOK_MEASURE) && !defined(FSR_HOOK_MARKER) && !defined(FSR_HOOK_COPY)
+#if !defined(FSR_HOOK_MEASURE) && !defined(FSR_HOOK_MARKER) && !defined(FSR_HOOK_COPY) && !defined(FSR_HOOK_ACB)
 static inline uint64_t ld(uint64_t p, uint64_t off) { return plausible(p) ? *(const volatile uint64_t *)(p + off) : 0; }
 typedef uint64_t (*fn6_t)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 /* in place of apply(result, upscaler, inputs, ...): it takes no float arguments, so the six integer registers are
@@ -200,6 +206,92 @@ struct ret2 fsr_apply(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e
       p->seq++;
     }
     if (p->mk.armed && !p->mk.kill) __attribute__((musttail)) return marked(a, b, c, d, e, f);
+  }
+  __attribute__((musttail)) return ((apply_t)FSR_UP_APPLY)(a, b, c, d, e, f);
+}
+#elif defined(FSR_HOOK_ACB)
+/* FSR_HOOK=acb (uphook.h). The input block is published as by FSR_HOOK=marker (the injector follows the descriptor
+ * pointers), and while the injector has armed it the routine calls apply instead of jumping to it, then submits the ACB
+ * the injector prepared in LPZ's allocation to an idle compute queue through the driver's sceAgcDriverSubmitAcb, at most
+ * once an arm. Nothing is written into the game's command buffers; the routine reads no context of the game's. */
+#include "../../lpz/source/mihawk/state.h"
+struct ret2 { uint64_t a, d; };          /* RAX and RDX */
+typedef struct ret2 (*apply_t)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+struct fsr_ac_pkt { uint64_t addr; uint32_t dwords; uint8_t flag, pad[3]; };   /* blob.c's struct agc_submit, as the game fills it */
+typedef int (*submit_t)(uint32_t, const struct fsr_ac_pkt *);
+static inline uint64_t tsc(void) { uint32_t lo, hi; __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi)); return (uint64_t)hi << 32 | lo; }
+
+/* The driver may use the vector registers, which the System V ABI leaves to the callee; apply's caller may read a
+ * result from XMM0 and XMM1 (nothing shows it does: the earlier variants assumed RAX:RDX only, and never touched them).
+ * So both are kept around the call. This file is built without vector registers: the compiler itself never uses them,
+ * and these two moves are the only instructions here that touch them. */
+static __attribute__((noinline)) int submit(uint64_t fn, uint32_t q, const struct fsr_ac_pkt *k) {
+  uint64_t x[4];
+  __asm__ volatile("movdqu %%xmm0, (%0)\n\tmovdqu %%xmm1, 16(%0)" :: "r"(x) : "memory");
+  int rc = ((submit_t)fn)(q, k);
+  __asm__ volatile("movdqu (%0), %%xmm0\n\tmovdqu 16(%0), %%xmm1" :: "r"(x) : "memory");
+  return rc;
+}
+
+/* After apply, on its thread. The arm is used up first (a compare-and-swap: apply runs on four worker threads in
+ * turn), so each arm gives one outcome, a call or one refusal by reason. Returns why nothing was submitted, or
+ * FSR_AC_NREASON (submitted, or the arm was gone). */
+static __attribute__((noinline)) int acb(volatile struct fsr_pub *p) {
+  uint32_t armed = p->ac.armed;
+  if (!armed || !__atomic_compare_exchange_n(&p->ac.armed, &armed, armed - 1, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+    return FSR_AC_NREASON;                                     /* used up by another call, or disarmed meanwhile */
+  if (p->magic != FSR_PUB_MAGIC) return FSR_AC_MAGIC;
+  if (p->ac.kill) return FSR_AC_KILL;
+  uint64_t fn = *(const volatile uint64_t *)FSR_AC_IMPORT;    /* the game's own import of SubmitAcb, as the injector found it */
+  if (fn != p->ac.fn || fn < 0x10000 || fn >= 0x800000000000ull) return FSR_AC_FN;
+  uint32_t q = p->ac.queue;
+  if (!FSR_AC_QOK(q)) return FSR_AC_QUEUE;
+  /* LPZ's allocation is mapped and holds the FSR test sequence the ACB was written into, and stays so for at least 8
+   * more flips (its teardown waits that long after req_stop) */
+  const volatile struct mh_state *st = (const volatile struct mh_state *)MH_STATE_ADDR;
+  if (st->magic != MH_MAGIC || st->stage != 5 || st->req_stop || st->pipe_kind != FSR_MK_PIPE) return FSR_AC_STATE;
+  uint64_t va = p->ac.va, ib = p->ac.ib, size = st->size;
+  if (!va || st->va != va) return FSR_AC_ALLOC;
+  uint32_t nw = p->ac.nwords;
+  if (!nw || nw > FSR_AC_MAXW || (ib & 0x7f) || ib < va || ib - va >= size || 4ull * nw > size - (ib - va)) return FSR_AC_IB;
+  uint32_t n = __atomic_add_fetch(&p->ac.n, 1, __ATOMIC_RELAXED);
+  volatile uint32_t *w = (volatile uint32_t *)ib;
+  for (unsigned i = 0; i < FSR_AC_NPATCH; i++) { uint32_t at = p->ac.patch[i]; if (at < nw) w[at] = n; }
+  __asm__ volatile("sfence" ::: "memory");                     /* as blob.c before the GPU reads list words written here */
+  p->ac.n_out = 0; p->ac.rc = -1; p->ac.flips = st->calls; p->ac.tsc0 = tsc();
+  __atomic_store_n(&p->ac.n_in, n, __ATOMIC_RELEASE);         /* entered: what follows is the call */
+  struct fsr_ac_pkt k = {ib, nw, 0, {0, 0, 0}};
+  int rc = submit(fn, q, &k);
+  p->ac.tsc1 = tsc(); p->ac.rc = rc;
+  __atomic_store_n(&p->ac.n_out, n, __ATOMIC_RELEASE);        /* returned */
+  return FSR_AC_NREASON;
+}
+
+/* armed: call apply (nothing on the stack, RAX:RDX returned; FSR_HOOK=measure ran so), then acb */
+static __attribute__((noinline)) struct ret2 submitted(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f) {
+  volatile struct fsr_pub *p = (volatile struct fsr_pub *)FSR_PUB_ADDR;
+  __asm__("" : "+r"(p));
+  p->ac.ret = (uint64_t)__builtin_return_address(0);   /* reached by a jump from the entry: the game's call site */
+  struct ret2 r = ((apply_t)FSR_UP_APPLY)(a, b, c, d, e, f);
+  int why = acb(p);
+  if (why < FSR_AC_NREASON) __atomic_fetch_add(&p->ac.refused[why], 1, __ATOMIC_RELAXED);
+  return r;
+}
+
+/* in place of apply(result, upscaler, inputs): see the default above; unarmed or killed this is its jump */
+__attribute__((section(".text.entry")))
+struct ret2 fsr_apply(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f) {
+  volatile struct fsr_pub *p = (volatile struct fsr_pub *)FSR_PUB_ADDR;
+  if (p->magic == FSR_PUB_MAGIC) {
+    if (plausible(c)) {
+      const volatile uint64_t *q = (const volatile uint64_t *)c;
+      p->seq++;                                            /* odd while writing */
+      for (int i = 0; i < 22; i++) p->in[i] = q[i];
+      p->arg[0] = a; p->arg[1] = b; p->arg[2] = c; p->arg[3] = d; p->arg[4] = e; p->arg[5] = f;
+      p->calls++;
+      p->seq++;
+    }
+    if (p->ac.armed && !p->ac.kill) __attribute__((musttail)) return submitted(a, b, c, d, e, f);
   }
   __attribute__((musttail)) return ((apply_t)FSR_UP_APPLY)(a, b, c, d, e, f);
 }

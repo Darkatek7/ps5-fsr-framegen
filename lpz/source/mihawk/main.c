@@ -1177,6 +1177,9 @@ int main(void) {
           ", FSR_LEAN=1"
 #endif
           "\n");
+#elif defined(LPZ_FSR) && defined(FSR_HOOK_ACB)
+  fprintf(f, "fsr: hook variant FSR_HOOK=acb (acb1: a label-only ACB to queue %#x through the game's own SubmitAcb, on "
+          "/data/lpz/fsr_acb; nothing in the game's command buffers)\n", FSR_ACB_QUEUE);
 #elif defined(LPZ_FSR) && defined(FSR_HOOK_COPY) && defined(FSR_CP_FEED)
   /* c7 (tools/fsr/stream-measure.md, step 6): c5 (FSR reads the copy, armed by trigger files) and what c6 added, each
    * named when it is in the build: FSR_AUTO, FSR_CLEAR, FSR_HUD, FSR_EDGE, FSR_INSET, FSR_DM, FSR_BORDER and FSR_OF
@@ -1692,6 +1695,8 @@ int main(void) {
       if (!access("/data/lpz/fsr_stream", F_OK)) { remove("/data/lpz/fsr_stream"); fsr_stream(pid, f, &s); RD(); }
 #elif defined(LPZ_FSR) && defined(FSR_HOOK_MARKER)
       if (fsr_marker_poll(pid, f, &s)) RD();
+#elif defined(LPZ_FSR) && defined(FSR_HOOK_ACB)
+      if (fsr_acb_poll(pid, f, &s)) RD();   /* FSR_HOOK=acb: the ladder a1, a10 (upinject.h) */
 #elif defined(LPZ_FSR) && defined(FSR_HOOK_COPY)
       if (fsr_copy_poll(pid, f, &s)) {
 #if defined(LPZ_FSR) && defined(FSR_LEAN)
