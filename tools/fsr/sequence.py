@@ -1232,6 +1232,7 @@ else:
                 if LIGHTMV: f.write('/* FSR_LIGHTMV=1: the slide and pxl_apply\'s step rule ramped in with the pixel\'s own motion (ffx-lightmv.patch, PXL_MV) */\n#define FSR_SEQ_LIGHTMV 1\n')
                 if PERF2: f.write('/* FSR_PERF2=1: the same bits for less work (ffx-msad.patch, ffx-nodist.patch, hud_coarse_batch) */\n#define FSR_SEQ_PERF2 1\n')
                 if PERF3: f.write('/* FSR_PERF3=1: the same bits for less work in the place passes (pxl_place*_fast, PLACE_FAST) */\n#define FSR_SEQ_PERF3 1\n')
+                if PERF4: f.write('/* FSR_PERF4=1: fi_interpolate on its *_uim_p4 kernel, the same bits for less work (ffx-perf4.patch) */\n#define FSR_SEQ_PERF4 1\n')
                 if PLACEGATE: f.write('/* FSR_PLACEGATE=1: the place passes only in the blocks the apply reads (pxl_place_need, pxl_place*_gate) */\n#define FSR_SEQ_PLACEGATE 1\n')
                 if EDGEFIELD: f.write('/* FSR_EDGEFIELD=1: the game vector field continued past the edge the picture leaves through (ffx-edgefield.patch) */\n#define FSR_SEQ_EDGEFIELD 1\n')
                 if EDGE: f.write('/* FSR_EDGE=1: fi_interpolate leaves the frames\' outermost %d rows and columns out */\n#define FSR_SEQ_EDGE %d\n' % (2, 2))

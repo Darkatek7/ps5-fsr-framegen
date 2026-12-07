@@ -1063,6 +1063,9 @@ int main(void) {
 #ifdef FSR_SEQ_PERF3                                   /* named only when set, as FSR_INSET */
           ", FSR_PERF3=1"
 #endif
+#ifdef FSR_SEQ_PERF4                                   /* named only when set, as FSR_INSET */
+          ", FSR_PERF4=1"
+#endif
 #ifdef FSR_SEQ_PLACEGATE                               /* named only when set, as FSR_INSET */
           ", FSR_PLACEGATE=1"
 #endif

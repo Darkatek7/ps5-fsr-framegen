@@ -1447,7 +1447,10 @@ Still open before anything useful runs:
     flow vectors and tests the light depth gate before the long path. Both render sizes keep the same passes, bindings
     and barriers. `check-same.py perf4` compares the picture and inpainting mask on lavapipe, with SDR/HDR fuzz, held
     and moving HUD, and lab scenes and captures. The release without it and the normal build reproduce their ELF hashes.
-    See "Cheaper interpolation (FSR_PERF4=1)" in stream-measure.md.
+    See "Cheaper interpolation (FSR_PERF4=1)" in stream-measure.md. int32gf (int32g + it) and int32gfp (+ `FSR_PROF=1`,
+    the build for the profiling drive at 60%) are built. Their lists differ from int32g's / int32gp's only in
+    `fi_interpolate`'s kernel name; the kernel writes only the two images perf4 compares, so the picture is v1.1.1's by the
+    two proofs together (no lavapipe run with both). The variant line names `FSR_PERF4=1`. Not run on the console.
   - **Fewer barriers** (`FSR_BARRIER=lean`, l1, 2026-12-02; on the console in int2, run 80: the list 7.0 ms standing
     against int1's 7.4 to 7.9; in int4 and int5 (runs 82, 84) 5.8 to 6.1 standing and 6.6 to 6.8 turning, against int1's
     8.1 to 9.1 turning; the picture of a lean list equals the PC's in int5m's two captures, run 83). Every pass of
