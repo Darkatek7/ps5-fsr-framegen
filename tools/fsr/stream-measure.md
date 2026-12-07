@@ -7208,3 +7208,94 @@ failed transfer, every transfer read back.
   list), so auto had no eligible window and made no decision; lean stayed, 33.4 ms with no late frame. With frame
   generation off the game took 33.4 to 33.5 ms.
 - The owner: "passt". Lean's light and fence artefacts (run 106) are accepted.
+
+## Async compute: a label-only ACB (FSR_HOOK=acb, acb1; built, not run)
+
+Performance item 4 would move FSR's passes, or part of them, off the game's graphics queue onto an idle hardware compute
+queue. Step 1 is a feasibility test that changes nothing of LPZ's lists, the flips or the game's queues: can LPZ submit a
+tiny asynchronous compute buffer (ACB) of its own from inside the game process, through the game's own
+`sceAgcDriverSubmitAcb`, and does the GPU run it? The test ACB only writes three labels. No PM4 goes into the game's
+command buffers.
+
+### What run 108 found (acbprobe, read only)
+
+`sym(pid, "libSceAgcDriver.sprx", "sceAgcDriverSubmitAcb")` resolves, and the game's import slot 0x400000 + 0xa3eb488
+holds the same address. The ABI: `int SubmitAcb(uint32_t queue, const struct {uint64_t gpu_addr; uint32_t size_dwords;
+uint8_t flag; uint8_t pad[3];} *pkt)`; the game passes flag 0. It returns 0, or 0x8a6d0003 for a rejected queue; a queue
+below 0x20 faults the CPU, 0x48..0x57 are gated by a driver flag, and it tail-jumps to `SubmitCommandBuffer`, which takes a
+per-queue mutex. The game's queues are 0x20 + 8 (k - 1). The driver's queue table lies at the function + 0x1da90: entry i
+(queue 0x20 + i) is 0x90 bytes, +0 the id (u64), +8 0x38, +0xc the id (u32), +0x28 a global sequence, +0x30 the
+submissions, +0x48 its own address, +0x60 the ring's GPU address (16 KiB), +0x78 0x0000400000000001, +0x88 the write
+offset. All 56 entries exist; the idle ones hold one submission and write offset 8. The game's ACBs are bounded only to
+1..0xfffff dwords. The game does not import CreateQueue or AcbResetQueue.
+
+### The routine (`uphook.c`, `FSR_HOOK=acb`)
+
+The marker's place (0x936B800, at most 0x400 bytes; 855 bytes), the input block published as `FSR_HOOK=marker` does it,
+and a variant of its own (not with measure, marker or copy; not with `FSR_PROF`, which also uses the mark page from 0x400).
+Unarmed or killed it is the default's jump to apply. Armed, it calls apply, then: a compare-and-swap takes the arm
+(apply runs on four worker threads in turn, so each arm gives exactly one outcome), and the guards follow, each a
+counted refusal by reason: the block's magic, the kill switch, the function (the game's own import slot of SubmitAcb,
+read by the routine and called through, must hold the address the injector checked at the start and wrote into the block:
+so the call never goes through a pointer only the block holds), the queue (0x21..0x47 and not one of the game's), LPZ live with the FSR sequence (magic, stage 5, no stop request, mode 10), the allocation the
+injector published still LPZ's, and the ACB inside it, 128-byte aligned, of 1 to 32 dwords. Then n (an atomic count)
+goes into the ACB at the two offsets the injector names, an `sfence`, the record's first half (`n_in`, the CPU flip, the
+TSC, `rc` -1), the call, and its second half (the TSC, `rc`, `n_out`). XMM0 and XMM1 are saved around the call: the driver
+may use them and apply's caller may read them; the file is otherwise built without vector registers. Execute-only: no
+`.rodata`.
+
+### The ACB and where it lives
+
+24 dwords: RELEASE_MEM of the GPU clock to the slot's label +0, RELEASE_MEM of the tag `"AC" << 48 | n` to +8, WRITE_DATA
+of n (dst_sel 5, write confirm) to +16, a NOP to 24 dwords. RELEASE_MEM is the marker's exact form, which ran in the
+game's graphics command buffer; WRITE_DATA has never run on this console and its encoding is written from memory of
+Mesa's `sid.h`, so it comes last: a WRITE_DATA the MEC does not take cannot look like a queue that never ran. Eleven
+slots of 0x80 bytes from the mark page + 0x400, the labels (32 bytes a slot) from + 0x980, up to + 0xAE0. That memory is
+free: LPZ's lists use the mark page from 0 to 0x217, the only other users from 0x400 (`FSR_PROF`, `FSR_HOOK=marker`) are
+excluded at compile time, `lsfg_upload` writes the whole page as zeros at the mode's start and a list rebuild does not
+touch it. `listlint.py` now fails any list packet or table buffer in that area (and its `--selftest` injects one
+RELEASE_MEM there); the injector reads the area back as zeros before it writes, and writes it once, through `upload()`.
+
+### The injector (`upinject.h`)
+
+`/data/lpz/fsr_acb` (deleted when read) starts the ladder, refused for now (the file may be touched again) when the hook
+is not installed, the FSR mode does not run, or the upscaler was called fewer than 3 times in 0.4 s (a menu, loading).
+At the start: the function must equal the game's import; the queue's entry and both neighbours must have the shape run 108
+found (id, 0x38, id, own address), and the queue must be idle (one submission, write offset 8); the ACB area must be zero.
+Each of those, if not met, sets the kill switch. Then the eleven ACBs go in through `upload()` and are read back, and the
+routine's block is filled in (all but the arm). From then on one submission a second, each armed alone and confirmed
+before the next: a1, then a10. A submission passed when the routine's record shows the call, the call returned 0 within
+2 s, the queue's entry counts one submission more (its shape intact), and the slot's labels hold a clock, the tag and n
+within 2 s; before each arm the entry must be as the last submission left it and the slot as written. Anything else sets
+the kill switch for the session, names what was missing (which of the three labels, a refusal by reason, a call that did
+not return), and the ladder never retries. No upscaler call within 2 s of the arm submits nothing: the ladder waits, and
+the trigger file goes on with the same step. Each passed step logs the call's time, how long after its return the labels
+were seen, the CPU flips, the label's GPU clock next to the clocks of LPZ's last list (mark + 0x200 and + 0x210) and the
+entry before and after; one summary line ends the ladder (PASSED, FAILED at a step, or INCOMPLETE when LPZ ends first).
+
+### The host test (`tools/fsr/test-acbhook.c`)
+
+The real routine in an execute-only mapping at its address, a fake apply that leaves values in XMM0/XMM1, a fake
+SubmitAcb behind a trampoline with the driver's queue table at its + 0x1da90 that clobbers XMM0/XMM1, and a GPU that runs
+the ACB's packets; the injector's ladder against a game thread calling the upscaler every 5 ms. It checks the ACB's 24
+words; the entry checks; six arguments, RAX:RDX and XMM0/XMM1 through; unarmed nothing; armed for one exactly one call,
+with n in the ACB and the record's first half before the call and the rest after it; armed for three, three; 0x8a6d0003
+recorded; every refusal by reason, one per arm; the kill switch; four threads at once armed for 50, 50 calls; the ladder
+to PASSED with the ACBs written once through `upload()` and the injector writing nothing else but the routine's block;
+the retryable refusals at the start; seven failures at the start (the import, the table shifted, a neighbour's own
+address, another queue's id, our queue busy or used, the area not zero) and ten in the ladder (another submitter, a
+guard, 0x8a6d0003, no labels, no WRITE_DATA, a wrong tag, the entry not counting it, a call that does not return, the
+slot changed, LPZ's allocation moved), each the kill switch with no call after; no calls in the middle (waits, then
+goes on to PASSED), and LPZ ending in the middle (INCOMPLETE). Build and run as its header says (about 22 s).
+
+### The build
+
+acb1 = `FSR_HOOK=acb tools/fsr/build-test.sh` (the default sequence, `FSR_SEQ=of`; build-test.sh refuses the variant
+with any other sequence, and `FSR_ACB_QUEUE` names another queue, checked against 0x21..0x47 and the game's queues).
+On screen it is the `of` sequence: FSR's optical flow runs on every game frame, the generated frame is a copy of the
+current one, so the game looks as at 30 frames a second, with LPZ's overlay. Not run on the console.
+
+Open: whether the hardware queue behind an idle entry is mapped at all (a queue the firmware never scheduled would leave
+the labels missing: a FAILED, safe), whether the MEC takes this WRITE_DATA, whether the driver wants another alignment or
+size of an ACB, and what a GPU fault on that queue would do to the game. A submission that never ran stays in that
+queue's ring and points into LPZ's allocation; LPZ's teardown frees it.

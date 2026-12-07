@@ -141,7 +141,13 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   after the upscaler call, `FSR_HOOK=copy` (with `FSR_SEQ=fg`) copies the game's vectors there, and with
   `FSR_MV=copy` on top FSR's passes read that copy (`stream-measure.md`, steps 2 to 4; host tests `test-mkhook.c`,
   `test-cphook.c`; `/data/lpz/fsr_copy_auto` arms it, `fsr_copy_off` ends it; `check-copy.py` and `check-fg.py`
-  judge a capture, `--hdr` for one taken in HDR). On top of those: `FSR_HUD=layer` (the game's HUD layer is left
+  judge a capture, `--hdr` for one taken in HDR). `FSR_HOOK=acb` (acb1, 2026-12-07, built, **not run**; default
+  sequence only): performance item 4's first step. `/data/lpz/fsr_acb` submits eleven label-only ACBs, one a second,
+  to the idle compute queue 0x27 (`FSR_ACB_QUEUE`) through the game's own `sceAgcDriverSubmitAcb`, called by the
+  upscaler hook after apply, and the injector confirms each (rc, the driver's queue entry, three labels in the mark
+  page from +0x400, which listlint now keeps every list out of) or sets the kill switch; nothing goes into the game's
+  command buffers (host test `test-acbhook.c`; "Async compute: a label-only ACB" in stream-measure.md). On top of
+  copy and `FSR_MV=copy`: `FSR_HUD=layer` (the game's HUD layer is left
   alone; `check-hud.py`; with it `FSR_CAP=screen` captures the whole screen at every second pixel in place of the top
   right window: previous, current, output and the layer at 1920x1080 and the game's vectors, no depth;
   `check-screen.py` lists the layer's regions, static content the layer misses and a per-tile trouble map; and
