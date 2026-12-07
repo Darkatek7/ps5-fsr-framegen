@@ -376,6 +376,10 @@ assert not PERF3 or PLACE, 'FSR_PERF3=1 needs FSR_PLACE=1 (it changes the place 
 PLACEGATE = os.environ.get('FSR_PLACEGATE', '') not in ('', '0')
 assert os.environ.get('FSR_PLACEGATE', '') in ('', '0', '1'), 'FSR_PLACEGATE: 1, 0 or nothing'
 assert not PLACEGATE or PERF3, 'FSR_PLACEGATE=1 needs FSR_PERF3=1 (its kernels are the *_fast ones with a gate)'
+assert os.environ.get('FSR_LEAN', '') in ('', '0', '1'), 'FSR_LEAN: 1, 0 or nothing'
+LEAN = os.environ.get('FSR_LEAN') == '1'
+assert not LEAN or (SEQ == 'fg' and os.environ.get('FSR_BARRIER') == 'lean' and PXLIGHT and PLACE), \
+    'FSR_LEAN=1 needs FSR_SEQ=fg FSR_BARRIER=lean FSR_PXLIGHT=1 FSR_PLACE=1'
 assert not OVCLEAN or not (HOLD or SHADOW or SHADE), \
     'FSR_OVCLEAN=1 is not built with FSR_HOLD=1, FSR_SHADOW=1 or FSR_SHADE=1 (their fi_interpolate reads the previous frame\'s own pixels, unchecked against the box)'
 passes.clear(); del images[3:]; CAP = []
@@ -1173,15 +1177,32 @@ else:
                                 step=MV_STEP, samples=MV_SAMPLES, min=MV_MIN, limit=MV_LIMIT, marker='0xf0e2f0e2, (-10000, -10000): not counted',
                                 word='NaN or Inf | longer than the limit << 16', counters=dict(invalid=3, largest=4, split=5), tag=mcp['FSR_CP_MVTAG'])
         pending, BY_LABEL = [], {}
+        lean_passes = [[], []]
         for e in rec.passes:
             if e['name'] == 'clear':
                 assert e['value'] == 0, 'vg_clear clears to 0; %s is cleared to %#x' % (e['resource'], e['value'])
                 pending.append(e['resource']); continue
+            first = len(passes)
             clears(pending)
             BY_LABEL[e['label']] = (e, shadow_passes(e) if e['name'] == 'shadow_decide' else shadow_luma(e) if e['name'] == 'shadow_luma'
                                     else light_pass(e) if e['name'] in ('light', 'light_ov') else hud_coarse_pass(e) if e['name'] == 'hud_coarse'
                                     else own_pass(e) if e['name'].startswith('pxl_') else ui_pass(e) if e['name'].startswith('ui_') else console(e))
+            if LEAN and e['label'].startswith('pxl_'):
+                lean_passes[int(e['label'].startswith('pxl_place'))].extend(range(first, len(passes)))
         assert not pending
+        if LEAN:
+            assert [len(p) for p in lean_passes] == [3 if PXSPLIT else 2, 4 if PLACEGATE else 2]
+            assert lean_passes[0][-1] + 1 == lean_passes[1][0]
+            for group in lean_passes:
+                assert group == list(range(group[0], group[-1] + 1))
+                assert all(passes[i]['mode'] == 2 and not passes[i].get('cap') and
+                           passes[i]['push'][0] >> 16 != 0xEEEE for i in group)
+            with open(os.path.join(OUT_DIR, 'fsr_lean.h'), 'w') as f:
+                f.write('/* written by tools/fsr/sequence.py: first and last pass of each switch */\n'
+                        '#define FSR_SEQ_LEAN 1\n'
+                        '#define FSR_LEAN_MAX_PASSES %d\n'
+                        'static const uint32_t FSR_LEAN_PASSES[][2] = {%s};\n' %
+                        (max(map(len, lean_passes)), ', '.join('{%d, %d}' % (g[0], g[-1]) for g in lean_passes)))
         CHAIN = [dict(kernel=kernels[q['k']]['sid'], groups=[q['gx'], q['gy']]) for q in passes if q['mode'] == 2]
         COPYINFO = None
         if HOOK == 'copy':
@@ -1604,6 +1625,7 @@ else:
         if PERF3: INFO['perf3'] = 1                      # FSR_PERF3: pxl_place_mean[_hud]_fast and pxl_place[_hud]_fast (absent without it)
         if PERF4: INFO['perf4'] = 1                      # FSR_PERF4: fi_interpolate_*_uim_p4 (absent without it)
         if PLACEGATE: INFO['placegate'] = 1              # FSR_PLACEGATE: pxl_place_need, pxl_place_mean[_hud]_gate, pxl_place[_hud]_gate (absent without it)
+        if LEAN: INFO['lean_switches'] = lean_passes      # FSR_LEAN=1: pixel light, then place (including the need clear)
         if SLIDE: INFO['slide'] = 1                      # FSR_SLIDE: fi_interpolate_atlas_hudfall_lightz_slide (absent without it)
         if PREVZH: INFO['prevzh'] = PREVZH               # FSR_PREVZ=4, 5: fi_disocclusion_mask_atlas_dm_sil_still_lightz_prevzh, _prevzv on the kept image (absent without it)
         if EDGEFIELD: INFO['edgefield'] = 1              # FSR_EDGEFIELD: fi_game_motion_vector_field_edgefield (absent without it)

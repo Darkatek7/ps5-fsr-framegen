@@ -40,7 +40,9 @@ static int fsr_stream_epoch(pid_t pid, uint64_t epoch) {
   return kernel_proc_copyin(pid, &epoch, FSR_PUB_FIELD(stream_epoch), sizeof epoch);
 }
 #endif
+#endif
 
+#if defined(FSR_HOOK_CALLS) || (defined(FSR_PROF) && defined(FSR_LEAN))
 /* Bound each request to a page. SDK v0.43's direct-map fallback can copy past the end of a multi-page request. */
 static int fsr_copyout(pid_t pid, uint64_t addr, void *dst, size_t size) {
   uint8_t *p = dst;
@@ -52,7 +54,9 @@ static int fsr_copyout(pid_t pid, uint64_t addr, void *dst, size_t size) {
   }
   return 0;
 }
+#endif
 
+#ifdef FSR_HOOK_CALLS
 static int fsr_address(uint64_t addr, size_t size) {
   return addr >= 0x10000 && addr < 0x800000000000ULL && size <= 0x800000000000ULL - addr;
 }
@@ -1722,7 +1726,9 @@ static void fsr_cp_fresh_report(pid_t pid, FILE *f) {
 }
 #endif
 
-#ifdef FSR_PROF
+#endif /* FSR_HOOK_COPY */
+
+#if defined(FSR_PROF) && (defined(FSR_HOOK_COPY) || defined(FSR_LEAN))
 /* FSR_PROF=1: the list writes the GPU clock after every pass of the FT sequence that runs in it, at the pass' index
  * (mark page + FSR_PROF_AREA + 8 i; lsfg_build.h), beside LPZ's clocks of the list's start (+0x200) and end (+0x210).
  * /data/lpz/fsr_prof starts a profile: from the main loop's 100 reads a second, every list seen whole (start and end
@@ -1737,7 +1743,14 @@ static void fsr_cp_fresh_report(pid_t pid, FILE *f) {
 #define FSR_PROF_OUT "/data/lpz/fsr_prof.txt"
 #endif
 #define FSR_PROF_MAX   (0xc00u / 8u)
-static struct { int on; uint32_t lists, n[FSR_PROF_MAX]; uint64_t sum[FSR_PROF_MAX], max[FSR_PROF_MAX], total, tmax, last0; } g_fsr_prof_state;
+static struct {
+  int on;
+  uint32_t lists, n[FSR_PROF_MAX];
+  uint64_t sum[FSR_PROF_MAX], max[FSR_PROF_MAX], total, tmax, last0;
+#ifdef FSR_LEAN
+  unsigned full, lean;
+#endif
+} g_fsr_prof_state;
 static void fsr_prof_sample(pid_t pid, const struct mh_state *s) {
   if (!g_fsr_prof_state.on) return;
   static uint64_t c[FSR_PROF_MAX];
@@ -1746,6 +1759,17 @@ static void fsr_prof_sample(pid_t pid, const struct mh_state *s) {
   if (fsr_copyout(pid, mk + FSR_PROF_AREA, c, 8ull * np) || kernel_proc_copyout(pid, mk + 0x200, &again, 8) || again != se[0]) return;
   uint64_t e2 = 0; if (kernel_proc_copyout(pid, mk + 0x210, &e2, 8) || e2 != se[2]) return;   /* the next list began meanwhile */
   g_fsr_prof_state.last0 = se[0];
+#ifdef FSR_LEAN
+  /* The GPU clocks describe the copied list, even if a toggle is in progress or the injector has moved on. */
+  unsigned ran = 0, optional = 0;
+  for (unsigned j = 0; j < FSR_LEAN_SWITCHES; j++)
+    for (uint32_t i = FSR_LEAN_PASSES[j][0]; i <= FSR_LEAN_PASSES[j][1]; i++) {
+      optional++;
+      if (c[i] > se[0] && c[i] <= se[2]) ran++;
+    }
+  g_fsr_prof_state.full += ran == optional;
+  g_fsr_prof_state.lean += ran == 0;
+#endif
   for (uint32_t i = 0; i < np; i++) {
     if (c[i] <= se[0] || c[i] > se[2]) continue;
     uint64_t before = se[0];
@@ -1765,6 +1789,13 @@ static void fsr_prof_tick(FILE *f) {
   double sum = 0;
   if (o) {
     fprintf(o, "# FSR_PROF: %u lists; GPU clock at 100 MHz; per pass index of the FT sequence: lists it ran in, mean ms, max ms\n", g_fsr_prof_state.lists);
+#ifdef FSR_LEAN
+    fprintf(o, "# FSR_LEAN: %s (%u full, %u lean, %u partial)\n",
+            g_fsr_prof_state.full == g_fsr_prof_state.lists ? "all full" :
+            g_fsr_prof_state.lean == g_fsr_prof_state.lists ? "all lean" : "mixed",
+            g_fsr_prof_state.full, g_fsr_prof_state.lean,
+            g_fsr_prof_state.lists - g_fsr_prof_state.full - g_fsr_prof_state.lean);
+#endif
     for (uint32_t i = 0; i < FSR_PROF_MAX && i < g_lp->npasses; i++) if (g_fsr_prof_state.n[i]) {
       double m = g_fsr_prof_state.sum[i] / (double)g_fsr_prof_state.n[i] / 100000.0; sum += m * g_fsr_prof_state.n[i] / g_fsr_prof_state.lists;
       fprintf(o, "pass %u %u %.4f %.4f\n", i, g_fsr_prof_state.n[i], m, g_fsr_prof_state.max[i] / 100000.0);
@@ -1776,5 +1807,4 @@ static void fsr_prof_tick(FILE *f) {
           g_fsr_prof_state.lists, g_fsr_prof_state.total / (double)g_fsr_prof_state.lists / 100000.0, g_fsr_prof_state.tmax / 100000.0, sum);
   g_fsr_prof_state.on = 0;
 }
-#endif
 #endif

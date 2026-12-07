@@ -63,6 +63,17 @@ _Static_assert(sizeof FSR_BAR[0] == sizeof FT_PASSES / sizeof FT_PASSES[0], "fsr
 #define LP_BAR_ASIS 3                    /* the barrier as before: CS partial flush, main.c's barrier() */
 static uint8_t g_lp_bar = LP_BAR_ASIS;   /* the barrier the next lp_emit ends with; back to LP_BAR_ASIS after it */
 #endif
+#ifdef FSR_LEAN
+#include "fsr_lean.h"
+#define FSR_LEAN_SWITCHES (sizeof FSR_LEAN_PASSES / sizeof FSR_LEAN_PASSES[0])
+#define FSR_LEAN_SLOTS 6
+/* lp_emit: at most 29 words for SH state and dispatch, 8 for the clock, 25 for a full barrier.
+ * The last barrier is outside the switch. Both groups fit even with profiling and full internal barriers. */
+_Static_assert(FSR_LEAN_MAX_PASSES * 37 + (FSR_LEAN_MAX_PASSES - 1) * 25 <= 254,
+               "FSR_LEAN span does not fit in the NOP count byte");
+static int g_fsr_lean_mode;
+static struct { uint32_t word, count; } g_fsr_lean_switch[FSR_LEAN_SLOTS][FSR_LEAN_SWITCHES];
+#endif
 #endif
 /* types: 1..3 = performance 50/65/75%, 4 = quality 50% */
 static const struct lp_pipe *const LP_PIPES[] = {&LP50, &LP65, &LP75, &LQ50, &LPCAP, &VGP, &LH50, &LG50, &MG   /* 5 capture, 6 game vectors, 7 hybrid, 8 Lossless + Guard */
@@ -288,6 +299,10 @@ static uint32_t lp_build_stream(uint32_t *w, int k, int h, int solo, uint32_t *o
     v[0] = g_lp->scr_waves | ((g_lp->scr_wave >> 10) << 12); at = sh(at, 0xb860, 1, v);
   }
   *ovn = 0; cap[0] = cap[1] = 0; int ts_mid = 0;
+#if defined(LPZ_FSR) && defined(FSR_LEAN)
+  uint32_t *lean_start = NULL;
+  unsigned segment = 0;
+#endif
   for (uint32_t i = 0; i < g_lp->npasses; i++) {
     const struct lp_pass *p = &g_lp->passes[i];
     if (solo != (p->mode == 4)) continue;
@@ -329,6 +344,18 @@ static uint32_t lp_build_stream(uint32_t *w, int k, int h, int solo, uint32_t *o
 #if defined(LPZ_FSR) && defined(FSR_BARRIER_LEAN)
     if (g_lp == &FT && !solo) g_lp_bar = p->cap ? 2 : FSR_BAR[h][i];   /* the barrier this pass ends with (lp_bar) */
 #endif
+#if defined(LPZ_FSR) && defined(FSR_LEAN)
+    if (g_lp == &FT && !solo && segment < FSR_LEAN_SWITCHES && i == FSR_LEAN_PASSES[segment][0]) {
+      lean_start = at;
+      *at++ = 0xc0001000u;
+      *at++ = 0;
+    }
+    uint8_t lean_end_bar = 0;
+    if (lean_start && i == FSR_LEAN_PASSES[segment][1]) {
+      lean_end_bar = g_lp_bar ? g_lp_bar : 1;
+      g_lp_bar = 0;
+    }
+#endif
     uint32_t pext[6] = {2560, 1440, 0, 0, 0, 0};
     if (npush > 0 && npush <= 6) for (int j = 0; j < npush; j++) {    /* size of the game's texture, replaced on the fly */
       uint32_t v = p->push[j]; pext[j] = v == 0xEEEE0001u ? g_ext_w[0] : v == 0xEEEE0002u ? g_ext_h[0] : v;
@@ -343,6 +370,20 @@ static uint32_t lp_build_stream(uint32_t *w, int k, int h, int solo, uint32_t *o
      * With FSR_BARRIER=lean a pass can end without one: the clock is then the end-of-pipe event's, written once the work
      * before it is done, and the passes of one group overlap (tools/fsr/check-prof.py says so) */
     if (!solo && g_lp == &FT && !p->cap) at = gpu_ts(at, mk + FSR_PROF_AREA + 8ull * i);
+#endif
+#if defined(LPZ_FSR) && defined(FSR_LEAN)
+    if (lean_end_bar) {
+      /* Include the last clock in the span. Both paths drain and invalidate at the landing. */
+      uint32_t count = (uint32_t)(at - lean_start - 2);  /* count + 2 is the whole packet */
+      unsigned slot = k * LP_NVAR + h;
+      g_fsr_lean_switch[slot][segment].word = (uint32_t)(lean_start - w);
+      g_fsr_lean_switch[slot][segment].count = count;
+      if (g_fsr_lean_mode) *lean_start |= count << 16;
+      lean_start = NULL;
+      segment++;
+      g_lp_bar = lean_end_bar;
+      at = lp_bar(at, mk, val - 1);
+    }
 #endif
     if (npush == 3 && *ovn < 3) ov[(*ovn)++] = (uint32_t)(g_push_at - w);
   }

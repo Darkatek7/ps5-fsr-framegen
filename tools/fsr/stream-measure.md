@@ -7004,3 +7004,73 @@ also matched. The ordinary path with two usable game samples, no HUD cell and no
 in the driving captures. Exact game/flow vector matches were rare in those captures. The release without the option
 reproduces `7b16daa5e5f5` and the normal build `86478f3e0f52`. The two builds passed listlint and its 20 faults at
 both resolutions, with the injector's runtime selection checked too.
+
+## A lean list switched by one byte (FSR_LEAN=1)
+
+int33 is int32gf plus `FSR_LEAN=1`. int33p also has `FSR_PROF=1` for the drive. The sequence starts full.
+With the game running, the injector consumes `/data/lpz/fsr_lean` or `/data/lpz/fsr_full` on its outer tick.
+Full wins when both are present. It writes and reads back the count byte of each switch in all six FT slots.
+A failed write or readback restores full and reports the result. List uploads and rebuilds use the current mode.
+
+Each switch is a type-3 NOP and one zero dword in full mode. The packet occupies `count + 2` dwords. With
+`span` dwords after the switch, the lean header has `count = span`, so the NOP body covers `1 + span`
+dwords and lands on the exit barrier. A count of `1 + span` would land one dword into that barrier. The count
+fits in byte 2 of the header, so the hook copying the list can see either complete header. Each combination
+of switch states is valid. The blob is 4425 bytes, byte for byte the reference build's.
+
+| Group | Pass indices at 60% and 50% | Kernels |
+|---|---|---|
+| Pixel light | 88–90 | `pxl_mean_rgb_ov`, `pxl_apply_rgb_hud_ov`, `pxl_band_hud_ov` |
+| Place | 91–94 | `vg_clear` of the bitmap, `pxl_place_need_hud`, `pxl_place_mean_hud_gate`, `pxl_place_hud_gate` |
+
+With `FSR_PLACEGATE` off the place switch covers the two place dispatches. Both exit barriers are unconditional
+CS partial flushes with ACQUIRE_MEM. The pixel-light exit adds the barrier that the original plan omitted.
+The last clock of each group is inside its span, before the unconditional barrier. A skipped pass leaves an
+older clock, which the sampler ignores. The profile's comment counts full, lean and partial lists by their
+fresh clocks. `check-prof.py` reads the existing pass and total rows.
+
+On the PC, the four reference ELF SHA-256s reproduced. The normal ELF matched after every build.
+
+| ELF | SHA-256 |
+|---|---|
+| v1.1.1 (int31b) | `7b16daa5e5f5ab3ca961d1d1a355968af7a87b992db0914beeb4e1f601313687` |
+| int32p | `d70220deee0c1adee1b38c9cb6111f1cafb43b2947ad059fa008d670682db3b2` |
+| int32gf | `697c729c2aa3197ef4ad33de09ebeeb3820968e230fa26122c4b8f9c956a606b` |
+| int32gfp | `4efe4ebb0c01cbb5b3bea32891788c68e5c30516f64184c95de0c2917eb97bf8` |
+| int33 | `9e310b217c05139e8110604bc0334e3017ff981da525f934383834cd6fa7d652` |
+| int33p | `d2887fae16c9b29f393907d95f752ebd49b8e828c4aa6fca39547b73627a3c02` |
+| Normal | `86478f3e0f525639b6da1ddbfd40a0b89d1f1df4cdd90c17ed9433a788dca9ad` |
+
+The normalized full-mode diff compares all eight lists at each render size. Strip the two switch packets and
+the two exit barriers, and compare every remaining dword with int32gf or int32gfp with its place exit barrier
+stripped. The game-only lists and descriptor tables compare directly. The extra words per FT slot are four
+switch dwords and ten for the new pixel-light exit barrier.
+
+| Build | Sizes | Full FT dwords per slot | Pixel-light span | Place span |
+|---|---|---|---|---|
+| int33 | 60%, 50% | 2947 (2933 in int32gf) | 107 | 142 |
+| int33p | 60%, 50% | 3483 (3469 in int32gfp) | 131 | 174 |
+
+Both game-only slots are 263 dwords. The spans exclude the two-dword switch and the exit barrier.
+With profiling and the two fast place kernels, the ungated sequences have 3393 dwords and spans of
+131 and 84 dwords at both sizes. Each passed 48 FT replays and caught 25 of 25 faults.
+
+listlint replays 48 FT cases per render size (six slots, four switch states, two capture states), for each
+standalone sequence and again through runtime selection. It also checks both game-only lists. At both sizes
+int32gf and int32gfp caught 25 of 25 faults, int33 and int33p 30 of 30. The five added faults cover a landing
+inside a packet, an overlap with a blob patch offset, a missing exit barrier, count 256 and a surviving reader
+of skipped output. Each surviving dispatch programs its own shader SH state, table, scratch base and push words.
+
+The `--memory 55,need` report shows that passes 88–90 use the block-light image (55), and passes 93–94 use
+its place4 and place16 aliases (56 and 57). Only passes 91–94 touch the bitmap in F1[0] (24). The clear
+precedes the need pass's atomics, which precede the gated mean and apply. The alias producers run before
+their readers on every path that uses them. Inpainting provides the generated image before either switch
+and later passes can read that image with either or both groups omitted. The capture replays of the pair
+build also pass the producer check. Both modes can be entered on successive lists.
+
+The host test `tools/fsr/test-leaninject.c` uses the real list builder and checks the 12 offsets, byte-sized
+writes and readbacks, both trigger files and their removal, full precedence, write and readback failure,
+rollback retry and rebuilt lean lists at both render sizes.
+
+The profiler accepted synthetic runs of 200 lists each with 200 full, 200 lean, and 66 full / 67 lean / 67
+partial, respectively. `check-prof.py` read all three profiles. The console measurement is pending.

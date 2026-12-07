@@ -81,6 +81,10 @@ def main():
     has = [os.path.exists(os.path.join(d, 'fsr_barrier.h')) for d in (d60, d50)]   # only with FSR_BARRIER=lean or plan
     if has[0] != has[1]: fail('fsr_barrier.h: in one folder only')
     if has[0] and read(os.path.join(d60, 'fsr_barrier.h')) != read(os.path.join(d50, 'fsr_barrier.h')): fail('fsr_barrier.h: the two plans differ')
+    lean = [os.path.join(d, 'fsr_lean.h') for d in (d60, d50)]
+    if any(map(os.path.exists, lean)):
+        if not all(map(os.path.exists, lean)) or read(lean[0]) != read(lean[1]):
+            fail('fsr_lean.h: the two switch layouts differ')
     # the passes, images and kernels
     pr = re.compile(r'^\s*\{(\d+), (\d+), (\d+), (\d+), (\d+), (\d+), "(\w*)", \{([-\d,]*)\}, \{([\d,]*)\}\}, /\* (\S+) \*/$')
     p60, p50 = section(h60, ('lp_pass', 'PASSES')), section(h50, ('lp_pass', 'PASSES'))

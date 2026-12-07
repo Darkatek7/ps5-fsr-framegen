@@ -43,6 +43,7 @@ With FSR_PLACEGATE=1 also: another pass's buffer on the bitmap's memory, the bit
 between the clear, the need pass, the gated block light and the gated apply, each left out.
 """
 import json, os, re, subprocess, sys, tempfile, difflib
+from itertools import product
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import access, barrier   # noqa: E402  (barrier: the generated header's kernel names and where a kernel's SPIR-V is; not its plan)
 
@@ -202,7 +203,7 @@ def kernel_access(d, k):
         cache[k] = (acc, barrier.uniform_bytes(sid, FSR_DIR))
     return cache[k]
 
-def pass_memory(d, slot, i, unused=False):
+def pass_memory(d, slot, i, unused=False, widen_aliases=True):
     """[(lo, hi, access, binding type, what)]: the memory pass i of table slot `slot` touches, by its descriptors
     (unused: also the bindings its kernel never touches, with access '')"""
     va, tsz, npass = d['va'], d['table_sz'], len(d['passes'])
@@ -212,6 +213,7 @@ def pass_memory(d, slot, i, unused=False):
     off, _ = table_layout(p['type'])
     ours = [(va + d['off_images'] + im[0], va + d['off_images'] + im[0] + im[1], n) for n, im in enumerate(d['images']) if im[1]]
     def widen(lo, hi, what):                             # an image of ours: all of it (an alias is the image it lies in)
+        if not widen_aliases: return lo, hi, what
         for a, b, n in ours:
             if a <= lo < b: return a, b, 'image %d' % n
         return lo, hi, what
@@ -232,7 +234,9 @@ def pass_memory(d, slot, i, unused=False):
         if x['base'] in (GAME[0], GAME[1], GEN):
             out.append((x['base'], x['base'] + DISPLAY_BYTES, a, c, 'display %s' % ('generated' if x['base'] == GEN else 'buffer %d' % GAME.index(x['base']))))
             continue
-        lo, hi, what = widen(x['base'], x['base'] + 1, 'game %#x' % x['base'])
+        size = 1 if widen_aliases else x['w'] * x['h'] * BPP.get(x['fmt'], 4)
+        label = 'image %d' % ref if ref >= 0 and not widen_aliases else 'game %#x' % x['base']
+        lo, hi, what = widen(x['base'], x['base'] + size, label)
         out.append((lo, hi, a, c, what))
     return out
 
@@ -259,7 +263,7 @@ def sinks(d, reads):
         if not any(a < hi and lo < b for a, b in reads): out.add((lo, hi))
     return out
 
-def hazard_check(d, lint, nm, P, sink, strict, notes):
+def hazard_check(d, lint, nm, P, sink, strict, notes, memory=None):
     """replays the list's synchronisation and checks every pair of dispatches that touch the same memory, one of them
     writing it: the earlier one must be drained before the later starts (an EVENT_WRITE CS_PARTIAL_FLUSH, or a
     RELEASE_MEM and the WAIT_REG_MEM on its value), and for a read of what it wrote, GL0 (GLV) and GL1 invalidated after
@@ -288,7 +292,7 @@ def hazard_check(d, lint, nm, P, sink, strict, notes):
             if und: lint.bad(nm, 'word %d: COPY_DATA while pass %d (%s) may still run' % (o, und[0][0], names[d['passes'][und[0][0]]['k']]))
         elif op == 0x15:
             slot, i = disp[n]
-            mem = pass_memory(d, slot, i)
+            mem = pass_memory(d, slot, i) if memory is None else memory[slot, i]
             for D in live:
                 for la, ha, aa, ca, wa in D[1]:
                     for lb, hb, ab, cb, wb in mem:
@@ -324,6 +328,186 @@ def barrier_forms(d, lint, nm, P):
         elif ops[:3] == [0x46, 0x49, 0x3c] and (nxt[1][1][2] >> 29) == 1: cnt[2] += 1
         else: lint.bad(nm, 'word %d: a dispatch followed by %s: neither the next pass, a clock nor a barrier' % (o, [OPS.get(q, hex(q)) for q in ops[:3]]))
     return cnt
+
+def pass_order(passes, s):
+    return [i for i, p in enumerate(passes) if (p['mode'] == 4) == (s >= 6) and p['mode'] != 11 and
+             not (p['mode'] in (5, 6, 7) and p['mode'] != 5 + (s % 3 if s < 6 else 0)) and p['mode'] not in (9,)]
+
+
+def check_packets(d, lint, names, R, ctl, s, L, P, order, nm):
+    va, tsz, npass = d['va'], d['table_sz'], len(d['passes'])
+    regs, val, written = {}, None, set()
+    user = set()
+    pi = 0
+    for o, op, w in P:
+        name = OPS.get(op)
+        if name is None: lint.bad(nm, 'word %d: opcode %#x' % (o, op)); continue
+        if op in LEN and len(w) != LEN[op]: lint.bad(nm, 'word %d: %s of %d dwords (%d expected)' % (o, name, len(w), LEN[op]))
+        def mem(a, n, what, kinds):
+            rn, kind = where(R, a, n)
+            if rn is None: lint.bad(nm, 'word %d: %s %s at %#x: outside the allocation' % (o, name, what, a)); return
+            if kind not in kinds: lint.bad(nm, 'word %d: %s %s at %s: in %s' % (o, name, what, norm(d, a), rn))
+            if ctl and rn == 'image %d' % d['copy']['ctl_img']:
+                r = a - ctl[0]
+                okr = [(d['copy']['gpu'], d['copy']['gpu'] + 128), (d['copy']['flip'], d['copy']['flip'] + 6 * 32),
+                       (d['copy']['caprec'], d['copy']['caprec'] + 32), (d['copy']['caplist'], d['copy']['caplist'] + 32),
+                       (d['copy']['cleared'], d['copy']['cleared'] + 16), (d['copy']['fresh'], d['copy']['fresh'] + 6 * 64)]
+                if not any(lo <= r and r + n <= hi for lo, hi in okr):
+                    lint.bad(nm, 'word %d: %s %s at control area +%#x: not a record of uphook.h' % (o, name, what, r))
+        if op == 0x76:
+            reg = 0xb000 + 4 * w[1]
+            for q, v in enumerate(w[2:]):
+                r = reg + 4 * q
+                if r not in REG: lint.bad(nm, 'word %d: SET_SH_REG of %#x' % (o, r))
+                regs[r] = v
+                written.add(r)
+            if reg == 0xb900 and len(w) - 2 >= 6: user.add(o + 2 + 3)   # the push words: USER_DATA_3..5 of a pass
+        elif op == 0x49:
+            a = a64(w[3], w[4]); mem(a, 8 if (w[2] >> 29) in (2, 3) else 4, 'destination', ('mark', 'image'))
+            if (w[2] >> 29) == 1 or (w[2] >> 29) == 2: val = (a, w[5])
+        elif op == 0x3c:
+            a = a64(w[2], w[3]); mem(a, 4, 'address', ('mark',))
+            if (w[1] & 0x10) and val and (a, w[4]) != val: lint.bad(nm, 'word %d: waits for %#x at %s, the release before wrote %#x at %s' % (o, w[4], norm(d, a), val[1], norm(d, val[0])))
+        elif op == 0x40:
+            ss, ds, n = w[1] & 0xf, (w[1] >> 8) & 0xf, 8 if w[1] & (1 << 16) else 4
+            if ss in (1, 2): mem(a64(w[2], w[3]), n, 'source', ('mark', 'image'))
+            elif ss == 0:
+                if 0xb000 + 4 * w[2] not in REG and w[2] * 4 + 0xb000 != 0xb860 and w[2] != 0xb860 >> 2: lint.bad(nm, 'word %d: COPY_DATA from register %#x' % (o, w[2]))
+            elif ss != 5 and ss != 9: lint.bad(nm, 'word %d: COPY_DATA source select %d' % (o, ss))
+            if ds == 5 or ds == 2: mem(a64(w[4], w[5]), n, 'destination', ('mark', 'image'))
+            else: lint.bad(nm, 'word %d: COPY_DATA destination select %d' % (o, ds))
+        elif op == 0x5f:
+            a = a64(w[1], w[2]) + 4 * w[3]   # the packet loads from address + 4 * register offset (stream-measure.md)
+            mem(a, 4 * w[4], 'load (address + 4 x register offset)', ('mark',))
+        elif op == 0x58:   # (which caches it invalidates is the barrier check's)
+            if w[1:] != [0, 0xffffffff, 0xffffff, 0, 0, 0xa, ACQ_OK]: lint.bad(nm, 'word %d: ACQUIRE_MEM %s' % (o, ' '.join('%x' % x for x in w[1:])))
+        elif op == 0x46:
+            if w[1] not in (0x407,): lint.bad(nm, 'word %d: EVENT_WRITE %#x' % (o, w[1]))
+        elif op == 0x15:
+            if pi >= len(order): lint.bad(nm, 'word %d: a dispatch more than the passes of this list' % o); continue
+            i = order[pi]; pi += 1; p = d['passes'][i]; kk = d['kernels'][p['k']]
+            pd = 'word %d: dispatch of pass %d (%s)' % (o, i, names[p['k']])
+            code = (regs.get(0xb830, 0) << 8) | ((regs.get(0xb834, 0) & 0xff) << 40)
+            if code != va + kk[0]: lint.bad(nm, '%s: code at %s, the kernel is at code+%#x' % (pd, norm(d, code), kk[0]))
+            if (regs.get(0xb848), regs.get(0xb84c)) != (kk[1], kk[2]): lint.bad(nm, '%s: RSRC1/2 %s' % (pd, (regs.get(0xb848), regs.get(0xb84c))))
+            if (regs.get(0xb81c), regs.get(0xb820), regs.get(0xb824)) != tuple(kk[3:6]): lint.bad(nm, '%s: thread counts' % pd)
+            if (w[1], w[2], w[3]) != (p['gx'], p['gy'], 1): lint.bad(nm, '%s: groups %s, the pass has %dx%d' % (pd, w[1:4], p['gx'], p['gy']))
+            slot = s if s < 6 else (s - 6) * 3
+            tb = va + d['off_tables'] + (slot * npass + i) * tsz
+            if regs.get(0xb908) != tb & 0xffffffff: lint.bad(nm, '%s: table pointer %#x, its table is %s' % (pd, regs.get(0xb908, 0), norm(d, tb)))
+            if (va >> 32) != (tb >> 32): lint.bad(nm, '%s: the table\'s high bits differ from the code\'s patch' % pd)
+            if 'switches' in L:
+                # The per-list SH defaults are common to every path. Each dispatch programs
+                # its own shader and table, scratch base and used push constants.
+                required = {0xb81c, 0xb820, 0xb824, 0xb830, 0xb834, 0xb848, 0xb84c}
+                required.update(0xb900 + 4 * j for j in range(3 + kk[6]))
+                if required - written:
+                    lint.bad(nm, '%s: SH registers not set by this pass: %s' %
+                             (pd, ', '.join(REG[r] for r in sorted(required - written))))
+            written.clear()
+            if kk[7] and not (regs.get(0xb900) and regs.get(0xb904)): lint.bad(nm, '%s: scratch without its base' % pd)
+            if kk[6] == 2 and names[p['k']] == 'vg_clear':
+                ew, eh = regs.get(0xb90c), regs.get(0xb910)
+                if ew * p['gx'] and (p['gx'] * 8 < ew or p['gy'] * 8 < eh): lint.bad(nm, '%s: groups cover less than %dx%d' % (pd, ew, eh))
+                for b, ref in enumerate(p['ref'][:2]):
+                    if ref >= 0 and ew * eh * 4 > d['images'][ref][1]: lint.bad(nm, '%s: clears %d words of image %d (%d bytes)' % (pd, ew * eh, ref, d['images'][ref][1]))
+            # (the barrier after it, if any, is barrier_forms' and hazard_check's)
+    if pi != len(order): lint.bad(nm, '%d dispatches, %d passes in this list' % (pi, len(order)))
+    for q in L['ov']:
+        if q and q not in user: lint.bad(nm, 'overlay words at %d..%d are not a pass\'s push words (USER_DATA_3..5)' % (q, q + 2))
+
+
+def check_switches(d, lint, nm, L, P, groups, prof):
+    """Verify the switch layout against the full packet stream and the manifest."""
+    switches, words = L.get('switches', []), L['words']
+    if len(switches) != len(groups):
+        lint.bad(nm, 'expected %d switches, got %d' % (len(groups), len(switches)))
+        return False
+    framed = True
+    starts = {o: n for n, (o, _, _) in enumerate(P)}
+    dispatches = [(P[n][0], i) for n, slot, i in list_dispatches(d, P)]
+    co, cl = L['cap']
+    patches = [(o, o + 3) for o in L['ov'] if o]
+    if L['rc']: patches.append((L['rc'], L['rc'] + 1))
+    if co: patches.append((co, co + cl))
+    last = 0
+    for (word, count), group in zip(switches, groups):
+        if not 1 <= count <= 255:
+            lint.bad(nm, 'word %d: lean count %d does not fit in byte 2' % (word, count))
+            framed = False
+            continue
+        end = word + count + 2
+        if word not in starts or words[word:word + 2] != [0xc0001000, 0]:
+            lint.bad(nm, 'word %d: switch is not a two-word full NOP' % word)
+            framed = False
+            continue
+        if end not in starts:
+            lint.bad(nm, 'word %d: lean landing %d is not a packet boundary' % (word, end))
+            framed = False
+            continue
+        if word < last or any(word < hi and lo < end for lo, hi in patches):
+            lint.bad(nm, 'word %d: switch overlaps another switch or a blob patch offset' % word)
+            framed = False
+        last = end
+        dispatch = [i for o, i in dispatches if word < o < end]
+        if dispatch != group:
+            lint.bad(nm, 'word %d: switch covers passes %s, expected %s' % (word, dispatch, group))
+        after = starts[end]
+        tail = [(op, w) for _, op, w in P[after:after + 4]]
+        if tail and tail[0] == (0x46, [0xc0004600, 0x407]):
+            acq = 3 if [op for op, _ in tail[:3]] == [0x46, 0x49, 0x3c] else 1
+            if len(tail) > acq and tail[acq][0] == 0x58 and tail[acq][1][-1] == ACQ_OK:
+                tail = None
+        if tail is not None:
+            lint.bad(nm, 'word %d: switch landing lacks the unconditional barrier' % end)
+        if prof:
+            clocks = [a64(w[3], w[4]) for _, op, w in P[starts[word] + 1:after] if op == 0x49 and w[2] >> 29 == 3]
+            if clocks != [d['va'] + d['off_mark'] + 0x400 + 8 * i for i in group]:
+                lint.bad(nm, 'word %d: switch does not cover exactly its passes\' clocks' % word)
+    return framed
+
+
+def lean_memory(d, lint, nm, order, memory, targets):
+    """Every read of a switched output needs a producer on this path of this list.
+
+    Compare binding ranges here so a write to one view of a scratch image does
+    not stand in for writing a different view. Hazards still widen aliases.
+    """
+    writes = set()
+    for i in order:
+        mem = memory[i]
+        for lo, hi, acc, _, what in mem:
+            if 'r' in acc and (lo, hi) not in writes and any(a < hi and lo < b for a, b in targets):
+                lint.bad(nm, 'pass %d (%s) reads %s without a producer on this path' %
+                         (i, d['knames'][d['passes'][i]['k']], what))
+        writes.update((lo, hi) for lo, hi, acc, _, _ in mem if 'w' in acc)
+
+
+def replay_switches(d, lint, names, R, ctl, s, L, P, groups, prof, sink, notes, memory, targets):
+    nm = list_label(s)
+    if not check_switches(d, lint, nm, L, P, groups, prof): return 0
+    cap, length = L['cap']
+    order = pass_order(d['passes'], s)
+    bindings = {i: pass_memory(d, s, i, widen_aliases=False) for i in order}
+    replays = 0
+    for states in product((False, True), repeat=len(groups)):
+        skipped = {i for on, group in zip(states, groups) if on for i in group}
+        for capture in (True, False) if cap else (True,):
+            label = '%s (switches %s)%s' % (nm, '/'.join('lean' if on else 'full' for on in states),
+                                            '' if capture else ' (no capture)')
+            words = L['words'].copy()
+            for on, (word, count) in zip(states, L['switches']):
+                if on: words[word] |= count << 16
+            if not capture: words[cap] = 0xc0001000 | ((length - 2) << 16)
+            try: packets_ = packets(words)
+            except ValueError as e: lint.bad(label, str(e)); continue
+            survive = [i for i in order if i not in skipped and (capture or not d['passes'][i]['cap'])]
+            lean_memory(d, lint, label, survive, bindings, targets)
+            check_packets(d, lint, names, R, ctl, s, L, packets_, survive, label)
+            hazard_check(d, lint, label, packets_, sink, True, notes, memory)
+            replays += 1
+    return replays
+
 
 def check(d, man, lint, prof):
     va, R = d['va'], regions(d, man)
@@ -405,78 +589,7 @@ def check(d, man, lint, prof):
             if cl < 2: lint.bad(nm, 'capture section of %d words' % cl)
             try: packets(words[:co] + [0xc0001000 | ((cl - 2) << 16)] + words[co + 1:])
             except ValueError as e: lint.bad(nm, 'with the NOP over the capture section: %s' % e)
-        regs, val, mk = {}, None, va + d['off_mark']
-        user = set()
-        pi = 0
-        order = [i for i, p in enumerate(d['passes']) if (p['mode'] == 4) == (s >= 6) and p['mode'] != 11 and
-                 not (p['mode'] in (5, 6, 7) and p['mode'] != 5 + (s % 3 if s < 6 else 0)) and p['mode'] not in (9,)]
-        last_dispatch = None
-        for idx, (o, op, w) in enumerate(P):
-            name = OPS.get(op)
-            if name is None: lint.bad(nm, 'word %d: opcode %#x' % (o, op)); continue
-            if op in LEN and len(w) != LEN[op]: lint.bad(nm, 'word %d: %s of %d dwords (%d expected)' % (o, name, len(w), LEN[op]))
-            def mem(a, n, what, kinds):
-                rn, kind = where(R, a, n)
-                if rn is None: lint.bad(nm, 'word %d: %s %s at %#x: outside the allocation' % (o, name, what, a)); return
-                if kind not in kinds: lint.bad(nm, 'word %d: %s %s at %s: in %s' % (o, name, what, norm(d, a), rn))
-                if ctl and rn == 'image %d' % d['copy']['ctl_img']:
-                    r = a - ctl[0]
-                    okr = [(d['copy']['gpu'], d['copy']['gpu'] + 128), (d['copy']['flip'], d['copy']['flip'] + 6 * 32),
-                           (d['copy']['caprec'], d['copy']['caprec'] + 32), (d['copy']['caplist'], d['copy']['caplist'] + 32),
-                           (d['copy']['cleared'], d['copy']['cleared'] + 16), (d['copy']['fresh'], d['copy']['fresh'] + 6 * 64)]
-                    if not any(lo <= r and r + n <= hi for lo, hi in okr):
-                        lint.bad(nm, 'word %d: %s %s at control area +%#x: not a record of uphook.h' % (o, name, what, r))
-            if op == 0x76:
-                reg = 0xb000 + 4 * w[1]
-                for q, v in enumerate(w[2:]):
-                    r = reg + 4 * q
-                    if r not in REG: lint.bad(nm, 'word %d: SET_SH_REG of %#x' % (o, r))
-                    regs[r] = v
-                if reg == 0xb900 and len(w) - 2 >= 6: user.add(o + 2 + 3)   # the push words: USER_DATA_3..5 of a pass
-            elif op == 0x49:
-                a = a64(w[3], w[4]); mem(a, 8 if (w[2] >> 29) in (2, 3) else 4, 'destination', ('mark', 'image'))
-                if (w[2] >> 29) == 1 or (w[2] >> 29) == 2: val = (a, w[5])
-            elif op == 0x3c:
-                a = a64(w[2], w[3]); mem(a, 4, 'address', ('mark',))
-                if (w[1] & 0x10) and val and (a, w[4]) != val: lint.bad(nm, 'word %d: waits for %#x at %s, the release before wrote %#x at %s' % (o, w[4], norm(d, a), val[1], norm(d, val[0])))
-            elif op == 0x40:
-                ss, ds, n = w[1] & 0xf, (w[1] >> 8) & 0xf, 8 if w[1] & (1 << 16) else 4
-                if ss in (1, 2): mem(a64(w[2], w[3]), n, 'source', ('mark', 'image'))
-                elif ss == 0:
-                    if 0xb000 + 4 * w[2] not in REG and w[2] * 4 + 0xb000 != 0xb860 and w[2] != 0xb860 >> 2: lint.bad(nm, 'word %d: COPY_DATA from register %#x' % (o, w[2]))
-                elif ss != 5 and ss != 9: lint.bad(nm, 'word %d: COPY_DATA source select %d' % (o, ss))
-                if ds == 5 or ds == 2: mem(a64(w[4], w[5]), n, 'destination', ('mark', 'image'))
-                else: lint.bad(nm, 'word %d: COPY_DATA destination select %d' % (o, ds))
-            elif op == 0x5f:
-                a = a64(w[1], w[2]) + 4 * w[3]   # the packet loads from address + 4 * register offset (stream-measure.md)
-                mem(a, 4 * w[4], 'load (address + 4 x register offset)', ('mark',))
-            elif op == 0x58:   # (which caches it invalidates is the barrier check's)
-                if w[1:] != [0, 0xffffffff, 0xffffff, 0, 0, 0xa, ACQ_OK]: lint.bad(nm, 'word %d: ACQUIRE_MEM %s' % (o, ' '.join('%x' % x for x in w[1:])))
-            elif op == 0x46:
-                if w[1] not in (0x407,): lint.bad(nm, 'word %d: EVENT_WRITE %#x' % (o, w[1]))
-            elif op == 0x15:
-                if pi >= len(order): lint.bad(nm, 'word %d: a dispatch more than the passes of this list' % o); continue
-                i = order[pi]; pi += 1; p = d['passes'][i]; kk = d['kernels'][p['k']]
-                pd = 'word %d: dispatch of pass %d (%s)' % (o, i, names[p['k']])
-                code = (regs.get(0xb830, 0) << 8) | ((regs.get(0xb834, 0) & 0xff) << 40)
-                if code != va + kk[0]: lint.bad(nm, '%s: code at %s, the kernel is at code+%#x' % (pd, norm(d, code), kk[0]))
-                if (regs.get(0xb848), regs.get(0xb84c)) != (kk[1], kk[2]): lint.bad(nm, '%s: RSRC1/2 %s' % (pd, (regs.get(0xb848), regs.get(0xb84c))))
-                if (regs.get(0xb81c), regs.get(0xb820), regs.get(0xb824)) != tuple(kk[3:6]): lint.bad(nm, '%s: thread counts' % pd)
-                if (w[1], w[2], w[3]) != (p['gx'], p['gy'], 1): lint.bad(nm, '%s: groups %s, the pass has %dx%d' % (pd, w[1:4], p['gx'], p['gy']))
-                slot = s if s < 6 else (s - 6) * 3
-                tb = va + d['off_tables'] + (slot * npass + i) * tsz
-                if regs.get(0xb908) != tb & 0xffffffff: lint.bad(nm, '%s: table pointer %#x, its table is %s' % (pd, regs.get(0xb908, 0), norm(d, tb)))
-                if (va >> 32) != (tb >> 32): lint.bad(nm, '%s: the table\'s high bits differ from the code\'s patch' % pd)
-                if kk[7] and not (regs.get(0xb900) and regs.get(0xb904)): lint.bad(nm, '%s: scratch without its base' % pd)
-                if kk[6] == 2 and names[p['k']] == 'vg_clear':
-                    ew, eh = regs.get(0xb90c), regs.get(0xb910)
-                    if ew * p['gx'] and (p['gx'] * 8 < ew or p['gy'] * 8 < eh): lint.bad(nm, '%s: groups cover less than %dx%d' % (pd, ew, eh))
-                    for b, ref in enumerate(p['ref'][:2]):
-                        if ref >= 0 and ew * eh * 4 > d['images'][ref][1]: lint.bad(nm, '%s: clears %d words of image %d (%d bytes)' % (pd, ew * eh, ref, d['images'][ref][1]))
-                # (the barrier after it, if any, is barrier_forms' and hazard_check's)
-        if pi != len(order): lint.bad(nm, '%d dispatches, %d passes in this list' % (pi, len(order)))
-        for q in L['ov']:
-            if q and q not in user: lint.bad(nm, 'overlay words at %d..%d are not a pass\'s push words (USER_DATA_3..5)' % (q, q + 2))
+        check_packets(d, lint, names, R, ctl, s, L, P, pass_order(d['passes'], s), nm)
     # ---- the barriers: every hazard between two passes of a list, with the capture section and with the NOP over it
     built = []
     for s, L in enumerate(d['lists']):
@@ -485,6 +598,12 @@ def check(d, man, lint, prof):
     reads = [(lo, hi) for s, P in enumerate(built) if P for n, slot, i in list_dispatches(d, P)
              for lo, hi, a, c, what in pass_memory(d, slot, i) if 'r' in a]
     sink = sinks(d, reads)
+    groups = man.get('lean_switches', [])
+    targets = {(lo, hi) for s in range(6) for i in set().union(*map(set, groups))
+               for lo, hi, a, _, _ in pass_memory(d, s, i, widen_aliases=False) if 'w' in a}
+    memory = {(slot, i): pass_memory(d, slot, i) for P in built if P
+              for _, slot, i in list_dispatches(d, P)} if groups else None
+    d['_replays'] = 0
     notes, d['_bars'] = set(), []
     for s, (L, P) in enumerate(zip(d['lists'], built)):
         if P is None: continue
@@ -492,6 +611,13 @@ def check(d, man, lint, prof):
         bars = barrier_forms(d, lint, nm, P); d['_bars'].append(bars)
         if not d.get('planned') and bars[:2] != [0, 0]: lint.bad(nm, '%d dispatches not followed by the flush and a barrier' % (bars[0] + bars[1]))
         if d.get('planned') and not d.get('lean') and bars[1]: lint.bad(nm, 'FSR_BARRIER=plan with %d lean barriers' % bars[1])
+        if groups and s < 6:
+            d['_replays'] += replay_switches(d, lint, names, R, ctl, s, L, P, groups, prof, sink, notes, memory, targets)
+            continue
+        if L.get('switches'): lint.bad(nm, 'unexpected switches')
+        if groups:
+            order = pass_order(d['passes'], s)
+            lean_memory(d, lint, nm, order, {i: pass_memory(d, (s - 6) * 3, i, widen_aliases=False) for i in order}, targets)
         hazard_check(d, lint, nm, P, sink, d.get('lean'), notes)
         co, cl = L['cap']
         if co: hazard_check(d, lint, nm + ' (no capture)', [x for x in P if not co <= x[0] < co + cl], sink, d.get('lean'), notes)
@@ -741,6 +867,33 @@ def selftest(d, man):
             x['tables'][t] = hlo & 0xffffffff; x['tables'][t + 1] = (x['tables'][t + 1] & ~0xffff) | (hlo >> 32)
         faults['placegate: another pass\'s buffer on the bitmap\'s memory'] = foreign
         want['placegate: another pass\'s buffer on the bitmap\'s memory'] = 'touches it'
+    if man.get('lean_switches'):
+        start, count = d['lists'][0]['switches'][0]
+        end = start + count + 2
+        group, place = man['lean_switches']
+        faults['switch: landing inside a packet'] = lambda x: x['lists'][0]['switches'][0].__setitem__(1, count + 1)
+        want['switch: landing inside a packet'] = 'is not a packet boundary'
+        faults['switch: overlaps a blob patch offset'] = lambda x: x['lists'][0].__setitem__('rc', start + 2)
+        want['switch: overlaps a blob patch offset'] = 'overlaps another switch or a blob patch offset'
+        faults['switch: unconditional barrier left out'] = lambda x: nop(x, end, 2)
+        want['switch: unconditional barrier left out'] = 'lacks the unconditional barrier'
+        faults['switch: count over 255'] = lambda x: x['lists'][0]['switches'][0].__setitem__(1, 256)
+        want['switch: count over 255'] = 'does not fit in byte 2'
+        # Point a surviving texture reader at pixel light's block stats.
+        pi = group[1]
+        stats = next(ref for c, ref in zip(d['passes'][group[0]]['type'], d['passes'][group[0]]['ref']) if c == 'I')
+        bind = next(b for b, (c, ref) in enumerate(zip(d['passes'][pi]['type'], d['passes'][pi]['ref'])) if c == 'T' and ref == stats)
+        readers = sorted(pass_order(d['passes'], 0), key=lambda i: (i <= place[-1], bool(d['passes'][i]['cap'])))
+        reader, rb = next((i, b) for i in readers if i not in group and i not in place
+                          for b, (c, a) in enumerate(zip(d['passes'][i]['type'], kernel_access(d, d['passes'][i]['k'])[0]))
+                          if c == 'T' and 'r' in a)
+        def skipped_read(x):
+            off, src = tword(reader, rb), tword(pi, bind)
+            x['passes'][reader]['ref'][rb] = stats
+            x['tables'][off:off + 16] = x['tables'][src:src + 16]
+        faults['switch: surviving reader of skipped output'] = skipped_read
+        want['switch: surviving reader of skipped output'] = lambda fs: any(
+            '(switches lean/' in f and 'without a producer on this path' in f for f in fs)
     bad = 0
     for name, f in faults.items():
         x = copy.deepcopy(d); f(x); L = Lint(name); check(x, man, L, man.get('prof'))
@@ -784,6 +937,9 @@ def main():
         len(d['passes']), 2 * 3 * len(d['passes']) * d['table_sz'], '/'.join(str(x) for x in d['_bars'][0]) if d.get('_bars') else '?',
         'ok' if not lint.findings else '%d FINDINGS' % len(lint.findings)))
     for f in lint.findings[:200 if not quiet else 20]: print('  ' + f)
+    if man.get('lean_switches'):
+        print('  %d FT replays of switch and capture states; spans by slot: %s dwords' %
+              (d['_replays'], '/'.join('+'.join(str(count) for _, count in L['switches']) for L in d['lists'][:6])))
     for spec in (mem.split(',') if mem else []): memory_report(d, spec)
     if d.get('_notes'):
         print('  note: %d reads through the scalar cache of memory an earlier pass of the list wrote, without a K$ invalidation '

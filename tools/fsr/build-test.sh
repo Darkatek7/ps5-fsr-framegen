@@ -127,6 +127,7 @@
 #                                           (PLACE_FAST): the same bits for less work (stream-measure.md, "Cheaper
 #                                           place passes (FSR_PERF3=1)"; check-same.py placefast)
 #   FSR_SEQ=fg ... FSR_UIMOTION=1 FSR_PERF4=1   and fi_interpolate on its *_uim_p4 kernel, same outputs (check-same.py perf4)
+#   FSR_SEQ=fg ... FSR_LEAN=1                 /data/lpz/fsr_lean and fsr_full switch the pixel-light and place passes
 #   FSR_SEQ=fg ... FSR_PERF3=1 FSR_PLACEGATE=1  and the block light computed, and the apply run, only in the 16 x 16
 #                                           blocks the apply can read in the list (pxl_place_need first): the same picture
 #                                           (stream-measure.md, "Only the blocks the apply reads (FSR_PLACEGATE=1)";
@@ -411,6 +412,16 @@ case "${FSR_PERF3:-}" in
   ''|0) ;;
   *) echo "FSR_PERF3: 1 or nothing" >&2; exit 1 ;;
 esac
+case "${FSR_LEAN:-}" in
+  1) LEAN_DEF=-DFSR_LEAN
+     if [ "${FSR_SEQ:-}" != fg ] || [ "${FSR_BARRIER:-}" != lean ] ||
+        [ "${FSR_PXLIGHT:-}" != 1 ] || [ "${FSR_PLACE:-}" != 1 ]; then
+       echo "FSR_LEAN=1 needs FSR_SEQ=fg FSR_BARRIER=lean FSR_PXLIGHT=1 FSR_PLACE=1" >&2
+       exit 1
+     fi ;;
+  ""|0) LEAN_DEF= ;;
+  *) echo "FSR_LEAN: 1, 0 or nothing" >&2; exit 1 ;;
+esac
 case "${FSR_PLACEGATE:-}" in
   1) test "${FSR_PERF3:-}" = 1 || { echo "FSR_PLACEGATE=1 needs FSR_PERF3=1" >&2; exit 1; } ;;
   ''|0) ;;
@@ -533,7 +544,7 @@ if [ "${FSR_PERF4:-}" = 1 ]; then
   UI_GROUPS="$UI_GROUPS fihflightzscst2uimp4"
 fi
 rm -f "$ROOT/out/fsr/of_prepare_luma.bin" "$ROOT/out/fsr/fi_interpolate.bin" "$ROOT/out/fsr/fi_interpolate_atlas.bin" "$ROOT/out/fsr/lsfg_pipe_ft.h" "$ROOT/out/lpz_framegen_fsrtest.elf"
-rm -rf "$ROOT/out/fsr/r50"; rm -f "$ROOT/out/fsr/lsfg_pipe_ft_res.h"    # FSR_RES_PCT=toggle's
+rm -rf "$ROOT/out/fsr/r50"; rm -f "$ROOT/out/fsr/lsfg_pipe_ft_res.h" "$ROOT/out/fsr/fsr_lean.h"
 for k in $HUD_BINS $UI_BINS; do rm -f "$ROOT/out/fsr/$k.bin" "$ROOT/out/fsr/$k.json"; done
 # exits 1: four passes are known not to be accepted (scene change histogram, the mip-chain pyramids: fihm's is for the PC)
 "$ROOT/tools/fsr/docker-build.sh" of fi fia fih fihm fihp fihmp fie fiae fihme fihe fidm fiadm fisil fiasil fistill fiastill fisilstill fiasilstill fihf fihmf hc fihfs fihmfs fis fisilstillh fiasilstillh fiho fihmfh fihfh fisilstill2 fiasilstill2 fisilstill2h fiasilstill2h fishade fihfshade fief filight fihflight fisilstilllz fiasilstilllz filightz fihflightz filightzs fihflightzs fihmflightzs fihflightzsc fihmflightzsc filightzsmv fihmflightzsmv fihflightzsmv fihflightzsmvc fihmflightzsmvc hcmv fiefs fisilstilllzpzh fiasilstilllzpzh fisilstilllzpzv fiasilstilllzpzv fisilstilllzpzk fiasilstilllzpzk fiefsov fiov ofm oftl ofml find fisilstilllzpzknd fiasilstilllzpzknd fiefsl1 fiefsl2 fiefsl3 fiefsl1ov fiefsl2ov fiefsl3ov fihflightzscst fihmflightzscst filightzsst fiasilstilllzpzkndst fisilstilllzpzkst fisilstilllzst fihflightzscst2 fihmflightzscst2 filightzsst2 $UI_GROUPS || true
@@ -549,6 +560,7 @@ if [ -n "$UI_GROUPS" ]; then for k in $UI_BINS; do test -s "$ROOT/out/fsr/$k.bin
 mklsfg_run() {   # <LSFG_OUT> [more docker arguments]: the sequence's generator, its files into LSFG_OUT
   out=$1; shift
   docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$ROOT:$ROOT" -w "$ROOT/lpz/source/lsfg" \
+    -e FSR_LEAN="${FSR_LEAN:-}" -e FSR_BARRIER="${FSR_BARRIER:-}" \
     -e LSFG_FSRT="$ROOT/tools/fsr/sequence.py" -e FSR_SEQ="${FSR_SEQ:-of}" -e FSR_PAD_MIB="${FSR_PAD_MIB:-0}" -e FSR_CAP="${FSR_CAP:-}" -e FSR_WIN="${FSR_WIN:-}" -e FSR_WINY="${FSR_WINY:-}" -e FSR_WINX="${FSR_WINX:-}" -e FSR_GAME="${FSR_GAME:-}" -e FSR_HOOK="${FSR_HOOK:-}" -e FSR_MV="${FSR_MV:-}" -e FSR_HUD="${FSR_HUD:-}" -e FSR_EDGE="${FSR_EDGE:-}" -e FSR_INSET="${FSR_INSET:-}" -e FSR_DM="${FSR_DM:-}" -e FSR_SIL="${FSR_SIL:-}" -e FSR_STILL="${FSR_STILL:-}" -e FSR_SHADOW="${FSR_SHADOW:-}" -e FSR_PREVZ="${FSR_PREVZ:-}" -e FSR_HOLD="${FSR_HOLD:-}" -e FSR_SHADE="${FSR_SHADE:-}" -e FSR_EDGEFIELD="${FSR_EDGEFIELD:-}" -e FSR_LIGHT="${FSR_LIGHT:-}" -e FSR_LIGHTZ="${FSR_LIGHTZ:-}" -e FSR_SLIDE="${FSR_SLIDE:-}" -e FSR_STILLFIELD="${FSR_STILLFIELD:-}" -e FSR_STILLLAND="${FSR_STILLLAND:-}" -e FSR_STRADDLE="${FSR_STRADDLE:-}" -e FSR_PXLIGHT="${FSR_PXLIGHT:-}" -e FSR_PXBAND="${FSR_PXBAND:-}" -e FSR_PXSPLIT="${FSR_PXSPLIT:-}" -e FSR_HUDCOARSE="${FSR_HUDCOARSE:-}" -e FSR_PERF2="${FSR_PERF2:-}" -e FSR_PERF3="${FSR_PERF3:-}" -e FSR_PERF4="${FSR_PERF4:-}" -e FSR_PLACEGATE="${FSR_PLACEGATE:-}" -e FSR_LIGHTMV="${FSR_LIGHTMV:-}" -e FSR_PLACE="${FSR_PLACE:-}" -e FSR_OF="${FSR_OF:-}" -e FSR_PROF="${FSR_PROF:-}" -e FSR_BORDER="${FSR_BORDER:-}" -e FSR_HUDPREV="${FSR_HUDPREV:-}" -e FSR_HUDFALL="${FSR_HUDFALL:-}" -e FSR_CLEAR="${FSR_CLEAR:-}" -e FSR_AUTO="${FSR_AUTO:-}" -e FSR_GATE="${FSR_GATE:-}" -e FSR_CUT="${FSR_CUT:-}" -e FSR_MVCHECK="${FSR_MVCHECK:-}" -e FSR_UIMOTION="${FSR_UIMOTION:-}" -e FSR_OVCLEAN="${FSR_OVCLEAN:-}" ${RES_DEF:+-e FSR_RES_PCT=50} "$@" -e LSFG_NAME=FT -e LSFG_OUT="$out" -e LSFG_FSR_DIR="$ROOT/out/fsr" "$IMAGE" python3 -I -B mklsfg.py
 }
 mklsfg_run "$ROOT/out/fsr"
@@ -573,10 +585,10 @@ fi
 # packet by packet, and every hazard between two passes against the barriers between them; a finding stops the build
 for d in $SEQ_DIRS; do
 docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$ROOT:$ROOT" -w "$ROOT" "$IMAGE" \
-  python3 -I -B tools/fsr/listlint.py $d --quiet --cflags "$HOOK_DEF $CUT_DEF $HUD_DEF $PROF_DEF $BAR_DEF" ${RES_TOGGLE:+--dump "$ROOT/$d/listlint_own.json"}
+  python3 -I -B tools/fsr/listlint.py $d --quiet --cflags "$HOOK_DEF $CUT_DEF $HUD_DEF $PROF_DEF $BAR_DEF $LEAN_DEF" ${RES_TOGGLE:+--dump "$ROOT/$d/listlint_own.json"}
 if [ "${FSR_BARRIER:-}" = lean ]; then   # and the hazard check must catch every barrier fault injected into these lists
   docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$ROOT:$ROOT" -w "$ROOT" "$IMAGE" \
-    python3 -I -B tools/fsr/listlint.py $d --selftest --cflags "$HOOK_DEF $CUT_DEF $HUD_DEF $PROF_DEF $BAR_DEF" > "$ROOT/$d/listlint_selftest.txt" ||
+    python3 -I -B tools/fsr/listlint.py $d --selftest --cflags "$HOOK_DEF $CUT_DEF $HUD_DEF $PROF_DEF $BAR_DEF $LEAN_DEF" > "$ROOT/$d/listlint_selftest.txt" ||
     { cat "$ROOT/$d/listlint_selftest.txt"; exit 1; }
   grep -c "caught:" "$ROOT/$d/listlint_selftest.txt" | sed "s|\$| faults injected into the lists, each caught ($d/listlint_selftest.txt)|"
 fi
@@ -590,7 +602,7 @@ if [ -n "$RES_TOGGLE" ]; then
   for r in 60 50; do
     d=out/fsr; test $r = 60 || d=out/fsr/r50
     docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$ROOT:$ROOT" -w "$ROOT" "$IMAGE" \
-      python3 -I -B tools/fsr/listlint.py out/fsr --res $r --quiet --cflags "$HOOK_DEF $CUT_DEF $HUD_DEF $PROF_DEF $BAR_DEF $RES_TOGGLE" --dump "$ROOT/$d/listlint_res.json"
+      python3 -I -B tools/fsr/listlint.py out/fsr --res $r --quiet --cflags "$HOOK_DEF $CUT_DEF $HUD_DEF $PROF_DEF $BAR_DEF $LEAN_DEF $RES_TOGGLE" --dump "$ROOT/$d/listlint_res.json"
     cmp "$ROOT/$d/listlint_res.json" "$ROOT/$d/listlint_own.json" || { echo "FSR_RES_PCT=toggle: the $r% lists differ from the $r% build's own" >&2; exit 1; }
     echo "FSR_RES_PCT=toggle: the injector's $r% lists and tables equal the $r% sequence's own build's, word for word"
   done
@@ -627,7 +639,7 @@ assert 0 < len(b) <= int(sys.argv[3], 16), 'uphook.bin: %d bytes, more than its 
 open(sys.argv[2], 'w').write('/* written by tools/fsr/build-test.sh from tools/fsr/uphook.c */\nstatic const unsigned char UPHOOK[%d] = {%s};\n' % (len(b), ','.join(map(str, b))))
 print('upscaler hook %d bytes' % len(b))
 " "$ROOT/out/fsr/uphook.bin" "$ROOT/out/fsr/uphook_bin.h" "$HOOK_MAX"
-EXTRA_CFLAGS="-DLPZ_FSR ${HOOK_DEF:+$HOOK_DEF }${CUT_DEF:+$CUT_DEF }${HUD_DEF:+$HUD_DEF }${PROF_DEF:+$PROF_DEF }${WAIT_DEF:+$WAIT_DEF }${BAR_DEF:+$BAR_DEF }${RES_DEF:+$RES_DEF }${RES_TOGGLE:+$RES_TOGGLE }${DEPTH_DEF:+$DEPTH_DEF }${LPZ13_DEF:+$LPZ13_DEF }${PADFIX_DEF:+$PADFIX_DEF }-I$ROOT/out/fsr -I$ROOT/lpz/source/lsfg -I$ROOT/tools/fsr" "$ROOT/tools/docker-build.sh" > /dev/null
+EXTRA_CFLAGS="-DLPZ_FSR ${HOOK_DEF:+$HOOK_DEF }${CUT_DEF:+$CUT_DEF }${HUD_DEF:+$HUD_DEF }${PROF_DEF:+$PROF_DEF }${LEAN_DEF:+$LEAN_DEF }${WAIT_DEF:+$WAIT_DEF }${BAR_DEF:+$BAR_DEF }${RES_DEF:+$RES_DEF }${RES_TOGGLE:+$RES_TOGGLE }${DEPTH_DEF:+$DEPTH_DEF }${LPZ13_DEF:+$LPZ13_DEF }${PADFIX_DEF:+$PADFIX_DEF }-I$ROOT/out/fsr -I$ROOT/lpz/source/lsfg -I$ROOT/tools/fsr" "$ROOT/tools/docker-build.sh" > /dev/null
 mv "$ROOT/out/lpz_framegen.elf" "$ROOT/out/lpz_framegen_fsrtest.elf"
 "$ROOT/tools/docker-build.sh" > /dev/null             # the normal build again, so out/lpz_*.elf are what they always are
 grep -q fsrteste "$ROOT/out/lpz_framegen_fsrtest.elf"

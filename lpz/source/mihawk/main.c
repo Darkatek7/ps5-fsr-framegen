@@ -266,6 +266,9 @@ static void dump(pid_t pid, uint64_t va, uint64_t len, const char *path) {
 }
 
 #include "lsfg_build.h"
+#if defined(LPZ_FSR) && defined(FSR_LEAN)
+#include "leaninject.h"
+#endif
 /* FPS counter: measures over the second just past and reads /data/lpz/config.txt (fps_na_tela=0|1) */
 static uint64_t g_lc, g_lg, g_lt;
 static void ov_update(pid_t pid, struct mh_state *s) {
@@ -348,7 +351,12 @@ static void trip_sample(struct mh_state *s) {
 }
 static void trip_report(FILE *f, int t, struct mh_state *s) {
   for (int k = 0; k < 2; k++) if (g_it_n[k]) {
+#if defined(LPZ_FSR) && defined(FSR_LEAN)
+    fprintf(f, "t=%d game time (frame gen %s, %s): mean %.1f ms, max %.1f ms, late %.1f%% (%lu of %lu)\n", t, k ? "ON" : "off",
+            fsr_lean_mode_name(),
+#else
     fprintf(f, "t=%d game time (frame gen %s): mean %.1f ms, max %.1f ms, late %.1f%% (%lu of %lu)\n", t, k ? "ON" : "off",
+#endif
             g_it_sum[k] / g_it_n[k], g_it_max[k], 100.0 * g_it_late[k] / g_it_n[k], g_it_late[k], g_it_n[k]);
     g_it_n[k] = g_it_late[k] = 0; g_it_sum[k] = g_it_max[k] = 0;
   }
@@ -787,7 +795,14 @@ static void gpu_time_report(FILE *f) {
   if (!g_ts_n) return;
   /* clock: assumes 100 MHz; checks it by the interval between frames (should come to ~33.3 ms) */
   double per = g_ts_per_n ? (double)g_ts_per_sum / g_ts_per_n / 100000.0 : 0;
-  fprintf(f, "GPU our list: mean %.2f ms, max %.2f ms, part with vectors (+counter) %.2f ms (%lu frames; interval between frames %.1f ms at 100 MHz)\n",
+  fprintf(f, "GPU our list: "
+#if defined(LPZ_FSR) && defined(FSR_LEAN)
+          "%s, "
+#endif
+          "mean %.2f ms, max %.2f ms, part with vectors (+counter) %.2f ms (%lu frames; interval between frames %.1f ms at 100 MHz)\n",
+#if defined(LPZ_FSR) && defined(FSR_LEAN)
+          fsr_lean_mode_name(),
+#endif
           g_ts_sum / (double)g_ts_n / 100000.0, g_ts_max / 100000.0, g_ts_cmp_sum / (double)g_ts_n / 100000.0, g_ts_n, per);
   g_ts_n = g_ts_sum = g_ts_max = g_ts_cmp_sum = g_ts_per_sum = g_ts_per_n = 0;
 }
@@ -964,9 +979,17 @@ int main(void) {
   fprintf(f, "previous session: %s\n", prev_end < 0 ? "no log" : prev_end ? "ended normally (its log: mihawk_prev.txt)" :
           "ended midway: a crash, a kernel panic, the payload killed or the console switched off (its log: mihawk_prev.txt)");
 #if defined(LPZ_FSR) && defined(FSR_HOOK_MEASURE)
-  fprintf(f, "fsr: hook variant FSR_HOOK=measure (m2)\n");
+  fprintf(f, "fsr: hook variant FSR_HOOK=measure (m2)"
+#ifdef FSR_SEQ_LEAN
+          ", FSR_LEAN=1"
+#endif
+          "\n");
 #elif defined(LPZ_FSR) && defined(FSR_HOOK_MARKER)
-  fprintf(f, "fsr: hook variant FSR_HOOK=marker (k1)\n");
+  fprintf(f, "fsr: hook variant FSR_HOOK=marker (k1)"
+#ifdef FSR_SEQ_LEAN
+          ", FSR_LEAN=1"
+#endif
+          "\n");
 #elif defined(LPZ_FSR) && defined(FSR_HOOK_COPY) && defined(FSR_CP_FEED)
   /* c7 (tools/fsr/stream-measure.md, step 6): c5 (FSR reads the copy, armed by trigger files) and what c6 added, each
    * named when it is in the build: FSR_AUTO, FSR_CLEAR, FSR_HUD, FSR_EDGE, FSR_INSET, FSR_DM, FSR_BORDER and FSR_OF
@@ -1069,6 +1092,9 @@ int main(void) {
 #ifdef FSR_SEQ_PLACEGATE                               /* named only when set, as FSR_INSET */
           ", FSR_PLACEGATE=1"
 #endif
+#ifdef FSR_SEQ_LEAN
+          ", FSR_LEAN=1"
+#endif
 #ifdef FSR_SEQ_SHADOW                                  /* named only when set, as FSR_INSET */
           ", FSR_SHADOW=1"
 #endif
@@ -1144,7 +1170,13 @@ int main(void) {
           "");
 #endif
 #elif defined(LPZ_FSR) && defined(FSR_HOOK_COPY)
-  fprintf(f, "fsr: hook variant FSR_HOOK=copy (c3)\n");
+  fprintf(f, "fsr: hook variant FSR_HOOK=copy (c3)"
+#ifdef FSR_SEQ_LEAN
+          ", FSR_LEAN=1"
+#endif
+          "\n");
+#elif defined(LPZ_FSR) && defined(FSR_SEQ_LEAN)
+  fprintf(f, "fsr: variant FSR_LEAN=1\n");
 #endif
   settings_load();
 #ifdef LPZ_FSR
@@ -1387,9 +1419,9 @@ int main(void) {
         if (s.stage == 5 && s.pipe_kind == FSR_MK_PIPE) fsr_cut_sample(pid);   /* read-only: does the upscaler's input mark cuts (gateinject.h) */
 #endif
 #endif
-#ifdef FSR_PROF
-        if (s.stage == 5 && s.pipe_kind == FSR_MK_PIPE && g_lp == &FT) fsr_prof_sample(pid, &s);
 #endif
+#if defined(LPZ_FSR) && defined(FSR_PROF) && (defined(FSR_LEAN) || (defined(FSR_HOOK_COPY) && defined(FSR_CP_FEED)))
+        if (s.stage == 5 && s.pipe_kind == LP_NPIPES && g_lp == &FT) fsr_prof_sample(pid, &s);
 #endif
       }
       if (t % 5 == 4) {                               /* on the disk every 5 s: the last lines survive a kernel panic (LPZ-Framegen 3336d4c, 46b5c67) */
@@ -1468,10 +1500,13 @@ int main(void) {
       fsr_fg_hold_tick(pid, f, t);                   /* frame generation off until the copy is armed (gateinject.h) */
 #endif
 #endif
-#ifdef FSR_PROF
-      if (s.stage == 5 && s.pipe_kind == FSR_MK_PIPE && g_lp == &FT) fsr_prof_tick(f);
 #endif
 #endif
+#if defined(LPZ_FSR) && defined(FSR_PROF) && (defined(FSR_LEAN) || (defined(FSR_HOOK_COPY) && defined(FSR_CP_FEED)))
+      if (s.stage == 5 && s.pipe_kind == LP_NPIPES && g_lp == &FT) fsr_prof_tick(f);
+#endif
+#if defined(LPZ_FSR) && defined(FSR_LEAN)
+      fsr_lean_tick(pid, f, &s, t);
 #endif
       if (!access("/data/lpz/gravar", F_OK)) { remove("/data/lpz/gravar"); record(pid, f, &s); RD(); }
       if (t == 20 || (t > 0 && t % 120 == 0)) space_report(f, &s);

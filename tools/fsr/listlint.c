@@ -95,7 +95,14 @@ int main(int argc, char **argv) {
     const uint32_t *w = (const uint32_t *)(streams + s * MH_STREAM_SLOT);
     printf("%s{\"words\": [", s ? ",\n" : "");
     for (uint32_t i = 0; i < words[s]; i++) printf("%s%u", i ? ", " : "", w[i]);
-    printf("], \"ov\": [%u, %u, %u], \"cap\": [%u, %u]}", ov[s][0], ov[s][1], ov[s][2], cap[s][0], cap[s][1]);
+    printf("], \"ov\": [%u, %u, %u], \"cap\": [%u, %u]", ov[s][0], ov[s][1], ov[s][2], cap[s][0], cap[s][1]);
+#ifdef FSR_LEAN
+    printf(", \"rc\": 0, \"switches\": [");   /* lsfg_upload leaves slot_rc zero for FT */
+    if (s < FSR_LEAN_SLOTS) for (unsigned j = 0; j < FSR_LEAN_SWITCHES; j++)
+      printf("%s[%u, %u]", j ? ", " : "", g_fsr_lean_switch[s][j].word, g_fsr_lean_switch[s][j].count);
+    printf("]");
+#endif
+    printf("}");
   }
   printf("],\n\"tables\": [");
   for (uint64_t i = 0; i < tbl_bytes / 4; i++) printf("%s%u", i ? ", " : "", ((const uint32_t *)tables)[i]);
