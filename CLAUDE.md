@@ -261,7 +261,8 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   equal and every block read is marked. The lab drives mark 16 to 64% at both sizes. The model, from run 96's profiles, puts
   the gate while driving between about 0.25 ms saved and 0.4 ms lost; the need pass's cost while driving is not measured. So
   it may lengthen the list. int32gp against int32p decides (passes 90 to 94 against 90 to 92); "On v1.1.1" there.
-  - `FSR_LEAN=1` (int33 and int33p, PC only) measures the pixel-light and place passes at 60% and 50%. The injector
+  - `FSR_LEAN=1` (int33 and int33p; on the console in run 106: lean took the list from 6.85 to 5.68 ms while driving and the
+    game from 36.6 to 34.9 ms a frame, the route's spread about as large) measures the pixel-light and place passes at 60% and 50%. The injector
     consumes `/data/lpz/fsr_lean` and `/data/lpz/fsr_full` (full wins) and changes the count (byte 2) of a PM4 NOP header
     before each group in the six FT lists, through the transfer area (`upload()`), so the routine in the game writes it
     before it copies a list. Each group ends with an

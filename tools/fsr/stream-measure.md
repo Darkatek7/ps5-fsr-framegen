@@ -7078,4 +7078,19 @@ through the transfer area and their readbacks, a foreign word left alone, a refu
 rollback retry and rebuilt lean lists at both render sizes.
 
 The profiler accepted synthetic runs of 200 lists each with 200 full, 200 lean, and 66 full / 67 lean / 67
-partial, respectively. `check-prof.py` read all three profiles. The console measurement is pending.
+partial, respectively. `check-prof.py` read all three profiles.
+
+**On the console (run 106, 2026-12-07, HDR, 60%, int33p, the owner driving, frame generation on throughout).** Armed at
+t=36. Standing, lean took the list from 6.0-6.1 to 5.1 ms (the profile "all lean", passes 88 to 94 absent). Then six
+phases of about 90 s while driving, toggled by the agent over FTP. Each of the eight toggles read "12 switches written,
+read back ok"; there was no failed check and no crash. The GPU list's 10-s means were 6.85 ms full and 5.68 ms lean; the
+profiles while driving read 7.22 and 6.01 ms. The game's 30-s windows with no toggle inside were:
+
+| Mode | Windows (ms a frame) | Mean | Late |
+|---|---|---|---|
+| full | 34.6, 35.1, 36.9, 36.4, 38.4, 38.1 | 36.58 (sd 1.54) | 74% |
+| lean | 36.4, 34.3, 33.3, 34.2, 34.7, 36.6 | 34.92 (sd 1.31) | 47% |
+
+The route varies more than the effect: adjacent phases differ by -0.5 to +4.5 ms. The 1.2 ms cut reaches the game's frame
+time, at about its own size; these windows cannot tell 70% from 100%. That differs from run 87's flow-off reading. Lean
+alone still misses 33.7 ms in heavy stretches (36.4 and 36.6).
