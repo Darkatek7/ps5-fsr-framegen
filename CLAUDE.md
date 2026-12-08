@@ -450,7 +450,7 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
   FSR_SLIDE=1 FSR_STILLFIELD=1 FSR_STILLLAND=3 FSR_WAIT=1 FSR_GATE=1 FSR_CUT=1 FSR_BARRIER=lean FSR_PXLIGHT=1 FSR_PREVZ=6
   FSR_PXBAND=1 FSR_OVCLEAN=1 FSR_PXSPLIT=1 FSR_HUDCOARSE=1 FSR_PLACE=1 FSR_PERF2=1 FSR_PERF3=1 FSR_CAP=pair`; v0.4.0 (int27)
   adds `FSR_STRADDLE=2 FSR_MVCHECK=1 FSR_RES_PCT=toggle` (and so `FSR_DEPTH=hook`); v1.0.0 (int28b) adds `FSR_UIMOTION=1`
-  (without it the build is v0.4.0 byte for byte); v1.1.0 (int30) adds `FSR_LPZ13=1` (without it, v1.0.0 byte for byte); v1.1.1 (int31b) adds `FSR_PADFIX=2` (without it, v1.1.0 byte for byte). Every test build ends with `listlint.py`, which rebuilds
+  (without it the build is v0.4.0 byte for byte); v1.1.0 (int30) adds `FSR_LPZ13=1` (without it, v1.0.0 byte for byte); v1.1.1 (int31b) adds `FSR_PADFIX=2` (without it, v1.1.0 byte for byte). v1.2.0 (int35, 99f49a54) adds `FSR_PLACEGATE=1 FSR_PERF4=1 FSR_LEAN=1`. v1.3.0 (fps1, 2026-12-08, run 111) is v1.2.0's defines on commit 328a3cd: the FPS counter's styles Off / Compact ("30 → 60") / Full, below the game's HUD at y=256 (issue #4; `overlay_fsr.comp`, `fps_style=` in the config). That change has no define: every FSR test build from 328a3cd on carries the new counter, so int35 and earlier FSR hashes reproduce only from 6fa3409 or before; the normal build stays 86478f3e. Every test build ends with `listlint.py`, which rebuilds
   the per-frame lists with the injector's own builder on the PC and checks packet framing, every address and every
   pass's descriptors against its kernel, and every hazard between two passes against the barriers between them
   (`--selftest`: 14 injected faults, 20 with `FSR_BARRIER=lean`). The default uses the original
