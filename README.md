@@ -96,7 +96,11 @@ game start; the menu shows "(next start)" until then. Keep playing until frame g
 minute (see the guard files below), then close the game and wait about 20 seconds before starting it again: the payload's launcher sets the resolution only after the
 old game is gone, and a game started earlier runs without frame generation. They also keep
 LPZ's *Graphics* (*Performance*: lighter shadows and volumetrics; *Native*: as the game ships them), the latency
-setting and the shortcuts. The FPS counter is off in the release's config and can be turned on in the menu.
+setting and the shortcuts. The FPS counter is off in the release's config. Its menu row cycles through **Off**,
+**Compact** and **Full**. Compact shows one line, for example `30 → 60` (game FPS → displayed FPS). Full shows both
+rates with tenths on two lines. Both styles start 256 pixels from the top of the 4K frame to leave room for three HUD rows. In
+`/data/lpz/config.txt`, `fps_na_tela=1` enables the counter and `fps_style=compact` or `fps_style=full` selects
+the style. Older configs with the counter enabled use Compact.
 
 *GPU load* (new in v1.2.0), right below the render resolution:
 

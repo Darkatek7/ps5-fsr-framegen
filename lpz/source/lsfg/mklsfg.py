@@ -35,7 +35,7 @@ EXTRA = {'overlay': (3, [3]), 'menu': (0, [3, 7]), 'boxcopy': (6, [3, 3]), 'raw3
 VGDIR = os.path.join(HERE, '..', 'vg', 'out')
 MH_NZ = {}                                   # MihawkGen's kernels: group size in z (conv)
 XPUSH = {}                                   # pass -> fixed push (up to 8 dwords) of MihawkGen's kernels
-KFILE = {'overlay': 'overlay_fsr'} if FSRT else {}   # the FSR build's counter: overlay_fsr.comp, English labels (FPS, GEN)
+KFILE = {'overlay': 'overlay_fsr'} if FSRT else {}
 def kpath(sid, ext):
     if isinstance(sid, str) and sid.startswith('fsr_'): return os.path.join(FSR_DIR, '%s.%s' % (sid[4:], ext))
     if isinstance(sid, str) and sid.startswith('vg_'): return os.path.join(VGDIR, '%s.%s' % (sid, ext))
@@ -87,6 +87,7 @@ def IMG(w, h, fmt=FMT_RGBA8, lin=False):
 GAME_PREV, GAME_CUR, GAME_GEN = -1, -2, -3
 NULL = IMG(1, 1)                       # black 1x1 image (in place of the missing inputs)
 OVX, OVY, OVW_, OVH_ = 48, 48, 273, 112                       # counter box
+if FSRT: OVY = 256                                           # overlay_fsr.comp and tools/fsr/build.py's OV_RECTS
 MNX, MNY, MNW_, MNH_ = (3840 - 1472) // 2, (2160 - 1088) // 2, 1472, 1088   # menu box
 SAVE_OV, SAVE_MN = IMG(OVW_, OVH_), IMG(MNW_, MNH_)            # clean pixels underneath them
 # constants (uniform buffer, 48 bytes each): index -> (timestamp, first_iter, first_iter_s)
@@ -303,7 +304,7 @@ if HYB:    # after Lossless's generate: only the depth edges are redone with the
         CAP.append(IMG(640, 360, lin=True))
         passes.append(dict(k=K('reccol'), gx=cd(640, 8), gy=cd(360, 8), binds=[T(ref), S(CAP[-1])], mode=2, push=[x0 | (y0 << 16) | (md << 28) | (1 << 31), st], cap=1))
 # LPZ's FPS counter and menu (on the generated frame and on the real one; and the "game only" list with the frame gen off)
-OVW, OVH = 9 * 28 + 28 - 7, 2 * 49 + 28 - 14
+OVW, OVH = OVW_, OVH_
 MNW, MNH = 44 * 32 + 64, 16 * 64 + 64
 UIB = ('B', -11)
 def MENU(dst, mode=2): P('menu', cd(MNW, 8), cd(MNH, 8), [S(dst), UIB], mode)

@@ -135,6 +135,12 @@ static int cfg_int(const char *l, const char *key, int *out) {
   *out = atoi(l + n + 1); return 1;
 }
 #ifdef LPZ_FSR
+/* Values passed in overlay_fsr.comp's existing on word. */
+enum { FPS_OFF, FPS_COMPACT, FPS_FULL, FPS_MODE_COUNT };
+static int g_fps_style = FPS_COMPACT;
+static const char *const FPS_MODE_NAME[] = {"Off", "Compact", "Full"};
+static int fsr_fps_mode(void) { return g_set.fps ? g_fps_style : FPS_OFF; }
+
 /* The FSR build runs one generator at one render size: FSR 3 (modo=fsrteste, the preset "FSR 3") on the game at 60%
  * (2304x1296: every FSR pass list and kernel is built for that size, and the copy of the game's vectors refuses any
  * other). The game crashed at load with res_pct=67 set in the menu (2026-12-03). So settings_load pins the mode, the
@@ -226,6 +232,9 @@ static void fsr_cfg_pin(void) {   /* the end of settings_load: what the file ask
 #endif
 static void settings_load(void) {
   FILE *c = fopen(CFG_PATH, "r"); int have_preset = 0;
+#ifdef LPZ_FSR
+  g_fps_style = FPS_COMPACT;
+#endif
   if (c) {
     char l[128]; int v;
     while (fgets(l, sizeof l, c)) {
@@ -247,6 +256,10 @@ static void settings_load(void) {
       if (cfg_int(l, "atalho_fg", &v) && v >= 0 && v < NCOMBOS) g_set.c_fg = v;
       if (cfg_int(l, "preset", &v) && v >= 0 && v < NPRESET) { g_set.preset = v; have_preset = 1; }
 #ifdef LPZ_FSR
+      if (!strncmp(l, "fps_style=", 10)) {
+        const char *value = l + 10;
+        g_fps_style = strcspn(value, "\r\n") == 4 && !strncmp(value, "full", 4) ? FPS_FULL : FPS_COMPACT;
+      }
       fsr_cfg_seen(l);
 #endif
     }
@@ -273,6 +286,9 @@ static void settings_save(void) {
   if (c) {
     fprintf(c, "frame_gen=%d\npreset=%d\nmodo=%s\nres_pct=%d\ngraficos_nativos=%d\nnitidez=%d\nfila_max=%d\nfps_na_tela=%d\natalho_menu=%d\natalho_fg=%d\nfluxo=%d\nlista_ib=%d\nvg_etapa=%d\nhdr=%d\n",
             g_set.fg, g_set.preset, MODO_CFG[g_modo_saved], RES_VAL[g_set.res], g_set.gfx, g_set.sharp, g_set.fila, g_set.fps, g_set.c_menu, g_set.c_fg, g_fluxo_saved, g_ib, g_vg_stage, g_hdr_fg);
+#ifdef LPZ_FSR
+    fprintf(c, "fps_style=%s\n", g_fps_style == FPS_FULL ? "full" : "compact");
+#endif
 #if defined(LPZ_FSR) && defined(FSR_LEAN)
     fprintf(c, "fsr_lean=%s\n", LEAN_PICK_CFG[g_lean_pick]);
 #endif
@@ -348,7 +364,11 @@ static void ui_build(void) {
     char d[64];
     snprintf(d, sizeof d, "     %s", pr->d1); ui_line(6, 6, d);
     snprintf(d, sizeof d, "     %s", pr->d2); ui_line(7, 6, d);
+#ifdef LPZ_FSR
+    ui_item(9, g_sel == IT_FPS, "FPS counter", FPS_MODE_NAME[fsr_fps_mode()]);
+#else
     ui_item(9, g_sel == IT_FPS, "FPS counter", g_set.fps ? "On" : "Off");
+#endif
     ui_action(10, g_sel == IT_ADV, "Advanced settings  >");
     ui_action(11, g_sel == IT_CLOSE, "Save and close");
   } else {
@@ -489,7 +509,12 @@ static int fsr_row_step(int page, int i, int d) {   /* the next row the cursor m
 static void fsr_menu_change(int d, uint32_t pressed) {   /* left, right or X on the selected row; the preset stays FSR 3 */
   if (!g_page) switch (g_sel) {
   case IT_FG: g_set.fg = !g_set.fg; break;
-  case IT_FPS: g_set.fps = !g_set.fps; break;
+  case IT_FPS: {
+    int mode = (fsr_fps_mode() + FPS_MODE_COUNT + d) % FPS_MODE_COUNT;
+    g_set.fps = mode != FPS_OFF;
+    if (g_set.fps) g_fps_style = mode;
+    break;
+  }
   case IT_ADV: if (pressed & (BT_CROSS | BT_RIGHT)) { g_page = 1; g_sel = fsr_row_step(1, NADV - 1, 1); } break;
   case IT_CLOSE: if (pressed & BT_CROSS) { g_menu_open = 0; settings_save(); } break;
   } else switch (g_sel) {

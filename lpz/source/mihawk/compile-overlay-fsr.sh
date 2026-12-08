@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Compiles the FSR build's FPS counter (overlay_fsr.comp: overlay.comp with English labels) for gfx1030 wave32, as
+# Compiles the FSR build's FPS counter (overlay_fsr.comp) for gfx1030 wave32, as
 # compile.sh compiles overlay.comp (one storage image, 12 bytes of push constants), with compile-glass.sh's two
 # differences: the code is cut with disasm2bin.py's "repeats", and it must be found whole in RADV's pipeline cache.
 # Only overlay_fsr's files are written. Needs Mesa RADV 25.2.8 and glslangValidator: the ps5fg-shaders image, e.g.

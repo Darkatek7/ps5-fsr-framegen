@@ -1,20 +1,17 @@
 #version 450
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The FSR build's FPS counter: LPZ-Framegen's overlay.comp (Menoli overlay) with English labels, drawn into the display
-// buffer (4K, RGBA8 or 2:10:10:10, tiled). Same box, same push constants, same colours; only the labels differ.
-//   row 1: "FPS  30.0"  (the game's own frames per second)
-//   row 2: "GEN  60.0"  (frames on the display, the game's and the generated ones)
-// Font 3x5, each pixel of the font becomes a block of S x S pixels. Dark translucent background.
+// The FSR build's FPS counter in the 4K display buffer (RGBA8 or 2:10:10:10, tiled).
+// Compact shows whole FPS on one line ("30 → 60"). Full shows FPS and GEN on two rows with tenths.
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(binding = 0, rgba8) uniform image2D target;
 layout(push_constant) uniform Params {
 	uint real10;   // real FPS x10
 	uint tela10;   // FPS on the display x10
-	uint on;       // 0: does not draw
+	uint on;       // 0 off, 1 compact, 2 full (menu_logic.h)
 } pc;
 
 const int S = 7;                     // font scale (4K)
-const int X0 = 48, Y0 = 48;          // corner of the frame
+const int X0 = 48, Y0 = 256;         // mklsfg.py saves and restores this box below the game HUD
 const int CW = 4 * S, LH = 7 * S;    // character width (3 + space) and row height
 const int NCH = 9, NLN = 2;
 const int PAD = 2 * S;
@@ -44,6 +41,36 @@ uint glyph(int c) {
 	}
 }
 int digit(uint v, int place) { return int((v / place) % 10u); }
+bool digitInk(int value, ivec2 pixel) {
+	return ((glyph(value) >> uint(14 - (pixel.y * 3 + pixel.x))) & 1u) != 0u;
+}
+
+int digitCount(uint value) { return value >= 100u ? 3 : value >= 10u ? 2 : 1; }
+bool compactNumber(uint value, int count, ivec2 pixel) {
+	if (pixel.x < 0 || pixel.x >= 4 * count - 1 || pixel.x % 4 == 3) return false;
+	int place = count - 1 - pixel.x / 4;
+	return digitInk(digit(value, place == 2 ? 100 : place == 1 ? 10 : 1), ivec2(pixel.x % 4, pixel.y));
+}
+
+void drawCompact(ivec2 q, ivec2 p) {
+	const int scale = 5, pad = scale;
+	uint real = (min(pc.real10, 9990u) + 5u) / 10u;
+	uint shown = (min(pc.tela10, 9990u) + 5u) / 10u;
+	int realDigits = digitCount(real), shownDigits = digitCount(shown);
+	int arrow = 4 * realDigits + 1, right = arrow + 7;
+	int width = (right + 4 * shownDigits - 1) * scale + 2 * pad;
+	if (q.x >= width || q.y >= 5 * scale + 2 * pad) return;
+	vec4 color = mix(imageLoad(target, p), vec4(0.0, 0.0, 0.0, 1.0), 0.6);
+	if (q.x >= pad && q.x < width - pad && q.y >= pad && q.y < 5 * scale + pad) {
+		ivec2 pixel = (q - ivec2(pad)) / scale;
+		if (compactNumber(real, realDigits, pixel)) color = vec4(1.0);
+		int ax = pixel.x - arrow;
+		if (ax >= 0 && ax < 5 && (pixel.y == 2 || ax == 4 - abs(pixel.y - 2))) color = vec4(1.0);
+		if (compactNumber(shown, shownDigits, ivec2(pixel.x - right, pixel.y))) color = vec4(0.35, 1.0, 0.45, 1.0);
+	}
+	imageStore(target, p, color);
+}
+
 // character at position i in row l
 int charAt(int l, int i) {
 	uint v = l == 0 ? pc.real10 : pc.tela10;
@@ -62,6 +89,10 @@ void main() {
 	ivec2 q = ivec2(gl_GlobalInvocationID.xy);
 	if (q.x >= W || q.y >= H) return;
 	ivec2 p = ivec2(X0, Y0) + q;
+	if (pc.on == 1u) {
+		drawCompact(q, p);
+		return;
+	}
 	vec4 bg = imageLoad(target, p);
 	vec4 c = mix(bg, vec4(0.0, 0.0, 0.0, 1.0), 0.6);
 	ivec2 t = q - ivec2(PAD);
@@ -69,16 +100,15 @@ void main() {
 		int l = t.y / LH, i = t.x / CW;
 		int fx = (t.x % CW) / S, fy = (t.y % LH) / S;
 		if (l < NLN && i < NCH && fx < 3 && fy < 5) {
-			uint g = 0u;
+			int value;
 			if (i == 8) {
 				// ".d": point at the start of the next cell and the tenth
 				uint v = l == 0 ? pc.real10 : pc.tela10;
-				g = glyph(digit(min(v, 9999u), 1));
+				value = digit(min(v, 9999u), 1);
 			} else {
-				g = glyph(charAt(l, i));
+				value = charAt(l, i);
 			}
-			bool on = ((g >> uint(14 - (fy * 3 + fx))) & 1u) != 0u;
-			if (on) c = l == 0 ? vec4(1.0, 1.0, 1.0, 1.0) : vec4(0.35, 1.0, 0.45, 1.0);
+			if (digitInk(value, ivec2(fx, fy))) c = l == 0 ? vec4(1.0) : vec4(0.35, 1.0, 0.45, 1.0);
 		}
 		// decimal point between cell 7 and 8
 		int dx = t.x - 8 * CW + S, dy = t.y % LH;

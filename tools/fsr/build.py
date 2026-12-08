@@ -298,7 +298,7 @@ GROUPS['fihmflightzsc'] = dict(GROUPS['fihmflightzs'], suffix='_hudfall_lightz_s
 # FSR_OVCLEAN=1: LPZ's counter box and menu panel at 4K (lpz/source/lsfg/mklsfg.py's OVX, OVY, OVW_, OVH_ and MNX, MNY, MNW_,
 # MNH_; tools/fsr/sequence.py asserts they are equal), compiled into light_ov and pxl_mean[_rgb]_ov (a pass holds six push
 # dwords, and those kernels use all six), which read the previous frame there from the clean copies saved under them
-OV_RECTS = ((48, 48, 273, 112), (1184, 536, 1472, 1088))
+OV_RECTS = ((48, 256, 273, 112), (1184, 536, 1472, 1088))  # FSR counter and menu in mklsfg.py
 OV_DEFS = ['-DOV_A=ivec4(%d,%d,%d,%d)' % OV_RECTS[0], '-DOV_B=ivec4(%d,%d,%d,%d)' % OV_RECTS[1]]
 # and the two field passes reading the previous frame from the same copies where the box changed it (ffx-ovclean.patch):
 # fiefsov fi_game_motion_vector_field_edgefield_stillfield_ov (int16's game vector field: FSR_OVCLEAN=1 needs FSR_EDGEFIELD=1

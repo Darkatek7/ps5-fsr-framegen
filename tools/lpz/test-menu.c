@@ -215,6 +215,43 @@ static void test_config(void) {
   load("frame_gen=1\npreset=4\nmodo=fsrteste\nres_pct=" RES_S "\nlista_ib=0\n");
   CHECK(g_log[0] == 0);
 }
+static void test_fps(void) {
+  load(NULL);
+  CHECK(fsr_fps_mode() == FPS_OFF && g_fps_style == FPS_COMPACT);
+  load("fps_na_tela=1\n");
+  CHECK(fsr_fps_mode() == FPS_COMPACT);
+  load("fps_na_tela=1\nfps_style=fuller\n");
+  CHECK(fsr_fps_mode() == FPS_COMPACT);
+  load("fps_na_tela=1\nfps_style=full\r\n");
+  CHECK(fsr_fps_mode() == FPS_FULL);
+  load("fps_na_tela=0\nfps_style=full\n");
+  CHECK(fsr_fps_mode() == FPS_OFF && g_fps_style == FPS_FULL);
+
+  g_menu_open = 1;
+  g_sel = IT_FPS;
+  ui_build();
+  CHECK(strstr(row(9), "FPS counter") && strstr(row(9), "Off"));
+  fsr_menu_change(1, BT_RIGHT);
+  ui_build();
+  CHECK(fsr_fps_mode() == FPS_COMPACT && strstr(row(9), "Compact"));
+  fsr_menu_change(1, BT_CROSS);
+  ui_build();
+  CHECK(fsr_fps_mode() == FPS_FULL && strstr(row(9), "Full"));
+  settings_save();
+  CHECK(has_line(cfg_read(), "fps_na_tela=1") && has_line(cfg_read(), "fps_style=full"));
+  fsr_menu_change(1, BT_RIGHT);
+  CHECK(fsr_fps_mode() == FPS_OFF);
+  settings_save();
+  CHECK(has_line(cfg_read(), "fps_na_tela=0") && has_line(cfg_read(), "fps_style=full"));
+  fsr_menu_change(-1, BT_LEFT);
+  CHECK(fsr_fps_mode() == FPS_FULL);
+  fsr_menu_change(-1, BT_LEFT);
+  CHECK(fsr_fps_mode() == FPS_COMPACT);
+  settings_save();
+  CHECK(has_line(cfg_read(), "fps_na_tela=1") && has_line(cfg_read(), "fps_style=compact"));
+  load(cfg_read());
+  CHECK(fsr_fps_mode() == FPS_COMPACT);
+}
 #ifdef FSR_RES_TOGGLE
 static int res_index(int pct) { for (int i = 0; i < NRES; i++) if (RES_VAL[i] == pct) return i; return -1; }
 static void test_toggle(void) {
@@ -814,6 +851,7 @@ int main(int argc, char **argv) {
   if (argc == 3 && !strcmp(argv[1], "--ui")) return dump_ui(argv[2]);
 #ifdef LPZ_FSR
   test_config();
+  test_fps();
 #ifdef FSR_RES_TOGGLE
   test_toggle();
 #endif

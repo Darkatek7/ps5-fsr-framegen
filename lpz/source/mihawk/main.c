@@ -294,12 +294,16 @@ static void dump(pid_t pid, uint64_t va, uint64_t len, const char *path) {
 #if defined(LPZ_FSR) && defined(FSR_LEAN)
 #include "leaninject.h"
 #endif
-/* FPS counter: measures over the second just past and reads /data/lpz/config.txt (fps_na_tela=0|1) */
+/* FPS counter: measures over the second just past and uses the menu's current choice. */
 static uint64_t g_lc, g_lg, g_lt;
 static void ov_update(pid_t pid, struct mh_state *s) {
   struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
   uint64_t now = (uint64_t)ts.tv_sec * 1000000ULL + (uint64_t)ts.tv_nsec / 1000ULL;
+#ifdef LPZ_FSR
+  uint32_t on = (uint32_t)fsr_fps_mode();
+#else
   uint32_t on = (uint32_t)g_set.fps;
+#endif
   if (g_lt && now > g_lt) {
     double dt = (now - g_lt) / 1e6;
     /* same order as the struct: ov_on, ov_real10, ov_tela10 */

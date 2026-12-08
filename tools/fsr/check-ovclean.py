@@ -232,8 +232,8 @@ def selftest():
     cases = [('counter, the scene moving left', (48, 0), None, [COUNTER], False),
              ('counter, the scene moving right and down', (-48, -32), None, [COUNTER], False),
              ('menu and counter, a nearer object under the menu', (64, 16), (2400, 1200, 600, 500, (-20, 0), 0.05), [COUNTER, MENU], False),
-             ('counter, an object standing still on screen across it', (48, 0), (200, 80, 300, 140, (0, 0), 0.01), [COUNTER], False),
-             ('counter, a still object across its right edge, the scene moving right', (-48, 0), (250, 80, 300, 140, (0, 0), 0.01), [COUNTER], False),
+             ('counter, an object standing still on screen across it', (48, 0), (200, COUNTER[1] + 32, 300, 140, (0, 0), 0.01), [COUNTER], False),
+             ('counter, a still object across its right edge, the scene moving right', (-48, 0), (250, COUNTER[1] + 32, 300, 140, (0, 0), 0.01), [COUNTER], False),
              ('counter at a fast turn, the band rule (FSR_PXBAND)', (240, 0), None, [COUNTER], True)]
     leaks, t0 = 0, time.time()
     for ci, (name, m, obj, rects, band) in enumerate(cases):
