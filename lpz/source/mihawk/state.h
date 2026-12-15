@@ -25,19 +25,19 @@ struct mh_state {
   int32_t rc_alloc, rc_map, rc_submit, rc_munmap, rc_release, fmt;
   int64_t phys; uint64_t va;
   uint32_t slot_words[8], last_words;    /* words of each list (slot) */
-  uint32_t snap_idx, pad;
+  uint32_t snap_idx, drs_warm;   /* prime history without presenting synthetic frames */
   uint64_t fn_mmap, stg;                 /* transfer area (ordinary memory, 1 MiB) */
   int32_t rc_stg, rc_stg_unmap;
   uint64_t copy_off, copy_len;           /* request: copy stg[0..len) to va+off */
   uint32_t copy_seq, copy_done;
   int32_t gen_idx, wait_rc;              /* index of the third display buffer */
   uint64_t fn_wait, skip_wait;           /* sceAgcDriverWaitUntilSafeForRendering */
-  uint64_t fn_fliprate; int32_t rate_set, rc_rate, rc_rate_back, pad5;   /* sceVideoOutSetFlipRate */
+  uint64_t fn_fliprate; int32_t rate_set, rc_rate, rc_rate_back, drs_hold;   /* sceVideoOutSetFlipRate */
   /* FPS counter on the display */
   uint32_t ov_on, ov_real10, ov_tela10, pad6;
   uint32_t slot_ov[8][3];                /* [slot][overlay j]: position (words) of the 3 parameters */
   /* pacing diagnostics: per flip call, rdtsc + sceVideoOutGetFlipStatus */
-  uint64_t fn_flipstatus; uint32_t ring_i, pad7;
+  uint64_t fn_flipstatus; uint32_t ring_i; int32_t game_rate_last; /* formerly pad7, same offset for all blobs */
   /* queue limiter (latency): before the frame, waits until pending <= fila_max (0 = off) */
   uint64_t fn_usleep; int32_t fila_max, pad8; uint64_t lat_waits, lat_wait_us, lat_timeouts;
   struct { uint64_t tsc, flips, last_flip_tsc; uint32_t pending, curbuf, idx, gcq, wait_us, pend_after; } ring[32];
@@ -73,7 +73,7 @@ struct mh_state {
    * Behind ui, so LPZ's routine (built without LPZ_FSR) sees the same layout as before. */
   uint64_t fn_rate_game;                 /* the system function, for every call that is not held */
   uint32_t game_rate_calls, game_rate_held;   /* the game's calls; those held while frame generation runs at 60 Hz */
-  int32_t game_rate_last, rate_hook_pad; /* the last value the game asked for (0 60 Hz, 1 30 Hz, 2 20 Hz) */
+  float drs_scale, drs_post; /* aligned render and post-chain scale pair */
 #endif
 };
 #define MH_STG_SIZE 0x100000ULL

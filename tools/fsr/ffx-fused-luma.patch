@@ -1,0 +1,37 @@
+Changes to AMD FidelityFX SDK v2.4.0 (MIT, docs/license.md).
+For LPZ Lite flow, level zero has no readers after the downsample.
+Fold PrepareLuma's transfer-0 path into SPD. Quantize before reducing,
+including when the display descriptor supplies packed 10-bit values.
+The regular SDK kernels stay available for the Full search and tests.
+
+--- a/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_opticalflow_compute_luminance_pyramid_pass.hlsl
++++ b/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_opticalflow_compute_luminance_pyramid_pass.hlsl
+@@ -20,7 +20,11 @@
+ // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ // THE SOFTWARE.
+
++#if defined(FFX_OPTICALFLOW_FUSED_LUMA)
++#define FFX_OPTICALFLOW_BIND_SRV_INPUT_COLOR                       0
++#else
+ #define FFX_OPTICALFLOW_BIND_UAV_OPTICAL_FLOW_INPUT                0
++#endif
+ #define FFX_OPTICALFLOW_BIND_UAV_OPTICAL_FLOW_INPUT_LEVEL_1        1
+ #define FFX_OPTICALFLOW_BIND_UAV_OPTICAL_FLOW_INPUT_LEVEL_2        2
+ #define FFX_OPTICALFLOW_BIND_UAV_OPTICAL_FLOW_INPUT_LEVEL_3        3
+--- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/opticalflow/ffx_opticalflow_compute_luminance_pyramid.h
++++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/opticalflow/ffx_opticalflow_compute_luminance_pyramid.h
+@@ -38,6 +38,14 @@
+
+ FfxFloat32x4 SpdLoadSourceImage(FfxFloat32x2 tex, FfxUInt32 slice)
+ {
++#if defined(FFX_OPTICALFLOW_FUSED_LUMA)
++    FfxInt32x2 pos = FfxInt32x2(tex);
++    // The final 64-row tile may extend below the display.
++    FfxFloat32x3 rgb = LoadInputColor(min(pos, DisplaySize() - 1)).rgb;
++    FfxFloat32 y = 0.2126 * rgb.x + 0.7152 * rgb.y + 0.0722 * rgb.z;
++    FfxFloat32 luma = all(pos < DisplaySize()) ? FfxUInt32(y * 255.0) : 0u;
++#else
+     FfxFloat32 luma = LoadRwOpticalFlowInput(FfxInt32x2(tex));
++#endif
+     return FfxFloat32x4(luma, 0, 0, 0);
+ }

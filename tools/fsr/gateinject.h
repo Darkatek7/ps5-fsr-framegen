@@ -190,6 +190,10 @@ static void fsr_gate_report(pid_t pid, FILE *f) {
 #define FSR_MV_RSAMPLES FSR_MV_SAMPLES
 #endif
   if (g_gate.at == at) {                  /* the largest count is the GPU's own, over every list since the word got its tag */
+    unsigned lost = c[1] - g_gate.c[1], bad = c[3] - g_gate.c[3];
+    if (bad || lost >= 3)
+      fprintf(f, "FSR incident: lists=%u missing=%u invalid=%u action=show_current_frame\n",
+              c[0] - g_gate.c[0], lost, bad);
     char top[64] = "none";
     if ((c[4] >> 16) == FSR_CP_MVTAG && (c[4] & 0xffffu))
       snprintf(top, sizeof top, "%u (%u NaN or Inf, %u longer)", c[4] & 0xffffu, c[5] & 0xffffu, c[5] >> 16);

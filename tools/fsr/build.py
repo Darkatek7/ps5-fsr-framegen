@@ -47,8 +47,8 @@ the same with the hold's gate: <pass>_dm_sil_still2_hold and <pass>_atlas_dm_sil
 list's kept depth and vectors): <pass>_dm_sil[_still]_prevz and <pass>_atlas_dm_sil[_still]_prevz (FSR_PREVZ=2), and
 "fisil[still]pza" and "fisil[still]pzb" its tests one at a time (PC). "hc" is this directory's own GLSL kernels (*.comp), each <name>.* in
 the output, with its push constants, and the kernels of HC_VARIANTS: one of those sources again with a define
-(gate_copy_cut: gate_copy.comp with GATE_CUT, FSR_CUT=1; gate_copy[_cut]_mv: and GATE_MVCHECK, FSR_MVCHECK=1; ..._r50: and
-MV_MIN_N for FSR_RES_PCT=50's 1920 x 1080 copy). "filightzsnf<f>[r<r>]", "fihmflightzsnf<f>[r<r>]",
+(gate_copy_cut: gate_copy.comp with GATE_CUT, FSR_CUT=1; gate_copy[_cut]_mv: and GATE_MVCHECK, FSR_MVCHECK=1; ..._r50/_r55: and
+MV_MIN_N for 1920 x 1080 or 2112 x 1188). "filightzsnf<f>[r<r>]", "fihmflightzsnf<f>[r<r>]",
 "fihflightzsnf<f>[r<r>]" and "hcnf" are FSR_NFILL's fills where neither frame is painted at a screen edge (ffx-nfill.patch, pxl_apply.comp's
 PXL_NFILL; NFILL_VARIANTS below), PC only so far. "filightzsmv", "fihmflightzsmv", "fihflightzsmv", "fihflightzsmvc",
 "fihmflightzsmvc" and "hcmv" are FSR_LIGHTMV's: FSR_SLIDE's slide and pxl_apply's step rule ramped in with the pixel's own
@@ -372,21 +372,46 @@ GROUPS['fihmflightzscst2uim'] = dict(GROUPS['fihmflightzscst2'], suffix='_hudfal
                                      defs=GROUPS['fihmflightzscst2']['defs'] + UIMOTION_FI)
 GROUPS['fihmflightzscst2uimk'] = dict(GROUPS['fihmflightzscst2uim'], suffix='_hudfall_lightz_slide_hc_straddle2_uimk', optional=True,
                                       defs=GROUPS['fihmflightzscst2uim']['defs'] + ['-DFFX_FRAMEINTERPOLATION_UI_MOTION_KEEP_RULES=1'])
+# FSR_WHEEL (experimental, no build-test.sh define; out/keep/run102/wheel/REPORT.md, not in the repository): the still
+# tests of the mask (FSR_STILL) and of the game vector field (FSR_STILLFIELD, FSR_STILLLAND) read a wheel texel's carrier,
+# the vector of the body it turns on, from a wheel buffer (r_wheel) a classifier pass would write; that pass is not
+# written (on the PC the buffer is made in numpy). ffx-wheel.patch on top of the whole union, UIMOTION_PATCH:
+# fiasilstilllzpzkndstwh <pass>_atlas_dm_sil_still_lightz_prevzk_nd_straddle_wheel (console, int28b's mask),
+# fisilstilllzpzkstwh <pass>_dm_sil_still_lightz_prevzk_straddle_wheel (PC, as fichain.py runs int28b's),
+# fisilstilllzstwh <pass>_dm_sil_still_lightz_straddle_wheel (PC, no kept image), fiefsl3ovwh
+# <pass>_edgefield_stillfield_land3_ov_wheel (console and PC) and fiefsl3wh <pass>_edgefield_stillfield_land3_wheel (PC, no box)
+WHEEL_PATCH = UIMOTION_PATCH + ('ffx-wheel.patch',)
+WHEEL = ['-DFFX_FRAMEINTERPOLATION_WHEEL=1']
+for _g in ('fiasilstilllzpzkndst', 'fisilstilllzpzkst', 'fisilstilllzst', 'fiefsl3ov', 'fiefsl3'):
+    GROUPS[_g + 'wh'] = dict(GROUPS[_g], suffix=GROUPS[_g]['suffix'] + '_wheel', patch=WHEEL_PATCH, defs=GROUPS[_g]['defs'] + WHEEL)
+# and the same kernels without the define, built on that union: equal to int28b's byte for byte (the patch is inert without it)
+for _g in ('fiasilstilllzpzkndst', 'fiefsl3ov'):
+    GROUPS[_g + 'whu'] = dict(GROUPS[_g], suffix=GROUPS[_g]['suffix'] + '_wheelunion', patch=WHEEL_PATCH)
 # FSR_PERF4=1: fi_interpolate with batched interior colour taps, reuse for equal vectors and an early light gate
 # (ffx-perf4.patch). The PC's reference kernels stay as they were.
 GROUPS['fihflightzscst2uimp4'] = dict(GROUPS['fihflightzscst2uim'], suffix='_atlas_hudfall_lightz_slide_hc_straddle2_uim_p4',
                                       patch=UIMOTION_PATCH + ('ffx-perf4.patch',), optional=True,
                                       defs=GROUPS['fihflightzscst2uim']['defs'] + ['-DFFX_FRAMEINTERPOLATION_PERF4=1'])
+GROUPS['fiadaptive'] = dict(GROUPS['fihflightzscst2uimp4'], suffix='_atlas_hudfall_lightz_slide_hc_straddle2_uim_p4a',
+                            defs=GROUPS['fihflightzscst2uimp4']['defs'] + ['-DFFX_FRAMEINTERPOLATION_ADAPTIVE=1'])
+GROUPS['fisetupadaptive'] = dict(GROUPS['fi'], name='fi', suffix='_adaptive', only=['setup_pass'],
+                                 patch='ffx-adaptive-setup.patch', optional=True,
+                                 defs=GROUPS['fi']['defs'] + ['-DFFX_FRAMEINTERPOLATION_ADAPTIVE=1'])
 # FSR_PERF2=1: the optical flow's search with its sums of absolute differences on the masked SAD instruction and an exact
 # correction where a pixel byte is 0 (ffx-msad.patch): ofm, of_compute_optical_flow_advanced_v5_msad (the console). For
 # tools/fsr/check-same.py msad on lavapipe, the stock search and that one with their reductions through LDS (any wave size):
 # oftl, of_compute_optical_flow_advanced_v5_ldsr, and ofml, of_compute_optical_flow_advanced_v5_msad_ldsr
 MSAD = ['-DFFX_OPTICALFLOW_SAD_MSAD=1']
+GROUPS['offused'] = dict(GROUPS['of'], name='of', suffix='_fused', patch='ffx-fused-luma.patch',
+                         optional=True, defs=GROUPS['of']['defs'] + ['-DFFX_OPTICALFLOW_FUSED_LUMA=1'],
+                         only=['compute_luminance_pyramid_pass'])
 LDSR = ['-DFFX_OPTICALFLOW_TEST_LDS_REDUCE=1']
 GROUPS['ofm'] = dict(GROUPS['of'], name='of', suffix='_msad', patch='ffx-msad.patch', optional=True, defs=GROUPS['of']['defs'] + MSAD,
                      only=['compute_optical_flow_advanced_pass_v5'])
 GROUPS['oftl'] = dict(GROUPS['ofm'], suffix='_ldsr', defs=GROUPS['of']['defs'] + LDSR)
 GROUPS['ofml'] = dict(GROUPS['ofm'], suffix='_msad_ldsr', defs=GROUPS['of']['defs'] + MSAD + LDSR)
+GROUPS['ofa'] = dict(GROUPS['ofm'], suffix='_adaptive', defs=GROUPS['ofm']['defs'] + ['-DFFX_OPTICALFLOW_ADAPTIVE=1'])
+GROUPS['ofal'] = dict(GROUPS['ofa'], suffix='_adaptive_ldsr', defs=GROUPS['ofa']['defs'] + LDSR)
 GROUPS['hc'] = dict(glsl=True, optional=True)             # tools/fsr/*.comp
 # hc: a kernel built from another one's source with defines (name -> source, defines); the source's own kernel is built
 # as before, without them
@@ -397,6 +422,9 @@ HC_VARIANTS = {'gate_copy_cut': ('gate_copy.comp', ['-DGATE_CUT=1']),   # FSR_CU
                # FSR_RES_PCT=50: the same two with mv_check's threshold for its 240 x 135 grid of a 1920 x 1080 copy
                'gate_copy_mv_r50': ('gate_copy.comp', ['-DGATE_MVCHECK=1', '-DMV_MIN_N=36u']),
                'gate_copy_cut_mv_r50': ('gate_copy.comp', ['-DGATE_CUT=1', '-DGATE_MVCHECK=1', '-DMV_MIN_N=36u']),
+               # 2112 x 1188 has 264 x 148 complete 8x8 cells. The partial bottom cell has no centre in bounds.
+               'gate_copy_mv_r55': ('gate_copy.comp', ['-DGATE_MVCHECK=1', '-DMV_MIN_N=43u']),
+               'gate_copy_cut_mv_r55': ('gate_copy.comp', ['-DGATE_CUT=1', '-DGATE_MVCHECK=1', '-DMV_MIN_N=43u']),
                'pxl_apply_hud': ('pxl_apply.comp', ['-DPXL_HUD=1']),   # FSR_PXLIGHT=1 with FSR_HUD=layer: HUD pixels left alone
                # FSR_PXBAND=1: the light per colour channel and pxl_apply's band rule at the edge one sample lies beyond
                'pxl_mean_rgb': ('pxl_mean.comp', ['-DPXL_RGB=1']),
@@ -446,6 +474,8 @@ HC_VARIANTS = {'gate_copy_cut': ('gate_copy.comp', ['-DGATE_CUT=1']),   # FSR_CU
 UI_HC = {'ui_pack': ('ui_motion.comp', ['-DUI_PACK=1']), 'ui_tiles': ('ui_motion.comp', ['-DUI_TILES=1']),
          'ui_vote': ('ui_motion.comp', ['-DUI_VOTE=1']), 'ui_draw': ('ui_motion.comp', ['-DUI_DRAW=1'])}
 HC_VARIANTS.update(UI_HC)
+HC_VARIANTS.update(sharp_apply=('sharpen.comp', ['-DSHARP_APPLY=1']),
+                   sharp_apply_hdr_ref=('sharpen.comp', ['-DSHARP_APPLY=1', '-DSHARP_HDR_REF=1']))
 # FSR_NFILL (PC only so far, tools/fsr/ffx-nfill.patch on top of ffx-slide.patch, and pxl_apply.comp's PXL_NFILL): the fill
 # where neither frame is painted because one sample lies off screen and the mask rejects the other (the band below a vehicle
 # the road leaves the screen through). Fill 1 the current frame's own pixel (int18's), 2 the mean of both frames' own pixels

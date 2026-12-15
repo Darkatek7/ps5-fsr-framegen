@@ -136,23 +136,49 @@ static int cfg_int(const char *l, const char *key, int *out) {
 }
 #ifdef LPZ_FSR
 /* Values passed in overlay_fsr.comp's existing on word. */
-enum { FPS_OFF, FPS_COMPACT, FPS_FULL, FPS_MODE_COUNT };
+#ifdef FSR_LEAN
+#include "../../../tools/fsr/frame_stats.h"
+#include "../../../tools/fsr/pacing.h"
+#include "../../../tools/fsr/compare.h"
+static struct fsr_bench g_bench;
+static struct fsr_ab g_ab;
+static int g_bench_detail;
+#ifdef FSR_PROF
+static int g_profile_request;
+static unsigned g_prof_pass, g_prof_count;
+static double g_prof_ms;
+#endif
+static struct fsr_comparison g_compare;
+static enum fsr_health g_health = FSR_WAITING;
+static struct fsr_queue_policy g_queue;
+static int g_queue_auto;
+#ifdef FSR_DRS
+static int g_drs_auto, g_drs_available, g_drs_live, g_drs_failed;
+#endif
+static int fsr_live_limit(void) {
+  return g_queue_auto && g_set.fg ? fsr_queue_limit(&g_queue) : g_set.fila;
+}
+#if defined(FSR_RES_TOGGLE) && defined(FSR_SHARP)
+#define FSR_PROFILES 1
+#ifdef FSR_SOLIZ
+static int g_soliz_live;
+#endif
+#endif
+#endif
+enum { FPS_OFF, FPS_COMPACT, FPS_FULL,
+#ifdef FSR_LEAN
+       FPS_STATS, FPS_GRAPH, FPS_SLIM,
+#endif
+       FPS_MODE_COUNT };
 static int g_fps_style = FPS_COMPACT;
-static const char *const FPS_MODE_NAME[] = {"Off", "Compact", "Full"};
+static const char *const FPS_MODE_NAME[] = {"Off", "Compact", "Full", "Stats", "Graph", "Slim"};
 static int fsr_fps_mode(void) { return g_set.fps ? g_fps_style : FPS_OFF; }
 
-/* The FSR build runs one generator at one render size: FSR 3 (modo=fsrteste, the preset "FSR 3") on the game at 60%
- * (2304x1296: every FSR pass list and kernel is built for that size, and the copy of the game's vectors refuses any
- * other). The game crashed at load with res_pct=67 set in the menu (2026-12-03). So settings_load pins the mode, the
- * preset, the resolution and lista_ib=0 (the copy refuses lista_ib=1, upinject.h) whatever the file says, the menu
- * offers nothing else, and boot3 uses 60% on its own (read_res_pct). A value of the file it corrects is logged once
- * (fsr_cfg_report) and the file is written again with the supported one. The other keys work with FSR as with
- * upstream's modes (frame_gen, fps_na_tela, graficos_nativos, fila_max, the shortcuts, hdr) or are not read by it
- * (fluxo: Lossless; nitidez: RCAS runs in MihawkGen's list only; vg_etapa: the game-vector modes): kept as they are. */
-/* tools/fsr/build-test.sh's FSR_RES_PCT=50 gives -DFSR_RES_PCT=50: the same at 50% (1920x1080), with the sequence built for
- * that size and boot3 rendering it. Nothing else gives the define. */
-/* tools/fsr/build-test.sh's FSR_RES_PCT=toggle gives -DFSR_RES_TOGGLE: both sequences in one payload, and the render
- * resolution chosen in the menu, 60% or 50% (any other value in the file: 60). It applies at the game's next start:
+/* FSR only supports resolutions with a matching render sequence. The game crashed at load with res_pct=67.
+ * At load, pin the mode, preset and lista_ib=0, log unsupported settings once and rewrite them. Fixed builds
+ * pin the resolution too (60% by default, or 50% or 55% with FSR_RES_PCT). */
+/* tools/fsr/build-test.sh's FSR_RES_PCT=toggle gives -DFSR_RES_TOGGLE: all three sequences in one payload, and the render
+ * resolution chosen in the menu, 50%, 55% or 60% (any other value in the file: 60). It applies at the game's next start:
  * boot3 patches it in before the game renders a frame, and the injector runs the sequence for what boot3 patched in
  * (tools/fsr/resinject.h); the file's value can differ from that while the game runs. */
 #ifndef FSR_RES_PCT
@@ -168,20 +194,124 @@ static struct { char modo[24]; int preset, res, ib, has_modo, has_preset, has_re
 #endif
 static char g_fsr_cfg_note[FSR_CFG_NMAX][112]; static int g_fsr_cfg_notes;
 #ifdef FSR_LEAN
-/* FSR_LEAN=1: the advanced page's "GPU load" row and the config key fsr_lean (auto, slim or full; nothing or another value:
- * auto). 0 auto (tools/fsr/leaninject.h's policy: the slim list only while the game runs late), 1 slim (always the lean
- * list), 2 full (always the full list): the order of leanpolicy.h's enum fsr_lean_request. The menu sets g_lean_menu_owed
+/* GPU load follows leanpolicy.h's request order. Auto is the default.
+ * Ultra uses the Slim list with a separate shader flag. The menu sets g_lean_menu_owed
  * and the injector's loop applies the choice within a second (fsr_lean_triggers); a trigger file sets g_lean_pick as well,
  * so the row shows what runs, and the file gets it at the next save. g_lean_live_shown: the list auto runs now (0 full,
  * 1 slim, -1 not confirmed), written by leaninject.h. */
 static int g_lean_pick, g_lean_menu_owed, g_lean_live_shown = -1;
-static const char *const LEAN_PICK_CFG[] = {"auto", "slim", "full"};
-static const char *const LEAN_PICK_NAME[] = {"Auto", "Slim", "Full"};
-static const char *const LEAN_PICK_MSG[] = {"  Slim only while the game runs late", "  Always slim: faster, fewer light fixes",
-                                            "  Always full: every pass, slower"};
+#ifdef FSR_SHARP
+static int g_auto_ultra, g_sharp_shed, g_coarse_flow;
+static unsigned g_budget10 = 75;
+static int fsr_ultra(void) { return g_ab.phase ? fsr_ab_b(&g_ab) : g_lean_pick >= 3 || (!g_lean_pick && g_auto_ultra && g_lean_live_shown == 1); }
+static int fsr_plus(void) { return g_ab.phase ? fsr_ab_b(&g_ab) :
+    g_lean_pick == 4 || (!g_lean_pick && fsr_ultra() && g_budget10 <= 60); }
+#define LEAN_EXTRA(x) , x
+#else
+#define LEAN_EXTRA(x)
+#endif
+static const char *const LEAN_PICK_CFG[] = {"auto", "slim", "full" LEAN_EXTRA("ultra") LEAN_EXTRA("ultra_plus")};
+static const char *const LEAN_PICK_NAME[] = {"Auto", "Slim", "Full" LEAN_EXTRA("Ultra") LEAN_EXTRA("Ultra+")};
+static const char *const LEAN_PICK_MSG[] = {"  Adapt GPU load to game frame times", "  Always slim: faster, fewer light fixes",
+                                            "  Always full: every pass, slower" LEAN_EXTRA("  Ultra supports adaptive Low")
+                                            LEAN_EXTRA("  Ultra+ reuses slow motion predictions")};
+#undef LEAN_EXTRA
+enum { LEAN_PICK_COUNT = sizeof LEAN_PICK_CFG / sizeof *LEAN_PICK_CFG };
 static struct { char raw[16]; int pick, has; } g_lean_cfg;   /* as the file has it; pick -1: not a known value */
 #endif
+#ifdef FSR_SHARP
+/* FSR's filter has independent defaults. Legacy nitidez belongs to MihawkGen. */
+enum { SH_LEVEL, SH_ADAPT, SH_HUD, SH_HDR, SH_GHOST, SH_EDGES, SH_NIGHT, SH_COUNT };
+static int g_fixes_paused, g_night_paused;
+static int g_sharp[SH_COUNT];
+static const struct {
+  const char *key, *label, *values[4], *names[4];
+  int count, initial;
+} SH_ROWS[SH_COUNT] = {
+  {"fsr_sharp", "Sharpening", {"off","low","medium","high"}, {"Off","Low","Medium","High"}, 4, 0},
+  {"fsr_sharp_adaptive", "Adaptive sharpening", {"0","1"}, {"Off","On"}, 2, 1},
+  {"fsr_sharp_hud", "Protect HUD", {"0","1"}, {"Off","On"}, 2, 1},
+  {"fsr_sharp_hdr", "HDR strength", {"25","50","75","100"}, {"25%","50%","75%","100%"}, 4, 1},
+  {"fsr_ghost", "Anti-ghosting", {"off","auto","on"}, {"Off","Auto","On"}, 3, 0},
+  {"fsr_edges", "Edge stability", {"off","auto","on"}, {"Off","Auto","On"}, 3, 0},
+  {"fsr_night", "Night lighting", {"off","auto","on"}, {"Off","Auto","On"}, 3, 0}
+};
+static int fsr_paused(int i) { return g_fixes_paused || (i == SH_NIGHT && g_night_paused); }
+#ifdef FSR_PROFILES
+/* Derived from persisted controls, so manual overrides cannot leave a stale label. */
+static const char *const PROFILE_NAMES[] = {"Performance", "Balanced", "Quality", "Custom", "Stability"};
+/* Two slots. Store the selected launch settings, never temporary Auto overrides.
+ * One digit each: scale index, graphics, tier, queue, DRS and SH_ROWS in order. */
+enum { PERSONAL_LEN = 5 + SH_COUNT };
+static char g_personal[2][PERSONAL_LEN + 1];
+static int g_personal_slot;
+static void personal_read(const char *line) {
+  if (strncmp(line, "fsr_personal", 12) || (line[12] != '1' && line[12] != '2') || line[13] != '=') return;
+  const char *v = line + 14;
+  if (strcspn(v, "\r\n") != PERSONAL_LEN) return;
+  const int count[] = {3, 2, LEAN_PICK_COUNT, 4, 3};
+  for (int i = 0; i < PERSONAL_LEN; i++) {
+    int max = i < 5 ? count[i] : SH_ROWS[i-5].count;
+    if (v[i] < '0' || v[i] >= '0' + max) return;
+  }
+  memcpy(g_personal[line[12]-'1'], v, PERSONAL_LEN);
+}
+static void personal_store(char *v) {
+  v[0] = '0'+g_set.res; v[1] = '0'+g_set.gfx; v[2] = '0'+g_lean_pick;
+  v[3] = g_queue_auto ? '3' : g_set.fila == 3 ? '2' : g_set.fila == 2 ? '1' : '0';
+  v[4] = '0';
+#ifdef FSR_DRS
+  v[4] += g_drs_auto;
+#endif
+  for (int i = 0; i < SH_COUNT; i++) v[i+5] = '0'+g_sharp[i];
+}
+static void personal_apply(const char *v) {
+  g_set.res = v[0]-'0'; g_set.gfx = v[1]-'0'; g_lean_pick = v[2]-'0';
+  g_lean_menu_owed = 1;
+  g_queue_auto = v[3] == '3';
+  g_set.fila = v[3] == '0' ? 0 : v[3] == '1' ? 2 : 3;
+  g_queue = (struct fsr_queue_policy){0};
+#ifdef FSR_DRS
+  g_drs_auto = v[4]-'0';
+#endif
+  for (int i = 0; i < SH_COUNT; i++) g_sharp[i] = v[i+5]-'0';
+  g_sharp_shed = 0;
+}
+static const int PROFILE_LOAD[] = {1, 0, 2};
+static int fsr_profile(void) {
+  if (g_set.res == 0 && !g_set.gfx && g_lean_pick == 3 && !g_queue_auto && g_set.fila == 3 &&
+#ifdef FSR_DRS
+      !g_drs_auto &&
+#endif
+      !g_sharp[SH_LEVEL] && !g_sharp[SH_GHOST] && !g_sharp[SH_EDGES] && !g_sharp[SH_NIGHT]) return 4;
+  for (int p = 0; p < 3; p++)
+    if (g_set.res == p && g_set.gfx == (p == 2) && g_lean_pick == PROFILE_LOAD[p] &&
+        !g_sharp[SH_LEVEL] && g_sharp[SH_GHOST] == p && g_sharp[SH_EDGES] == p && g_sharp[SH_NIGHT] == p)
+      return p;
+  return 3;
+}
+#endif
+static int fsr_fixes_auto(void) {
+  for (int i = SH_GHOST; i < SH_COUNT; i++) if (g_sharp[i] == 1) return 1;
+  return 0;
+}
+static void sharp_read(const char *l) {
+  for (int i = 0; i < SH_COUNT; i++) {
+    size_t n = strlen(SH_ROWS[i].key);
+    if (strncmp(l, SH_ROWS[i].key, n) || l[n] != '=') continue;
+    const char *v = l + n + 1;
+    size_t len = strcspn(v, "\r\n");
+    g_sharp[i] = SH_ROWS[i].initial;
+    for (int j = 0; j < SH_ROWS[i].count; j++)
+      if (len == strlen(SH_ROWS[i].values[j]) && !strncmp(v, SH_ROWS[i].values[j], len)) g_sharp[i] = j;
+    return;
+  }
+}
+#endif
 static void fsr_cfg_seen(const char *l) {
+#ifdef FSR_SHARP
+  sharp_read(l);
+#endif
   int v;
   if (!strncmp(l, "modo=", 5)) {
     size_t n = strcspn(l + 5, "\r\n"); if (n >= sizeof g_fsr_cfg.modo) n = sizeof g_fsr_cfg.modo - 1;
@@ -194,7 +324,7 @@ static void fsr_cfg_seen(const char *l) {
   if (!strncmp(l, "fsr_lean=", 9)) {
     size_t n = strcspn(l + 9, "\r\n");
     g_lean_cfg.has = 1; g_lean_cfg.pick = -1;
-    for (int i = 0; i < 3; i++) if (n == strlen(LEAN_PICK_CFG[i]) && !strncmp(l + 9, LEAN_PICK_CFG[i], n)) g_lean_cfg.pick = i;
+    for (int i = 0; i < LEAN_PICK_COUNT; i++) if (n == strlen(LEAN_PICK_CFG[i]) && !strncmp(l + 9, LEAN_PICK_CFG[i], n)) g_lean_cfg.pick = i;
     if (n >= sizeof g_lean_cfg.raw) n = sizeof g_lean_cfg.raw - 1;
     memcpy(g_lean_cfg.raw, l + 9, n); g_lean_cfg.raw[n] = 0;
   }
@@ -207,7 +337,7 @@ static void fsr_cfg_pin(void) {   /* the end of settings_load: what the file ask
   if (g_fsr_cfg.has_preset && g_fsr_cfg.preset != PRESET_FSR)
     FSR_CFG_NOTE("config: preset %d is not supported by the FSR build, using %d (FSR 3)", g_fsr_cfg.preset, PRESET_FSR);
 #ifdef FSR_RES_TOGGLE
-  int res = g_fsr_cfg.has_res && (g_fsr_cfg.res == 50 || g_fsr_cfg.res == 60) ? g_fsr_cfg.res : 60;
+  int res = g_fsr_cfg.has_res && (g_fsr_cfg.res == 50 || g_fsr_cfg.res == 55 || g_fsr_cfg.res == 60) ? g_fsr_cfg.res : 60;
   if (g_fsr_cfg.has_res && g_fsr_cfg.res != res)
     FSR_CFG_NOTE("config: res_pct %d is not supported by the FSR build, using %d", g_fsr_cfg.res, res);
 #else
@@ -227,13 +357,28 @@ static void fsr_cfg_pin(void) {   /* the end of settings_load: what the file ask
 #else
   for (int i = 0; i < NRES; i++) if (RES_VAL[i] == FSR_RES_PCT) g_set.res = i;
 #endif
-  (void)SHARP_NAME;                                    /* the sharpness is not shown: RCAS runs in MihawkGen's list only */
+  (void)SHARP_NAME;   /* MihawkGen only */
 }
 #endif
 static void settings_load(void) {
   FILE *c = fopen(CFG_PATH, "r"); int have_preset = 0;
 #ifdef LPZ_FSR
   g_fps_style = FPS_COMPACT;
+#ifdef FSR_PROFILES
+  memset(g_personal, 0, sizeof g_personal);
+  g_personal_slot = 0;
+#endif
+#ifdef FSR_LEAN
+  g_queue_auto = 0;
+#ifdef FSR_DRS
+  g_drs_auto = 0;
+#endif
+  g_queue = (struct fsr_queue_policy){0};
+#endif
+#ifdef FSR_SHARP
+  g_fixes_paused = g_night_paused = 0;
+  for (int i = 0; i < SH_COUNT; i++) g_sharp[i] = SH_ROWS[i].initial;
+#endif
 #endif
   if (c) {
     char l[128]; int v;
@@ -259,15 +404,35 @@ static void settings_load(void) {
       if (!strncmp(l, "fps_style=", 10)) {
         const char *value = l + 10;
         g_fps_style = strcspn(value, "\r\n") == 4 && !strncmp(value, "full", 4) ? FPS_FULL : FPS_COMPACT;
+#ifdef FSR_LEAN
+        if (strcspn(value, "\r\n") == 5 && !strncmp(value, "stats", 5)) g_fps_style = FPS_STATS;
+        if (strcspn(value, "\r\n") == 5 && !strncmp(value, "graph", 5)) g_fps_style = FPS_GRAPH;
+        if (strcspn(value, "\r\n") == 4 && !strncmp(value, "slim", 4)) g_fps_style = FPS_SLIM;
+#endif
       }
+#ifdef FSR_LEAN
+#ifdef FSR_DRS
+      if (!strncmp(l, "fsr_drs=", 8)) {
+        size_t len = strcspn(l + 8, "\r\n");
+        g_drs_auto = len == 6 && !strncmp(l+8, "auto50", 6) ? 2 : len == 4 && !strncmp(l+8, "auto", 4);
+      }
+#endif
+      if (cfg_int(l, "fsr_queue_auto", &v)) g_queue_auto = v == 1;
+#endif
+#ifdef FSR_PROFILES
+      personal_read(l);
+#endif
       fsr_cfg_seen(l);
 #endif
     }
     fclose(c);
   }
-#ifdef LPZ_FSR      /* FSR 3 at 60%, whatever the file says (above); have_preset only matters to upstream's guess */
+#ifdef LPZ_FSR      /* FSR 3 at a supported resolution (above); have_preset only matters to upstream's guess */
   (void)have_preset;
   fsr_cfg_pin();
+#ifdef FSR_LEAN
+  if (g_queue_auto) g_set.fila = 3;   /* stable fallback for older builds and FG off */
+#endif
 #else
   if (!g_has_lsfg && g_set.modo != 0 && g_set.modo != 7 && !MODO_IS_FSR(g_set.modo)) { g_set.modo = 7; if (PRESETS[g_set.preset].lsfg) g_set.preset = 1; }   /* without Lossless: MihawkGen + Guard */
   if (!g_has_lsfg && PRESETS[g_set.preset].lsfg) g_set.preset = 1;
@@ -287,10 +452,23 @@ static void settings_save(void) {
     fprintf(c, "frame_gen=%d\npreset=%d\nmodo=%s\nres_pct=%d\ngraficos_nativos=%d\nnitidez=%d\nfila_max=%d\nfps_na_tela=%d\natalho_menu=%d\natalho_fg=%d\nfluxo=%d\nlista_ib=%d\nvg_etapa=%d\nhdr=%d\n",
             g_set.fg, g_set.preset, MODO_CFG[g_modo_saved], RES_VAL[g_set.res], g_set.gfx, g_set.sharp, g_set.fila, g_set.fps, g_set.c_menu, g_set.c_fg, g_fluxo_saved, g_ib, g_vg_stage, g_hdr_fg);
 #ifdef LPZ_FSR
-    fprintf(c, "fps_style=%s\n", g_fps_style == FPS_FULL ? "full" : "compact");
+#ifdef FSR_SHARP
+#ifdef FSR_PROFILES
+    for (int i = 0; i < 2; i++) if (*g_personal[i]) fprintf(c, "fsr_personal%d=%s\n", i+1, g_personal[i]);
+#endif
+    for (int i = 0; i < SH_COUNT; i++) fprintf(c, "%s=%s\n", SH_ROWS[i].key, SH_ROWS[i].values[g_sharp[i]]);
+#endif
+    fprintf(c, "fps_style=%s\n",
+#ifdef FSR_LEAN
+            g_fps_style == FPS_SLIM ? "slim" : g_fps_style == FPS_GRAPH ? "graph" : g_fps_style == FPS_STATS ? "stats" :
+#endif
+            g_fps_style == FPS_FULL ? "full" : "compact");
 #endif
 #if defined(LPZ_FSR) && defined(FSR_LEAN)
-    fprintf(c, "fsr_lean=%s\n", LEAN_PICK_CFG[g_lean_pick]);
+#ifdef FSR_DRS
+    fprintf(c, "fsr_drs=%s\n", g_drs_auto == 2 ? "auto50" : g_drs_auto ? "auto" : "off");
+#endif
+    fprintf(c, "fsr_lean=%s\nfsr_queue_auto=%d\n", LEAN_PICK_CFG[g_lean_pick], g_queue_auto);
 #endif
     fclose(c);
   }
@@ -305,6 +483,9 @@ static void fsr_cfg_report(FILE *f) {   /* right after settings_load: each corre
 
 /* ---- menu text (UTF-8 in the code, Latin-1 on the display) */
 static uint8_t g_ui[MH_UI_BYTES];
+#if defined(LPZ_FSR) && defined(FSR_LEAN) && defined(FSR_SHARP)
+static int g_filter_desired;   /* skip both filter passes when all four controls are inactive */
+#endif
 static void ui_line(int row, int style, const char *utf8) {
   uint8_t *t = g_ui + 64 + row * MH_UI_COLS; int c = 0;
   memset(t, ' ', MH_UI_COLS);
@@ -335,12 +516,32 @@ static int g_hdr;   /* main.c's: the display buffers are HDR (2:10:10:10, PQ). T
                      * reads it in UI word 2 (reserved in menu.comp) and maps its white to 203 cd/m2 there */
 #endif
 /* two pages: 0 = main (presets), 1 = advanced */
-enum { IT_FG, IT_PRESET, IT_FPS, IT_ADV, IT_CLOSE, NMAIN };
-enum { AV_MODO, AV_FLUXO, AV_RES,
-#if defined(LPZ_FSR) && defined(FSR_LEAN)
-       AV_LEAN,   /* FSR_LEAN=1: GPU load, Auto / Slim / Full */
+enum { IT_FG,
+#ifdef FSR_PROFILES
+       IT_PROFILE,
 #endif
-       AV_GFX, AV_SHARP, AV_FILA, AV_CMENU, AV_CFG, AV_BACK, NADV };
+       IT_PRESET,
+#if defined(LPZ_FSR) && defined(FSR_SHARP)
+       IT_GHOST, IT_EDGES, IT_NIGHT,
+#endif
+       IT_FPS,
+#if defined(LPZ_FSR) && defined(FSR_LEAN)
+       IT_BENCH,
+#endif
+       IT_ADV, IT_CLOSE, NMAIN };
+enum { AV_MODO, AV_FLUXO,
+#ifdef FSR_DRS
+       AV_DRS,
+#endif
+       AV_RES,
+#if defined(LPZ_FSR) && defined(FSR_LEAN)
+       AV_LEAN,   /* FSR_LEAN=1: GPU load */
+#endif
+       AV_GFX, AV_SHARP,
+#if defined(LPZ_FSR) && defined(FSR_SHARP)
+       AV_ADAPT, AV_PROTECT, AV_HDR_SHARP,
+#endif
+       AV_FILA, AV_CMENU, AV_CFG, AV_BACK, NADV };
 static int g_menu_open, g_sel, g_page;
 static char g_msg[64];
 
@@ -349,33 +550,114 @@ static void ui_build(void) {
   *(uint32_t *)g_ui = g_menu_open ? 1u : 0u;
 #ifdef LPZ_FSR
   ((uint32_t *)g_ui)[2] = g_hdr ? 1u : 0u;
+#ifdef FSR_SHARP
+  uint32_t opts = g_sharp[SH_LEVEL] | (g_sharp[SH_ADAPT] << 2) | (g_sharp[SH_HUD] << 3) | (g_sharp[SH_HDR] << 4);
+  for (int i = SH_GHOST; i < SH_COUNT; i++)
+    if (g_sharp[i] == 2 || (g_sharp[i] == 1 && !fsr_paused(i))) opts |= 64u << (i - SH_GHOST);
+  /* Keep the two passes paired across a live Auto change, even while all three corrections are paused. */
+  ((uint32_t *)g_ui)[3] = opts | (fsr_fixes_auto() ? 512u : 0u);
+#ifdef FSR_LEAN
+  /* Manual Ultra keeps only adaptive Low and preserves saved preferences.
+   * Automatic Ultra respects explicitly enabled filters and sharpening. */
+  if (fsr_ultra()) {
+    if (g_lean_pick) {
+      opts = g_sharp[SH_LEVEL] == 1 && g_sharp[SH_ADAPT] ? opts & 63u : 0;
+      ((uint32_t *)g_ui)[3] = opts;
+    }
+    else if (g_sharp_shed && g_sharp[SH_ADAPT]) {
+      opts &= ~3u;
+      ((uint32_t *)g_ui)[3] &= ~3u;
+    }
+    ((uint32_t *)g_ui)[3] |= 1024u;
+  }
+  if (fsr_plus()) ((uint32_t *)g_ui)[3] |= 4096u;
+  if (g_ab.phase) {
+    opts = 0;
+    ((uint32_t *)g_ui)[3] = fsr_ab_b(&g_ab) ? 5120u : 0u;
+  }
+  if (g_coarse_flow && !g_ab.phase) {
+    // Keep history and the final freshness gate running during absent inputs.
+    ((uint32_t *)g_ui)[3] |= 2048u;
+    opts = 0;
+  }
+  g_filter_desired = !(opts & (3u | 448u));
+#endif
+#endif
 #endif
   char v[64];
   ui_line(0, 5, g_page ? "  " MENU_TITLE "  >  Advanced" : "  " MENU_TITLE);
   ui_line(1, 3, "  GTA VI  ·  frame generation to 60 FPS");
   if (!g_page) {
     const struct preset *pr = &PRESETS[g_set.preset];
+#ifdef FSR_PROFILES
+    (void)pr;
+    ui_line(1, 5, "  PERFORMANCE                         FSR 3");
+    ui_item(2, g_sel == IT_FG, "Frame generation", g_set.fg ? "On" : "Off");
+#else
     ui_item(3, g_sel == IT_FG, "Frame generation", g_set.fg ? "On" : "Off");
+#endif
 #ifdef LPZ_FSR      /* one generator: shown, not chosen (fsr_row_live) */
+#ifdef FSR_PROFILES
+    ui_item(3, g_sel == IT_PROFILE, "Profile", PROFILE_NAMES[fsr_profile()]);
+#ifdef FSR_SOLIZ
+    ui_line(4, 5, g_soliz_live ? "  IMAGE QUALITY                 SOLIZ LITE" : "  IMAGE QUALITY                   GAME TAA");
+#else
+    ui_line(4, 5, "  IMAGE QUALITY");
+#endif
+    ui_line(8, 5, "  DIAGNOSTICS");
+#else
     ui_item(5, 0, "Generator", pr->name);
+#endif
 #else
     ui_item(5, g_sel == IT_PRESET, "Preset", pr->name);
 #endif
+#if defined(LPZ_FSR) && defined(FSR_SHARP)
+    for (int i = SH_GHOST; i < SH_COUNT; i++) {
+      const char *name = g_sharp[i] == 1 ? (fsr_paused(i) ? "Auto (paused)" : "Auto (on)") : SH_ROWS[i].names[g_sharp[i]];
+#ifdef FSR_LEAN
+      if ((g_lean_pick >= 3 || g_ab.phase) && g_sharp[i]) name = g_sharp[i] == 1 ? "Auto (paused)" : "On (paused)";
+#endif
+#ifdef FSR_PROFILES
+      ui_item(5 + i - SH_GHOST,
+#else
+      ui_item(6 + i - SH_GHOST,
+#endif
+               g_sel == IT_GHOST + i - SH_GHOST, SH_ROWS[i].label, name);
+    }
+#else
     char d[64];
     snprintf(d, sizeof d, "     %s", pr->d1); ui_line(6, 6, d);
     snprintf(d, sizeof d, "     %s", pr->d2); ui_line(7, 6, d);
+#endif
 #ifdef LPZ_FSR
     ui_item(9, g_sel == IT_FPS, "FPS counter", FPS_MODE_NAME[fsr_fps_mode()]);
 #else
     ui_item(9, g_sel == IT_FPS, "FPS counter", g_set.fps ? "On" : "Off");
 #endif
-    ui_action(10, g_sel == IT_ADV, "Advanced settings  >");
-    ui_action(11, g_sel == IT_CLOSE, "Save and close");
+    int row = 10;
+#if defined(LPZ_FSR) && defined(FSR_LEAN)
+    if (g_ab.phase) snprintf(v, sizeof v, "A/B %s %u/4", fsr_ab_b(&g_ab) ? "Ultra+" : "Slim", g_ab.phase);
+    else if (g_ab.complete) snprintf(v, sizeof v, "A/B %.1f vs %.1f",
+           1000*g_ab.leg[0].n/g_ab.leg[0].elapsed, 1000*g_ab.leg[1].n/g_ab.leg[1].elapsed);
+    else if (g_bench.running) snprintf(v, sizeof v, "Stop (%u/60 s)", (unsigned)(g_bench.elapsed / 1000));
+    else if (g_bench.done) snprintf(v, sizeof v, "%.1f / %.1f low", 1000.0 * g_bench.n / g_bench.elapsed, g_bench.low);
+    else snprintf(v, sizeof v, "Start 60 s");
+    ui_item(row++, g_sel == IT_BENCH, "Benchmark", v);
+#endif
+    ui_action(row++, g_sel == IT_ADV, "Advanced settings  >");
+    ui_action(row, g_sel == IT_CLOSE, "Save and close");
   } else {
-#ifdef LPZ_FSR      /* FSR 3 at 60% only: no mode, no motion detail (Lossless), no sharpness (RCAS runs in MihawkGen's list
-                     * only); the render resolution is shown, not chosen */
+#ifdef LPZ_FSR      /* FSR 3 has its own optional sharpening controls. */
     int r = 3;
-#ifdef FSR_RES_TOGGLE   /* FSR_RES_PCT=toggle: 60% or 50%, chosen here, from the game's next start */
+#ifdef FSR_DRS
+    const char *drs_label = g_drs_auto == 2 ? "Auto50" : g_drs_auto ? "Auto" : "Off";
+    if (g_drs_failed) snprintf(v, sizeof v, "%s (paused)", drs_label);
+    else if (!g_drs_auto) snprintf(v, sizeof v, "Off");
+    else if (!g_drs_available) snprintf(v, sizeof v, "%s (fixed)", drs_label);
+    else snprintf(v, sizeof v, "%s (%d%%)", drs_label, g_drs_live);
+    ui_item(2, g_sel == AV_DRS, "Dynamic resolution", v);
+#endif
+#ifdef FSR_RES_TOGGLE   /* FSR_RES_PCT=toggle: 50%, 55% or 60%, chosen here, from the game's next start */
 #ifdef FSR_LPZ13   /* VI-Patch's 1080p set this start's 50%: said; another value is boot3's only where it comes first */
     snprintf(v, sizeof v, "%d%%%s", RES_VAL[g_set.res], g_set.res != g_res_boot ? " (next start)" : g_res_vi ? " (VI-Patch)" : "");
 #else
@@ -386,16 +668,40 @@ static void ui_build(void) {
     ui_item(r++, 0, "Render resolution", FSR_RES_STR(FSR_RES_PCT) "% (fixed)");
 #endif
 #ifdef FSR_LEAN   /* auto says which list it runs now; slim and full are what runs */
+#ifdef FSR_SHARP
+    if (g_ab.phase) snprintf(v, sizeof v, "%s", fsr_ab_b(&g_ab) ? "A/B (Ultra+)" : "A/B (Slim)");
+    else if (!g_lean_pick && fsr_ultra()) snprintf(v, sizeof v, "%s", fsr_plus() ? "Auto (ultra+)" : "Auto (ultra)");
+    else
+#endif
     if (!g_lean_pick && g_lean_live_shown >= 0) snprintf(v, sizeof v, "Auto (%s)", g_lean_live_shown ? "slim" : "full");
     else snprintf(v, sizeof v, "%s", LEAN_PICK_NAME[g_lean_pick]);
     ui_item(r++, g_sel == AV_LEAN, "GPU load", v);
 #endif
     snprintf(v, sizeof v, "%s%s", g_set.gfx ? "Native" : "Performance", g_set.gfx != g_gfx_boot ? " (restart)" : "");
     ui_item(r++, g_sel == AV_GFX, "Graphics", v);
-    ui_item(r++, g_sel == AV_FILA, "Latency vs smoothness", g_set.fila == 3 ? "Smoother" : g_set.fila ? "Lower lag" : "Unlimited");
+#ifdef FSR_SHARP
+    for (int i = 0; i < SH_GHOST; i++) {
+      const char *name = SH_ROWS[i].names[g_sharp[i]];
+#ifdef FSR_LEAN
+      if (fsr_ultra() && i == SH_LEVEL && g_sharp[i]) {
+        uint32_t live = ((uint32_t *)g_ui)[3];
+        if (!(live & 3u)) { snprintf(v, sizeof v, "%s (paused)", name); name = v; }
+        else if ((live & 4u) && !(live & 448u)) { snprintf(v, sizeof v, "%s (lite)", name); name = v; }
+      }
+#endif
+      ui_item(r++, g_sel == AV_SHARP + i, SH_ROWS[i].label, name);
+    }
+#endif
+#ifdef FSR_LEAN
+    if (g_queue_auto) {
+      snprintf(v, sizeof v, "Auto (%d)", fsr_live_limit());
+      ui_item(r++, g_sel == AV_FILA, "Latency vs smoothness", v);
+    } else
+#endif
+    { ui_item(r++, g_sel == AV_FILA, "Latency vs smoothness", g_set.fila == 3 ? "Smoother" : g_set.fila ? "Lower lag" : "Unlimited"); }
     ui_item(r++, g_sel == AV_CMENU, "Menu shortcut", COMBOS[g_set.c_menu].name);
     ui_item(r++, g_sel == AV_CFG, "On/off shortcut", COMBOS[g_set.c_fg].name);
-    ui_action(r + 1, g_sel == AV_BACK, "<  Back");
+    ui_action(r >= 12 ? r : r + 1, g_sel == AV_BACK, "<  Back");
 #else
     ui_item(3, g_sel == AV_MODO, "Mode", MODO_NAME[g_set.modo]);
     int r = 4;
@@ -422,14 +728,107 @@ static void ui_build(void) {
 #else
   snprintf(v, sizeof v, "  Quick on/off: %s", COMBOS[g_set.c_fg].name);
 #endif
+#if defined(LPZ_FSR) && defined(FSR_SHARP) && defined(FSR_LEAN)
+  ui_line(g_page ? 1 : 13, 3, v);   /* Advanced needs row 13 for Back. */
+#else
   ui_line(13, 3, v);
+#endif
+#if defined(FSR_SOLIZ) && defined(FSR_PROFILES) && defined(FSR_DRS)
+  if (g_page && (g_sel == AV_RES || g_sel == AV_DRS)) {
+    int pct = RES_VAL[g_res_boot];
+#ifdef FSR_DRS
+    if (g_drs_live) pct = g_drs_live;
+#endif
+    if (g_soliz_live) snprintf(v, sizeof v, "  SOLIZ Lite  1080p to 1440p");
+    else snprintf(v, sizeof v, "  Game TAA  %dp  /  SOLIZ Lite inactive", 2160 * pct / 100);
+    ui_line(1, 3, v);
+  }
+#endif
   ui_line(14, 3, "  D-pad: select and change  ·  O: close");
-  ui_line(15, 4, g_msg[0] ? g_msg : "");
+#if defined(LPZ_FSR) && defined(FSR_LEAN)
+  if (!g_page && g_sel == IT_FPS) {
+    snprintf(v, sizeof v, "  Last sample - %s", fsr_health_name(g_health));
+    ui_line(13, 3, v);
+#ifdef FSR_PROF
+    if (g_prof_count) snprintf(v, sizeof v, "  Square: profile   Pass %u %.2f ms", g_prof_pass, g_prof_ms);
+    else snprintf(v, sizeof v, "  Square: profile 200 GPU lists");
+    ui_line(14, 3, v);
+#endif
+  }
+#endif
+#if defined(LPZ_FSR) && defined(FSR_LEAN) && defined(FSR_RES_TOGGLE)
+#ifdef FSR_PROFILES
+  if (g_page && g_sel == AV_LEAN) {
+    snprintf(v, sizeof v, "  Auto budget %.1f ms per FG list", g_budget10 / 10.0);
+    ui_line(1, 3, v);
+  }
+  if (!g_page && g_sel == IT_BENCH) {
+    if (g_ab.phase) ui_line(13, 3, "  Triangle: stop A/B and restore settings");
+    else if (g_ab.complete) {
+      if (g_ab.leg[0].gpu_n && g_ab.leg[1].gpu_n) {
+        snprintf(v, sizeof v, "  GPU %.2f / %.2f ms per FG list",
+                 g_ab.leg[0].gpu_sum/g_ab.leg[0].gpu_n, g_ab.leg[1].gpu_sum/g_ab.leg[1].gpu_n);
+        ui_line(1, 3, v);
+      }
+      snprintf(v, sizeof v, "  Late %.1f / %.1f%%   uneven %.1f / %.1f%%",
+               100.0*g_ab.leg[0].late/g_ab.leg[0].n, 100.0*g_ab.leg[1].late/g_ab.leg[1].n,
+               100.0*g_ab.leg[0].uneven/g_ab.leg[0].n, 100.0*g_ab.leg[1].uneven/g_ab.leg[1].n);
+      ui_line(13, 3, v);
+      ui_line(14, 3, "  Slim / Ultra+   Triangle: repeat A/B");
+    } else if (!g_bench.running && !g_bench.done)
+      ui_line(13, 3, "  X: 60 s   Triangle: Slim vs Ultra+");
+  }
+  if (!g_page && g_sel == IT_PROFILE) {
+    snprintf(v, sizeof v, "  X slot %d%s   Square save   Tri load", g_personal_slot+1, *g_personal[g_personal_slot] ? "" : " empty");
+    ui_line(13, 3, v);
+  }
+#endif
+  if (!g_page && g_sel == IT_BENCH && g_bench.done && !g_bench.mixed) {
+#ifdef FSR_PROFILES
+    enum fsr_tuning tune = fsr_tune(&g_bench);
+    if (tune > TUNE_KEEP && g_set.res == g_res_boot && g_set.gfx == g_gfx_boot)
+      ui_line(14, 3, tune == TUNE_LIGHT ? "  Square: Ultra, filters off, Smoother" :
+                     tune == TUNE_AUTO ? "  Square: Auto GPU, Low max, Auto fixes" : "  Square: use Smoother queue");
+#endif
+    if (g_bench_detail || !g_compare.available) {
+      snprintf(v, sizeof v, "  0.1%% low %.1f   GPU peak %.2f ms", g_bench.low01, g_bench.gpu_peak);
+      ui_line(1, 3, v);
+    }
+    if (!g_bench_detail && g_compare.available) {
+      snprintf(v, sizeof v, "  Prev %+.1f FPS  low %+.1f  uneven %+.1fpp",
+               g_compare.delta.fps, g_compare.delta.low, g_compare.delta.uneven);
+      ui_line(1, 3, v);
+    }
+    if (g_set.res == g_res_boot && g_set.gfx == g_gfx_boot) {
+      ui_line(13, 3, fsr_advice(&g_bench));
+      if (g_bench_detail) {
+        snprintf(v, sizeof v, "  FG kept %u/%u   50ms+ %u", g_bench.accepted, g_bench.lists, g_bench.spikes);
+        ui_line(13, 3, v);
+      }
+    }
+  }
+  int hint = fsr_scale_hint(&g_bench, RES_VAL[g_res_boot]);
+#ifdef FSR_DRS
+  if (g_drs_live && g_drs_live != RES_VAL[g_res_boot]) hint = 0;
+#endif
+  if (hint && !g_page && g_sel == IT_BENCH && g_set.res == g_res_boot && g_set.gfx == g_gfx_boot) {
+    snprintf(v, sizeof v, "  Try %d%% render at the next game start", hint);
+    ui_line(15, 4, v);
+  } else
+#endif
+  { ui_line(15, 4, g_msg[0] ? g_msg : ""); }
+#if defined(LPZ_FSR) && defined(FSR_LEAN) && defined(FSR_RES_TOGGLE)
+  if (!g_page && g_sel == IT_BENCH && g_bench.done && !g_bench.mixed && (!hint || g_bench_detail) && !g_msg[0])
+    ui_line(15, 3, "  Left/right: details   X: repeat");
+#endif
 }
 
 #if defined(LPZ_FSR) && defined(FSR_FG_WAIT)
 static int fsr_fg_held(pid_t pid);   /* FSR_WAIT=1: the FSR sequence runs and the copy of the game's vectors is not armed (tools/fsr/gateinject.h) */
 #endif
+static int apply_queue_limit(pid_t pid, int32_t limit) {
+  return kernel_proc_copyin(pid, &limit, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, fila_max), 4);
+}
 /* applies in the game what takes effect at once */
 static void apply_live(pid_t pid) {
   /* menu open: frame gen paused (the previous frame is not touched -> the menu does not flicker); resumes on closing */
@@ -440,8 +839,12 @@ static void apply_live(pid_t pid) {
   kernel_proc_copyin(pid, &fg, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, fg_on), 4);
   kernel_proc_copyin(pid, &c1, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, mask_c1), 4);
   kernel_proc_copyin(pid, &c2, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, mask_c2), 4);
-  int32_t fila = g_set.fila;
-  kernel_proc_copyin(pid, &fila, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, fila_max), 4);
+#if defined(LPZ_FSR) && defined(FSR_LEAN)
+  if (!g_set.fg) g_queue = (struct fsr_queue_policy){0};
+  apply_queue_limit(pid, fsr_live_limit());
+#else
+  apply_queue_limit(pid, g_set.fila);
+#endif
   float sc = SHARP_VAL[g_set.sharp] < 0 ? 0.0f : exp2f(-SHARP_VAL[g_set.sharp]);
   kernel_proc_copyin(pid, &sc, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, rc_scale), 4);
   uint32_t mo = (uint32_t)g_menu_open;
@@ -466,30 +869,34 @@ static int g_menu_defer, g_menu_owed;                  /* owed: 1 settings_save,
 #define settings_save() (g_menu_defer ? (void)(g_menu_owed |= 1) : settings_save())
 #define notify(m) (g_menu_defer ? (void)(g_menu_owed |= 2) : notify(m))
 /* The rows the FSR build lets the cursor reach: on the main page not the preset (FSR 3 is the only one), on the
- * advanced page not the mode (FSR 3 only), the motion detail (Lossless), the render resolution (60% only, shown) and
- * the sharpness (RCAS runs in MihawkGen's list only). */
+ * advanced page not the mode (FSR 3 only), the motion detail (Lossless), the render resolution in fixed builds and
+ * the legacy sharpness when the FSR filter is absent. */
 static int fsr_row_live(int page, int i) {
   if (!page) return i != IT_PRESET;
+#ifndef FSR_SHARP
+  if (i == AV_SHARP) return 0;
+#endif
 #ifdef FSR_RES_TOGGLE   /* FSR_RES_PCT=toggle: the render resolution can be changed */
-  return i != AV_MODO && i != AV_FLUXO && i != AV_SHARP;
+  return i != AV_MODO && i != AV_FLUXO;
 #else
-  return i != AV_MODO && i != AV_FLUXO && i != AV_RES && i != AV_SHARP;
+  return i != AV_MODO && i != AV_FLUXO && i != AV_RES;
 #endif
 }
 #ifdef FSR_RES_TOGGLE
-/* FSR_RES_PCT=toggle: the render resolution row flips between 60% and 50%; the file is written at once (deferred inside a
+/* FSR_RES_PCT=toggle: the render resolution row cycles through 50%, 55% and 60%; the file is written at once (deferred inside a
  * watch) and a toast says when it applies. Against g_res_boot, what the game renders at now (tools/fsr/resinject.h). */
-static int fsr_res_index(int pct) { for (int i = 0; i < NRES; i++) if (RES_VAL[i] == pct) return i; return 2; }
 static const char *fsr_res_toast(void) {
-  int now = g_set.res == g_res_boot, fifty = RES_VAL[g_set.res] == 50;
-#ifdef FSR_LPZ13   /* VI-Patch's 1080p made this start 50%: at the next start it may come before boot3 again (resseq.h) */
-  if (g_res_vi && !now) return FG_NAME ": render resolution 60% from the next game start, unless VI-Patch's 1080p sets 50% first";
+  static char text[160];
+  const char *when = g_set.res == g_res_boot ? " (as now)" : " from the next game start";
+#ifdef FSR_LPZ13
+  if (g_res_vi && g_set.res != g_res_boot) when = " from the next game start, unless VI-Patch's 1080p sets 50% first";
 #endif
-  return now ? (fifty ? FG_NAME ": render resolution 50% (as now)" : FG_NAME ": render resolution 60% (as now)")
-             : (fifty ? FG_NAME ": render resolution 50% from the next game start" : FG_NAME ": render resolution 60% from the next game start");
+  snprintf(text, sizeof text, FG_NAME ": render resolution %d%%%s", RES_VAL[g_set.res], when);
+  return text;
 }
-static void fsr_res_flip(void) {
-  g_set.res = fsr_res_index(RES_VAL[g_set.res] == 50 ? 60 : 50);
+static void fsr_res_flip(int d) {
+  /* The first three entries of RES_VAL are the supported FSR sizes. */
+  g_set.res = (g_set.res + 3 + d) % 3;
 #ifdef FSR_LPZ13
   if (g_set.res != g_res_boot && g_res_vi) snprintf(g_msg, sizeof g_msg, "  VI-Patch's 1080p may keep 50%%");
   else
@@ -507,8 +914,132 @@ static int fsr_row_step(int page, int i, int d) {   /* the next row the cursor m
   return i;
 }
 static void fsr_menu_change(int d, uint32_t pressed) {   /* left, right or X on the selected row; the preset stays FSR 3 */
+#ifdef FSR_LEAN
+#ifdef FSR_PROFILES
+  if (g_ab.phase && (g_page ? g_sel != AV_BACK : g_sel != IT_CLOSE && g_sel != IT_ADV && g_sel != IT_FPS)) {
+    g_ab = (struct fsr_ab){0};
+    g_lean_menu_owed = 1;
+    snprintf(g_msg, sizeof g_msg, "  A/B cancelled - settings restored");
+    return;
+  }
+#ifdef FSR_PROF
+  if (!g_page && g_sel == IT_FPS && (pressed & BT_SQUARE)) {
+    g_profile_request = 1;
+    snprintf(g_msg, sizeof g_msg, "  GPU profile requested - close menu");
+    return;
+  }
+#endif
+  if (!g_page && g_sel == IT_BENCH && (pressed & BT_TRI)) {
+    if (!g_set.fg || g_bench.running) {
+      snprintf(g_msg, sizeof g_msg, "  Enable FG and stop current benchmark");
+      return;
+    }
+    g_ab = (struct fsr_ab){.phase=1};
+    g_bench = (struct fsr_bench){0};
+    g_lean_menu_owed = 1;
+    snprintf(g_msg, sizeof g_msg, "  Close menu - compare 4 x 15 s");
+    return;
+  }
+#endif
+  /* Ignore a completed run's advice after manual changes to image cost. */
+  int affects_cost = g_page ? (g_sel == AV_LEAN || g_sel == AV_FILA) : 0;
+#ifdef FSR_SHARP
+  affects_cost |= g_page ? (g_sel >= AV_SHARP && g_sel <= AV_HDR_SHARP) :
+                           (g_sel >= IT_GHOST && g_sel <= IT_NIGHT);
+#endif
+#ifdef FSR_PROFILES
+  if (!g_page && g_sel == IT_BENCH && (pressed & BT_SQUARE)) {
+    enum fsr_tuning tune = fsr_tune(&g_bench);
+    if (tune <= TUNE_KEEP || g_set.res != g_res_boot || g_set.gfx != g_gfx_boot) {
+      snprintf(g_msg, sizeof g_msg, "%s", tune == TUNE_KEEP ? "  Keep current settings" : "  Need a complete run on current settings");
+      return;
+    }
+    g_queue_auto = 0; g_set.fila = 3; g_queue = (struct fsr_queue_policy){0};
+    if (tune != TUNE_QUEUE) {
+      g_lean_pick = tune == TUNE_LIGHT ? 3 : 0;
+      g_lean_menu_owed = 1;
+      if (tune == TUNE_LIGHT) g_sharp[SH_LEVEL] = 0;
+      else if (g_sharp[SH_LEVEL]) { g_sharp[SH_LEVEL] = 1; g_sharp[SH_ADAPT] = 1; }
+      for (int i = SH_GHOST; i < SH_COUNT; i++)
+        g_sharp[i] = tune == TUNE_AUTO && g_sharp[i] ? 1 : 0;
+    }
+    g_bench.mixed = 1;
+    settings_save();
+    snprintf(g_msg, sizeof g_msg, "  Applied - repeat benchmark to compare");
+    return;
+  }
+  if (!g_page && g_sel == IT_PROFILE) {
+    if (pressed & BT_CROSS) { g_personal_slot ^= 1; return; }
+    if (pressed & BT_SQUARE) {
+      personal_store(g_personal[g_personal_slot]);
+      settings_save();
+      snprintf(g_msg, sizeof g_msg, "  Stored personal profile %d", g_personal_slot+1);
+      return;
+    }
+    if (pressed & BT_TRI) {
+      if (!*g_personal[g_personal_slot]) { snprintf(g_msg, sizeof g_msg, "  Empty slot"); return; }
+      personal_apply(g_personal[g_personal_slot]);
+      if (g_bench.running || g_bench.done) g_bench.mixed = 1;
+      settings_save();
+      snprintf(g_msg, sizeof g_msg, "  Loaded profile %d%s", g_personal_slot+1,
+               g_set.res != g_res_boot || g_set.gfx != g_gfx_boot ? " - restart game" : "");
+      return;
+    }
+    affects_cost = 1;
+  }
+#endif
+  if (affects_cost && (g_bench.running || g_bench.done)) g_bench.mixed = 1;
+#endif
   if (!g_page) switch (g_sel) {
   case IT_FG: g_set.fg = !g_set.fg; break;
+#ifdef FSR_PROFILES
+  case IT_PROFILE: {
+    int p = fsr_profile();
+    // Stable order for the original three presets and the fourth, Stability.
+    p = p == 3 ? (d > 0 ? 0 : 3) : ((p == 4 ? 3 : p) + 4 + d) % 4;
+    if (p == 3) {
+      g_queue_auto = 0; g_set.fila = 3; g_queue = (struct fsr_queue_policy){0};
+#ifdef FSR_DRS
+      g_drs_auto = 0;
+#endif
+    }
+    g_set.res = p == 3 ? 0 : p;
+    g_set.gfx = p == 2;
+    g_lean_pick = p == 3 ? 3 : PROFILE_LOAD[p];
+    g_lean_menu_owed = 1;
+    g_sharp[SH_LEVEL] = 0;
+    for (int i = SH_GHOST; i < SH_COUNT; i++) g_sharp[i] = p == 3 ? 0 : p;
+    snprintf(g_msg, sizeof g_msg, "  %d%% / %s%s", RES_VAL[g_set.res], LEAN_PICK_NAME[g_lean_pick],
+             g_set.res != g_res_boot || g_set.gfx != g_gfx_boot ? " - restart game" : "");
+    settings_save();
+    break;
+  }
+#endif
+#ifdef FSR_LEAN
+  case IT_BENCH:
+    if (pressed & (BT_LEFT | BT_RIGHT)) g_bench_detail ^= 1;
+    if (pressed & BT_CROSS) {
+      g_bench_detail = 0;
+      if (g_bench.running) { g_bench.running = 0; snprintf(g_msg, sizeof g_msg, "  Benchmark cancelled"); }
+      else if (!g_set.fg) snprintf(g_msg, sizeof g_msg, "  Enable frame generation first");
+      else {
+        g_ab = (struct fsr_ab){0};
+        memset(&g_bench, 0, sizeof g_bench);
+        g_bench.running = 1;
+        snprintf(g_msg, sizeof g_msg, "  Close menu to measure 60 s of play");
+      }
+    }
+    break;
+#endif
+#ifdef FSR_SHARP
+  case IT_GHOST: case IT_EDGES: case IT_NIGHT: {
+    int i = SH_GHOST + g_sel - IT_GHOST;
+    g_sharp[i] = (g_sharp[i] + 3 + d) % 3;
+    if (g_sharp[i] == 1) snprintf(g_msg, sizeof g_msg, "  Auto pauses under high GPU load");
+    settings_save();
+    break;
+  }
+#endif
   case IT_FPS: {
     int mode = (fsr_fps_mode() + FPS_MODE_COUNT + d) % FPS_MODE_COUNT;
     g_set.fps = mode != FPS_OFF;
@@ -519,18 +1050,53 @@ static void fsr_menu_change(int d, uint32_t pressed) {   /* left, right or X on 
   case IT_CLOSE: if (pressed & BT_CROSS) { g_menu_open = 0; settings_save(); } break;
   } else switch (g_sel) {
 #ifdef FSR_RES_TOGGLE
-  case AV_RES: fsr_res_flip(); break;
+#ifdef FSR_DRS
+  case AV_DRS:
+    g_drs_auto = (g_drs_auto + 3 + d) % 3;
+    if (g_bench.running || g_bench.done) g_bench.mixed = 1;
+    snprintf(g_msg, sizeof g_msg, "%s", g_drs_failed ? "  DRS paused until restart" :
+             !g_drs_available ? "  DRS needs a 55% or 60% LPZ start" :
+             g_drs_auto == 2 ? "  Direct to 50% - skip 55% on a 60% start" :
+             g_drs_auto ? "  Target 30 game FPS with frame gen" : "  Return to launch resolution");
+    settings_save();
+    break;
+#endif
+  case AV_RES: fsr_res_flip(d); break;
 #endif
 #ifdef FSR_LEAN   /* applied by the injector's loop within a second, the file written at once (deferred inside a watch) */
-  case AV_LEAN: g_lean_pick = (g_lean_pick + 3 + (d < 0 ? -1 : 1)) % 3; g_lean_menu_owed = 1;
+  case AV_LEAN: g_lean_pick = (g_lean_pick + LEAN_PICK_COUNT + (d < 0 ? -1 : 1)) % LEAN_PICK_COUNT; g_lean_menu_owed = 1;
     snprintf(g_msg, sizeof g_msg, "%s", LEAN_PICK_MSG[g_lean_pick]);
     settings_save();
     break;
 #endif
+#ifdef FSR_SHARP
+  case AV_SHARP: case AV_ADAPT: case AV_PROTECT: case AV_HDR_SHARP: {
+    int i = g_sel - AV_SHARP, n = SH_ROWS[i].count;
+    g_sharp[i] = (g_sharp[i] + n + d) % n;
+    if (!g_sharp[SH_LEVEL] && i != SH_LEVEL) snprintf(g_msg, sizeof g_msg, "  Applies when sharpening is enabled");
+    else if (i == SH_HDR && !g_hdr) snprintf(g_msg, sizeof g_msg, "  Applies to HDR only");
+    settings_save();
+    break;
+  }
+#endif
   case AV_GFX: g_set.gfx = !g_set.gfx;
     if (g_set.gfx != g_gfx_boot) snprintf(g_msg, sizeof g_msg, "  Graphics apply after game restart");
     break;
+#ifdef FSR_LEAN
+  case AV_FILA: {
+    /* Keep the legacy queue field numeric, even when Auto is selected. */
+    int pick = g_queue_auto ? 3 : g_set.fila == 2 ? 1 : g_set.fila == 3 ? 2 : 0;
+    pick = (pick + 4 + d) % 4;
+    g_queue_auto = pick == 3;
+    g_set.fila = pick == 0 ? 0 : pick == 1 ? 2 : 3;
+    g_queue = (struct fsr_queue_policy){0};
+    if (g_queue_auto) snprintf(g_msg, sizeof g_msg, "  Auto lowers lag during steady play");
+    settings_save();
+    break;
+  }
+#else
   case AV_FILA: g_set.fila = d > 0 ? (g_set.fila == 2 ? 3 : g_set.fila == 3 ? 0 : 2) : (g_set.fila == 3 ? 2 : g_set.fila == 2 ? 0 : 3); break;
+#endif
 #ifdef FSR_PADFIX   /* upstream's family rule (4087d8a): the on/off shortcut follows the menu's family; it moves within it */
   case AV_CMENU: g_set.c_menu = (g_set.c_menu + NCOMBOS + d) % NCOMBOS;
     if (pf_l3(g_set.c_menu)) g_set.c_fg = (COMBOS[g_set.c_menu].mask & BT_RIGHT) ? PF_NL1 + 1 : PF_NL1;
@@ -656,6 +1222,9 @@ static void menu_tick(pid_t pid, uint32_t b, uint64_t now_ms, FILE *log) {
 #else
   } else if (!g_combo_fired && g_hold_fg_ms && now_ms - g_hold_fg_ms >= 400) {
 #endif
+#ifdef FSR_PROFILES
+    if (g_ab.phase) { g_ab = (struct fsr_ab){0}; g_lean_menu_owed = 1; }
+#endif
     g_combo_fired = 1; g_set.fg = !g_set.fg; settings_save();
     changed = live = 1;
     notify(g_set.fg ? FG_NAME ": frame generation ON" : FG_NAME ": frame generation OFF");
@@ -680,6 +1249,13 @@ static void menu_tick(pid_t pid, uint32_t b, uint64_t now_ms, FILE *log) {
     if (nav & BT_DOWN) { g_sel = (g_sel + 1) % nit; if (g_page && !g_has_lsfg && g_sel == AV_FLUXO) g_sel++; changed = 1; }
 #endif
     int d = (pressed & BT_RIGHT) ? 1 : (pressed & BT_LEFT) ? -1 : (pressed & BT_CROSS) ? 1 : 0;
+#ifdef FSR_PROFILES
+    if (!g_page && ((g_sel == IT_PROFILE && (pressed & (BT_SQUARE | BT_TRI))) ||
+                    (g_sel == IT_BENCH && (pressed & (BT_SQUARE | BT_TRI))))) d = 1;
+#ifdef FSR_PROF
+    if (!g_page && g_sel == IT_FPS && (pressed & BT_SQUARE)) d = 1;
+#endif
+#endif
     if (d) {
       changed = live = 1; g_msg[0] = 0;
 #ifdef LPZ_FSR

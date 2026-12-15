@@ -96,6 +96,13 @@ void main() {
 		if (cut) ctl.w[pc.count + 2u] = ctl.w[pc.count + 2u] + 1u;
 #endif
 #ifdef GATE_MVCHECK
+		// Count accepted interpolations directly. A cut and invalid motion
+		// can occur together, so subtracting fallback counts is ambiguous.
+#ifdef GATE_CUT
+		if (fresh && !cut && !invalid) ctl.w[pc.count + 6u] += 1u;
+#else
+		if (fresh && !invalid) ctl.w[pc.count + 6u] += 1u;
+#endif
 		if (invalid) ctl.w[pc.count + 3u] = ctl.w[pc.count + 3u] + 1u;
 		uint top = ctl.w[pc.count + 4u];
 		if (bad > ((top >> 16) == MV_TAG ? top & 0xffffu : 0u)) {

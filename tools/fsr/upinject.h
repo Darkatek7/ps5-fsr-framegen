@@ -80,6 +80,51 @@ static void fsr_measure_desc(pid_t pid, struct fsr_pub *p) {
 }
 #endif
 
+#if defined(FSR_SOLIZ) && defined(FSR_SOLIZ_SHARED)
+/* SOLIZ Lite runtime (ViceFX F7c geometry: 1080p render -> 1440p post chain). The native renderer keeps its
+ * persistent arena in the suffix of LPZ's allocation (base + FT.total, fixed by sl_arena_init); the host supplies a
+ * CPU shadow of it, uploads it once and later only the 64 KiB uniform page (SL_CB0: the 112-byte constants at 0, the
+ * 15 tables at 256 and the 15-pass command list in the page's tail at FSR_SOLIZ_LIST_OFF). The copy block embeds
+ * the list inline before restoring the registers. */
+#define FSR_SOLIZ_LIST_OFF 0x2000u   /* behind the 15 tables (256 + 15 * 512 = 0x1f00) */
+struct fsr_soliz_state {
+  struct sl_native n;
+  unsigned char *mem;            /* the uploaded arena, as sl_native_init laid it out */
+  uint32_t cb_off, cb_size, arena_size;      /* storage[SL_CB0] and the plan's size in the arena shadow */
+  uint64_t uniform_va, uniform_va2, list_va;  /* in the game's allocation; page 2 follows the arena, outside its weight storage */
+  uint32_t list_words, list[2][SL_LIST_WORDS];   /* per block slot, the list with that page's table and marker addresses */
+  uint32_t page_tpatch, page_lpatch;             /* relocated descriptors / list references of page 1 (log) */
+  uint64_t ticket, frame;
+  int ok, kit, last_try, tries, have, force_reset;
+  int fov_valid, retry_at, fail_said, seen_valid, pending_valid, reference;
+  float last_fov;
+#ifdef FSR_SOLIZ_SYNTH
+  uint64_t synth_va;             /* FSR_SOLIZ_SYNTH: the span behind the second uniform page (soliz_native.h) */
+  int synth_pan, synth_pan_t;    /* the pan the pages carry; when the trigger file was last read */
+#endif
+  uint32_t last[4][8];           /* the views the uniform page's tables were built for */
+  uint32_t seen[4][8];           /* the descriptors last accepted from the game */
+  uint32_t pending[4][8];        /* a changed set waiting for a second, matching read */
+};
+static struct fsr_soliz_state g_soliz;
+#ifdef FSR_SOLIZ_SYNTH
+/* FSR_SOLIZ_SYNTH=1: the 14-pass list, whose head writes the game's target itself. rcas_guard (variant 1) resolves against
+ * the game's own TAA result of the real scene and would fall back to it wherever the synthetic sky differs. */
+#define FSR_SOLIZ_VARIANT 0
+#define FSR_SOLIZ_SHARP 0.0f
+/* /data/lpz/soliz_synth_pan: an integer, render pixels a frame (0 or 12 for the test); no file: 12 */
+static int fsr_soliz_synth_pan(void) {
+  int pan = 12;
+  FILE *pf = fopen("/data/lpz/soliz_synth_pan", "r");
+  if (pf) { if (fscanf(pf, "%d", &pan) != 1 || pan < -256 || pan > 256) pan = 12; fclose(pf); }
+  return pan;
+}
+#else
+#define FSR_SOLIZ_VARIANT 1
+#define FSR_SOLIZ_SHARP 0.65f
+#endif
+#endif
+
 #ifdef FSR_HOOK_MARKER
 #define FSR_MK_FIELD(field) (FSR_PUB_ADDR + __builtin_offsetof(struct fsr_pub, mk.field))
 static int fsr_mk_put(pid_t pid, uint64_t addr, uint64_t v, size_t size) { return kernel_proc_copyin(pid, &v, addr, size); }
@@ -102,7 +147,9 @@ static int fsr_cp_put(pid_t pid, uint64_t addr, uint64_t v, size_t size) { retur
 /* unarmed, no area: the routine is the default's pass-through jump; the kill switch is cleared, n is kept */
 static int fsr_cp_reset(pid_t pid) {
   return fsr_cp_put(pid, FSR_CP_FIELD(armed), 0, 4) || fsr_cp_put(pid, FSR_CP_FIELD(va), 0, 8) || fsr_cp_put(pid, FSR_CP_FIELD(cap), 0, 4) ||
-         fsr_cp_put(pid, FSR_CP_FIELD(ctl), 0, 8) || fsr_cp_put(pid, FSR_CP_FIELD(kill), 0, 4);
+         fsr_cp_put(pid, FSR_CP_FIELD(ctl), 0, 8) || fsr_cp_put(pid, FSR_CP_FIELD(kill), 0, 4) ||
+         fsr_cp_put(pid, FSR_CP_FIELD(soliz_cb), 0, 8) || fsr_cp_put(pid, FSR_CP_FIELD(soliz_reset), 0, 4) ||
+         fsr_cp_put(pid, FSR_CP_FIELD(soliz_cb) + 8, 0, 8);
 }
 /* kill switch: from the next call on the routine jumps to apply as the default does; armed and the area go too */
 static void fsr_cp_kill(pid_t pid, FILE *f, const char *why) {
@@ -110,6 +157,8 @@ static void fsr_cp_kill(pid_t pid, FILE *f, const char *why) {
   rc |= fsr_cp_put(pid, FSR_CP_FIELD(armed), 0, 4);
   rc |= fsr_cp_put(pid, FSR_CP_FIELD(va), 0, 8);
   rc |= fsr_cp_put(pid, FSR_CP_FIELD(cap), 0, 4);
+  rc |= fsr_cp_put(pid, FSR_CP_FIELD(soliz_cb), 0, 8);
+  rc |= fsr_cp_put(pid, FSR_CP_FIELD(soliz_cb) + 8, 0, 8);
   fprintf(f, "fsr: copy: kill switch set (%s)%s\n", why, rc ? ": a write FAILED" : "");
 }
 #endif
@@ -1360,6 +1409,19 @@ static uint32_t *fsr_cp_pair_saves(uint32_t *at, uint64_t table) {   /* COPY_DAT
   }
   return at;
 }
+/* SOLIZ's block has no room for full S1/S3 saves. The restore's pairs table already holds the game's values (written by
+ * fsr_cp_pair_saves right before our list changes them); these key registers are copied back after the restore, so the
+ * injector checks the restore against that table. The full save remains for the copy stages. */
+static const uint16_t FSR_CP_VREG[] = {0xb81c, 0xb820, 0xb824, 0xb830, 0xb834, 0xb848, 0xb84c, 0xb860,
+                                       0xb900, 0xb904, 0xb908, 0xb90c, 0xb910};
+#define FSR_CP_NVREG (sizeof FSR_CP_VREG / sizeof FSR_CP_VREG[0])
+static uint32_t *fsr_cp_vsaves(uint32_t *at, uint64_t area) {
+  for (uint32_t i = 0; i < FSR_CP_NVREG; i++) {
+    uint32_t reg = FSR_CP_VREG[i]; uint64_t a = area + 4 * fsr_cp_ix(reg);
+    at[0] = 0xc0044000u; at[1] = 0u | (5u << 8) | (1u << 20); at[2] = reg >> 2; at[3] = 0; at[4] = (uint32_t)a; at[5] = (uint32_t)(a >> 32); at += 6;
+  }
+  return at;
+}
 /* One LOAD_SH_REG_INDEX per register, each with a count of 2. Written before it was known whether the count is in
  * dwords or in pairs: in dwords each packet loads its pair; in pairs it loads its own and the next one, which holds
  * that register's saved value as well (the last packet's next pair is TMPRING, saved and never written). Either way
@@ -1385,7 +1447,12 @@ static uint32_t fsr_cp_build(uint32_t *w, int stage, int slot, uint16_t *patch) 
   at[0] = 0xc0065800u; at[1] = 0; at[2] = 0xffffffffu; at[3] = 0xffffffu; at[4] = 0; at[5] = 0; at[6] = 0xa;
   at[7] = (1u << 7) | (1u << 8) | (1u << 9); at += 8;      /* ACQUIRE_MEM as LPZ's lists: K$, L0 and GL1 invalidated */
   at = gpu_ts(at, gpu + __builtin_offsetof(struct fsr_cp_gpu, c0));
-  at = fsr_cp_saves(at, save);                            /* S1: the game's values */
+#if defined(FSR_SOLIZ) && defined(FSR_SOLIZ_SHARED)
+  const int soliz = stage == FSR_CP_C && g_soliz.kit && g_soliz.list_words;
+#else
+  const int soliz = 0;
+#endif
+  if (!soliz) at = fsr_cp_saves(at, save);                /* S1: the game's values (left out with SOLIZ's list in the block: room) */
   if (stage != FSR_CP_S) at = fsr_cp_pair_saves(at, fsr_cp_pairs(slot));   /* and again, as the restore's table */
   if (stage != FSR_CP_S) for (uint32_t r = 0; r < FSR_CP_NRANGE; r++) at = sh(at, FSR_CP_RANGE[r].reg, FSR_CP_RANGE[r].n, v + fsr_cp_ix(FSR_CP_RANGE[r].reg));
   if (stage == FSR_CP_R) at = fsr_cp_saves(at, save + FSR_CP_SAVE_SZ);   /* S2: ours, as read back */
@@ -1396,9 +1463,16 @@ static uint32_t fsr_cp_build(uint32_t *w, int stage, int slot, uint16_t *patch) 
   at = barrier(at, gpu + __builtin_offsetof(struct fsr_cp_gpu, sync), 0);
   patch[0] = (uint16_t)(b + 5); patch[1] = (uint16_t)(b + 8 + 4);
   at[0] = 0xc0004200u; at[1] = 0; at += 2;                /* PFP_SYNC_ME */
+#if defined(FSR_SOLIZ) && defined(FSR_SOLIZ_SHARED)
+  if (soliz) {                                            /* SOLIZ Lite's 15-pass list, inline: its own barriers, code and tables */
+    memcpy(at, g_soliz.list[slot], 4u * g_soliz.list_words);
+    at += g_soliz.list_words;
+  }
+#endif
   if (stage != FSR_CP_S) {
     at = fsr_cp_restore(at, fsr_cp_pairs(slot));          /* the game's values back, after the sync: the table is written */
-    at = fsr_cp_saves(at, save + 2 * FSR_CP_SAVE_SZ);     /* S3: what the game gets back */
+    if (!soliz) at = fsr_cp_saves(at, save + 2 * FSR_CP_SAVE_SZ);   /* S3: what the game gets back */
+    else at = fsr_cp_vsaves(at, save + 2 * FSR_CP_SAVE_SZ);         /* SOLIZ: key registers, checked against the pairs table */
   }
   uint64_t tag = gpu + __builtin_offsetof(struct fsr_cp_gpu, tag);   /* the tag, after a write-back of L2 (LPZ's barrier event) */
   at[0] = 0xc0064900u; at[1] = (0x30cu << 12) | (5u << 8) | 20u; at[2] = 0x40000000u; at[3] = (uint32_t)tag; at[4] = (uint32_t)(tag >> 32);
@@ -1516,6 +1590,11 @@ static int fsr_cp_watch(pid_t pid, FILE *f, const struct fsr_cp *m0, int stage, 
   static struct fsr_cp_fl fl[512];
   static uint32_t built[FSR_CP_NSLOT][FSR_CP_MAXW], got[FSR_CP_MAXW], pre[128];
   uint32_t npre = 0;
+#if defined(FSR_SOLIZ) && defined(FSR_SOLIZ_SHARED)
+  const int soliz = stage == FSR_CP_C && g_soliz.kit && g_soliz.list_words;
+#else
+  const int soliz = 0;
+#endif
   uint16_t patch[FSR_CP_NSLOT][FSR_CP_NPATCH]; uint32_t nw = 0;
   for (int s = 0; s < (int)FSR_CP_NSLOT; s++) nw = fsr_cp_build(built[s], stage, s, patch[s]);
   memset(o, 0, sizeof o);
@@ -1551,12 +1630,21 @@ static int fsr_cp_watch(pid_t pid, FILE *f, const struct fsr_cp *m0, int stage, 
       if (!x->execs) {
         x->execs = 1; x->c0 = v.gpu[s].c0; x->c1 = x->c1_last = v.gpu[s].c1; x->seen_flips = flips;
         const uint32_t (*sv)[128] = v.save[s];
-        if (n == n0 + 1) memcpy(g_cp_first, sv, sizeof g_cp_first);
+        if (n == n0 + 1 && !soliz) memcpy(g_cp_first, sv, sizeof g_cp_first);
         for (uint32_t q = 0; q < FSR_CP_NREG; q++) {
           uint32_t i = fsr_cp_ix(fsr_cp_reg(q)), ranged = fsr_cp_reg(q) != FSR_CP_TMPRING;
-          if (sv[0][i] != g_cp_first[0][i]) x->regs_bad[0]++;
-          if (stage == FSR_CP_R && ranged && sv[1][i] != ours[s][i]) x->regs_bad[1]++;
-          if (stage != FSR_CP_S && ranged && sv[2][i] != sv[0][i]) x->regs_bad[2]++;
+          if (!soliz && sv[0][i] != g_cp_first[0][i]) x->regs_bad[0]++;
+          if (!soliz && stage == FSR_CP_R && ranged && sv[1][i] != ours[s][i]) x->regs_bad[1]++;
+          if (!soliz && stage != FSR_CP_S && ranged && sv[2][i] != sv[0][i]) x->regs_bad[2]++;
+        }
+        if (soliz && stage != FSR_CP_S) {   /* S3 subset: the restored key registers against the restore table's game values */
+          static uint32_t pt[FSR_CP_PAIRS_SZ / 4];
+          if (fsr_copyout(pid, ctl + FSR_CP_PAIRS + (uint64_t)s * FSR_CP_PAIRS_SZ, pt, FSR_CP_PAIRS_SZ)) x->regs_bad[2]++;
+          else for (uint32_t q = 0; q < FSR_CP_NVREG; q++) {
+            uint32_t reg = FSR_CP_VREG[q], i = fsr_cp_ix(reg), pi = FSR_CP_NREG;
+            for (uint32_t j = 0; j < FSR_CP_NREG; j++) if (fsr_cp_reg(j) == reg) { pi = j; break; }
+            if (pi == FSR_CP_NREG || sv[2][i] != pt[2 * pi + 1]) x->regs_bad[2]++;
+          }
         }
       } else {
         /* A second clock that changed with the tag still n: executed again, or append n + 2 of the same slot in progress
@@ -1612,18 +1700,22 @@ static int fsr_cp_watch(pid_t pid, FILE *f, const struct fsr_cp *m0, int stage, 
                  x->words > 0 ? "read back as built" : x->words < 0 ? "NOT as built" : x->late > 1 ? "not read: seen too late" : "not read",
                  x->rec.flags, x->rec.hist, (unsigned long)x->rec.flips);
     if (!x->execs) { fprintf(f, "fsr: copy n=%u:   NOT executed within the window\n", n); continue; }
-    fprintf(f, "fsr: copy n=%u:   executed %s, %.3f ms from the first clock to the second; S1 against the first append's: %u different", n,
-            x->execs == 1 ? "once" : "MORE THAN ONCE", fsr_cp_ms(x->c1, x->c0), x->regs_bad[0]);
-    if (stage == FSR_CP_R) fprintf(f, "; S2 against the copy's values: %u different", x->regs_bad[1]);
-    if (stage != FSR_CP_S) fprintf(f, "; S3 against S1: %u different", x->regs_bad[2]);
+    fprintf(f, "fsr: copy n=%u:   executed %s, %.3f ms from the first clock to the second", n,
+            x->execs == 1 ? "once" : "MORE THAN ONCE", fsr_cp_ms(x->c1, x->c0));
+    if (soliz) { if (stage != FSR_CP_S) fprintf(f, "; S1 not saved (SOLIZ block); S3 subset against the pairs table: %u different", x->regs_bad[2]); }
+    else {
+      fprintf(f, "; S1 against the first append's: %u different", x->regs_bad[0]);
+      if (stage == FSR_CP_R) fprintf(f, "; S2 against the copy's values: %u different", x->regs_bad[1]);
+      if (stage != FSR_CP_S) fprintf(f, "; S3 against S1: %u different", x->regs_bad[2]);
+    }
     fprintf(f, "\n");
     if (first) fprintf(f, "fsr: copy n=%u:   first flip list to have it: list %u, %.3f ms after its second clock: %s\n", n, first->list, fsr_cp_ms(first->ts, x->c1),
                        r == 0 ? "the list of the next flip after the append" : r == 1 ? "one flip later" : r == 2 ? "two flips later" : "unknown (no record)");
   }
   if (made) {                            /* the registers of the first append */
-    fprintf(f, "fsr: copy: registers of n=%u (S1 the game's after apply%s%s):\n", n0 + 1, stage == FSR_CP_R ? ", S2 the copy's as read back" : "",
-            stage != FSR_CP_S ? ", S3 after the restore" : "");
-    for (uint32_t q = 0; q < FSR_CP_NREG; q++) {
+    fprintf(f, "fsr: copy: registers of n=%u (%s%s%s):\n", n0 + 1, soliz ? "SOLIZ block: S1 not saved, S3 key registers after the restore" : "S1 the game's after apply",
+            !soliz && stage == FSR_CP_R ? ", S2 the copy's as read back" : "", !soliz && stage != FSR_CP_S ? ", S3 after the restore" : "");
+    if (!soliz) for (uint32_t q = 0; q < FSR_CP_NREG; q++) {
       uint32_t reg = fsr_cp_reg(q), i = fsr_cp_ix(reg);
       fprintf(f, "fsr: copy:   %#06x %-22s S1 %08x", reg, fsr_cp_regname(reg), g_cp_first[0][i]);
       if (stage == FSR_CP_R) fprintf(f, "  S2 %08x (set %08x)%s", g_cp_first[1][i], reg == FSR_CP_TMPRING ? g_cp_first[0][i] : ours[(n0 + 1) % FSR_CP_NSLOT][i],
@@ -1631,6 +1723,7 @@ static int fsr_cp_watch(pid_t pid, FILE *f, const struct fsr_cp *m0, int stage, 
       if (stage != FSR_CP_S) fprintf(f, "  S3 %08x%s", g_cp_first[2][i], g_cp_first[2][i] != g_cp_first[0][i] ? " DIFFERENT" : "");
       fprintf(f, "\n");
     }
+    else if (stage != FSR_CP_S) fprintf(f, "fsr: copy:   checked against the pairs table: %u registers (%u different on the first append)\n", (unsigned)FSR_CP_NVREG, o[0].regs_bad[2]);
   }
   if (stage == FSR_CP_S && made && o[0].execs && o[0].words) fsr_cp_span(pid, f, pre, npre, g_cp_first[0]);
   /* a failed check: an insert not run exactly once, a register check, or words that read otherwise while the chunk
@@ -1660,11 +1753,12 @@ static int fsr_cp_watch(pid_t pid, FILE *f, const struct fsr_cp *m0, int stage, 
   return ok;
 }
 
-/* FSR_RES_PCT (menu_logic.h: 60, or 50 with tools/fsr/build-test.sh's FSR_RES_PCT=50): the injector's render resolution and
+/* FSR_RES_PCT (menu_logic.h: 60 by default, or 50 or 55): the injector's render resolution and
  * the size the sequence's copy is built for (tools/fsr/sequence.py) must be one. The host tests have no menu_logic.h. */
 #ifdef FSR_RES_TOGGLE
 /* FSR_RES_PCT=toggle: the render size of this session's sequence (lsfg_build.h, lp_ft_select), at run time */
-_Static_assert(FSR_RES_W60 == 2304 && FSR_RES_H60 == 1296 && FSR_RES_W50 == 1920 && FSR_RES_H50 == 1080 &&
+_Static_assert(FSR_RES_W60 == 2304 && FSR_RES_H60 == 1296 && FSR_RES_W55 == 2112 && FSR_RES_H55 == 1188 &&
+               FSR_RES_W50 == 1920 && FSR_RES_H50 == 1080 &&
                FSR_CP_W == FSR_RES_W60 && FSR_CP_H == FSR_RES_H60,
                "FSR_RES_PCT=toggle: the sequences' render sizes (tools/fsr/restoggle.py), fsr_copy.h the 60% one's");
 #define FSR_CP_RW (g_fsr_res->w)
@@ -1680,6 +1774,23 @@ _Static_assert(FSR_CP_W == 3840 * FSR_RES_PCT / 100 && FSR_CP_H == 2160 * FSR_RE
 #define FSR_CP_RW FSR_CP_W
 #define FSR_CP_RH FSR_CP_H
 #endif
+static int fsr_cp_verify_tables(pid_t pid, FILE *f) {
+  const uint32_t *d = g_fsr_hook[0];
+  static uint32_t want[1024], have[1024];
+  if (g_lp->table_sz <= 0 || (size_t)g_lp->table_sz > sizeof want) { fprintf(f, "fsr: copy: refused: tables of %d bytes\n", g_lp->table_sz); return -1; }
+  for (int slot = 0; slot < (int)FSR_CP_NSLOT; slot++) {
+    const struct lp_pass *p = &g_lp->passes[fsr_cp_pass(slot)];
+    const struct lp_kernel *kk = &g_lp->kernels[p->k];
+    memset(want, 0, sizeof want);
+    lp_build_table(want, p, 0);
+    int found = 0; for (uint32_t i = 0; i + 8 <= (uint32_t)g_lp->table_sz / 4; i++) if (!memcmp(want + i, d, 32)) found = 1;
+    if (p->mode != 11 || kk->npush != 2 || kk->scratch || p->ref[0] != -44 || !found ||
+        fsr_copyout(pid, fsr_cp_table(slot), have, g_lp->table_sz) || memcmp(want, have, g_lp->table_sz)) {
+      fprintf(f, "fsr: copy: refused: the copy pass of slot %d or its table in memory is not as built (descriptor in it: %d)\n", slot, found); return -1; }
+  }
+  return 1;
+}
+
 /* The motion vector descriptor apply is handed, into the copy pass' table (a rebuild of LPZ's tables), checked.
  * 1: done; 0: no call of the upscaler seen (may change); -1: refused */
 static int fsr_cp_desc(pid_t pid, FILE *f, struct mh_state *s) {
@@ -1700,19 +1811,7 @@ static int fsr_cp_desc(pid_t pid, FILE *f, struct mh_state *s) {
     if (!lsfg_rebuild(pid, f, s)) { fprintf(f, "fsr: copy: refused: LPZ's tables could not be rebuilt\n"); return -1; }
     memcpy(built_for, g_fsr_hook, sizeof built_for); built_va = g_va;
   }
-  static uint32_t want[1024], have[1024];
-  if (g_lp->table_sz <= 0 || (size_t)g_lp->table_sz > sizeof want) { fprintf(f, "fsr: copy: refused: tables of %d bytes\n", g_lp->table_sz); return -1; }
-  for (int slot = 0; slot < (int)FSR_CP_NSLOT; slot++) {
-    const struct lp_pass *p = &g_lp->passes[fsr_cp_pass(slot)];
-    const struct lp_kernel *kk = &g_lp->kernels[p->k];
-    memset(want, 0, sizeof want);
-    lp_build_table(want, p, 0);
-    int found = 0; for (uint32_t i = 0; i + 8 <= (uint32_t)g_lp->table_sz / 4; i++) if (!memcmp(want + i, d, 32)) found = 1;
-    if (p->mode != 11 || kk->npush != 2 || kk->scratch || p->ref[0] != -44 || !found ||
-        fsr_copyout(pid, fsr_cp_table(slot), have, g_lp->table_sz) || memcmp(want, have, g_lp->table_sz)) {
-      fprintf(f, "fsr: copy: refused: the copy pass of slot %d or its table in memory is not as built (descriptor in it: %d)\n", slot, found); return -1; }
-  }
-  return 1;
+  return fsr_cp_verify_tables(pid, f);
 }
 
 struct fsr_cp_req { const char *file, *name; int stage; uint32_t want; int cap, need, give, ms; };
@@ -1724,6 +1823,57 @@ static const struct fsr_cp_req FSR_CP_REQS[] = {
   {"/data/lpz/fsr_copy_cap", "cap", FSR_CP_C, 1, 1, 5, 0, 3000},   {"/data/lpz/fsr_copy_run", "run", FSR_CP_C, FSR_MK_RUN, 0, 6, 0, 10000},
 };
 static const char *const FSR_CP_LADDER[] = {"s1", "s10", "r1", "r10", "c1", "c10", "c10"};
+
+/* Prepare and read back both copy slots. The caller arms them last. */
+static int fsr_cp_prepare(pid_t pid, FILE *f, struct mh_state *s, const struct fsr_cp_req *q, uint32_t appends) {
+  static uint8_t zero[FSR_CP_HEAD], blk[FSR_CP_NSLOT * FSR_CP_BLK_SZ], back[FSR_CP_NSLOT * FSR_CP_BLK_SZ];
+  static uint32_t tbl[FSR_CP_NSLOT][FSR_CP_PAIRS_SZ / 4], tback[FSR_CP_NSLOT][FSR_CP_PAIRS_SZ / 4];
+  fsr_cp_pairs_init(tbl);
+  uint16_t patch[FSR_CP_NSLOT][FSR_CP_NPATCH]; uint32_t nw[FSR_CP_NSLOT];
+  memset(blk, 0, sizeof blk);
+  for (int slot = 0; slot < (int)FSR_CP_NSLOT; slot++) nw[slot] = fsr_cp_build((uint32_t *)(blk + slot * FSR_CP_BLK_SZ), q->stage, slot, patch[slot]);
+  if (nw[0] != nw[1] || nw[0] > FSR_CP_MAXW || memcmp(patch[0], patch[1], sizeof patch[0])) { fprintf(f, "fsr: copy: refused: blocks of %u and %u words\n", nw[0], nw[1]); return -2; }
+  uint64_t ctl = fsr_cp_ctl();
+#ifdef FSR_DRS
+  if (s->drs_hold) {
+    /* The old lists have drained and the copy is disarmed. Initialize the
+     * complete control image in one transfer, including both prepared slots. */
+    static uint8_t image[0x10000], check[0x10000];
+    _Static_assert(FSR_CP_END <= sizeof image, "control image bounds");
+    if (FT.images[FSR_CP_CTL_IMG].size != sizeof image) return -2;
+    memset(image, 0, sizeof image);
+    memcpy(image + FSR_CP_BLK, blk, sizeof blk);
+    memcpy(image + FSR_CP_PAIRS, tbl, sizeof tbl);
+    if (upload(pid, ctl, image, sizeof image, f, "DRS copy control") ||
+        fsr_copyout(pid, ctl, check, sizeof check) || memcmp(image, check, sizeof check)) {
+      fprintf(f, "fsr: DRS control image verification failed\n");
+      return -2;
+    }
+  } else
+#endif
+  if ((!g_cp_head_zero && upload(pid, ctl, zero, sizeof zero, f, "fsr copy") != 0) || upload(pid, ctl + FSR_CP_BLK, blk, sizeof blk, f, "fsr blocks") != 0 ||
+      fsr_copyout(pid, ctl + FSR_CP_BLK, back, sizeof back) || memcmp(blk, back, sizeof blk) ||
+      upload(pid, ctl + FSR_CP_PAIRS, tbl, sizeof tbl, f, "fsr pairs") != 0 ||
+      fsr_copyout(pid, ctl + FSR_CP_PAIRS, tback, sizeof tback) || memcmp(tbl, tback, sizeof tbl)) { fprintf(f, "fsr: copy: refused: the blocks could not be written\n"); return -2; }
+  g_cp_head_zero = 1;
+  int rc = kernel_proc_copyin(pid, patch[0], FSR_CP_FIELD(patch), sizeof patch[0]) || kernel_proc_copyin(pid, g_fsr_hook[0], FSR_CP_FIELD(desc), 32) ||
+           fsr_cp_put(pid, FSR_CP_FIELD(nwords), nw[0], 4) || fsr_cp_put(pid, FSR_CP_FIELD(ctl), ctl, 8) || fsr_cp_put(pid, FSR_CP_FIELD(va), s->va, 8) ||
+           fsr_cp_put(pid, FSR_CP_FIELD(cap), (uint32_t)q->cap, 4) ||
+#if defined(FSR_SOLIZ) && defined(FSR_SOLIZ_SHARED)
+           /* SOLIZ passes: the hook writes this frame's constants into the page right after apply, before the
+            * block is inserted; a block without SOLIZ's list leaves the field 0 and does not touch the page. */
+           fsr_cp_put(pid, FSR_CP_FIELD(soliz_cb), (g_soliz.kit && g_soliz.list_words) ? g_soliz.uniform_va : 0ull, 8) ||
+           fsr_cp_put(pid, FSR_CP_FIELD(soliz_cb) + 8, (g_soliz.kit && g_soliz.list_words) ? g_soliz.uniform_va2 : 0ull, 8) ||
+#else
+           fsr_cp_put(pid, FSR_CP_FIELD(soliz_cb), 0ull, 8) || fsr_cp_put(pid, FSR_CP_FIELD(soliz_cb) + 8, 0ull, 8) ||
+#endif
+           0;                         /* armed last: by the watch, when it polls */
+  if (rc) { fsr_cp_put(pid, FSR_CP_FIELD(armed), 0, 4); fprintf(f, "fsr: copy: arming failed\n"); return -2; }
+  fprintf(f, "fsr: copy: %s armed: stage %c, %u words a block (patched at %u %u %u), %s at CPU flip %lu; appends so far %u; control area %#lx, images %#lx %#lx\n",
+          q->name, "src"[q->stage], nw[0], patch[0][0], patch[0][1], patch[0][2], q->want == FSR_MK_RUN ? "continuous" : q->want == 1 ? "one append" : "ten appends",
+          (unsigned long)fsr_cp_flips(pid), appends, ctl, lp_img_addr(FSR_CP_IMG0), lp_img_addr(FSR_CP_IMG1));
+  return 1;
+}
 
 /* One request. Returns 1 passed, 0 incomplete (or nothing to run yet: no call of the upscaler), -1 a check failed (the
  * kill switch is set), -2 refused. */
@@ -1752,26 +1902,7 @@ static int fsr_copy(pid_t pid, FILE *f, struct mh_state *s, const struct fsr_cp_
     int d = fsr_cp_desc(pid, f, s);
     g_cp_t[1] = g_cp_t[2] = g_cp_t[3] = fsr_now_ms();
     if (d <= 0) return d ? -2 : 0;
-    static uint8_t zero[FSR_CP_HEAD], blk[FSR_CP_NSLOT * FSR_CP_BLK_SZ], back[FSR_CP_NSLOT * FSR_CP_BLK_SZ];
-    static uint32_t tbl[FSR_CP_NSLOT][FSR_CP_PAIRS_SZ / 4], tback[FSR_CP_NSLOT][FSR_CP_PAIRS_SZ / 4];
-    fsr_cp_pairs_init(tbl);
-    uint16_t patch[FSR_CP_NSLOT][FSR_CP_NPATCH]; uint32_t nw[FSR_CP_NSLOT];
-    memset(blk, 0, sizeof blk);
-    for (int slot = 0; slot < (int)FSR_CP_NSLOT; slot++) nw[slot] = fsr_cp_build((uint32_t *)(blk + slot * FSR_CP_BLK_SZ), q->stage, slot, patch[slot]);
-    if (nw[0] != nw[1] || nw[0] > FSR_CP_MAXW || memcmp(patch[0], patch[1], sizeof patch[0])) { fprintf(f, "fsr: copy: refused: blocks of %u and %u words\n", nw[0], nw[1]); return -2; }
-    uint64_t ctl = fsr_cp_ctl();
-    if ((!g_cp_head_zero && upload(pid, ctl, zero, sizeof zero, f, "fsr copy") != 0) || upload(pid, ctl + FSR_CP_BLK, blk, sizeof blk, f, "fsr blocks") != 0 ||
-        fsr_copyout(pid, ctl + FSR_CP_BLK, back, sizeof back) || memcmp(blk, back, sizeof blk) ||
-        upload(pid, ctl + FSR_CP_PAIRS, tbl, sizeof tbl, f, "fsr pairs") != 0 ||
-        fsr_copyout(pid, ctl + FSR_CP_PAIRS, tback, sizeof tback) || memcmp(tbl, tback, sizeof tbl)) { fprintf(f, "fsr: copy: refused: the blocks could not be written\n"); return -2; }
-    g_cp_head_zero = 1;
-    int rc = kernel_proc_copyin(pid, patch[0], FSR_CP_FIELD(patch), sizeof patch[0]) || kernel_proc_copyin(pid, g_fsr_hook[0], FSR_CP_FIELD(desc), 32) ||
-             fsr_cp_put(pid, FSR_CP_FIELD(nwords), nw[0], 4) || fsr_cp_put(pid, FSR_CP_FIELD(ctl), ctl, 8) || fsr_cp_put(pid, FSR_CP_FIELD(va), s->va, 8) ||
-             fsr_cp_put(pid, FSR_CP_FIELD(cap), (uint32_t)q->cap, 4);   /* armed last: by the watch, when it polls */
-    if (rc) { fsr_cp_put(pid, FSR_CP_FIELD(armed), 0, 4); fprintf(f, "fsr: copy: arming failed\n"); return -2; }
-    fprintf(f, "fsr: copy: %s armed: stage %c, %u words a block (patched at %u %u %u), %s at CPU flip %lu; appends so far %u; control area %#lx, images %#lx %#lx\n",
-            q->name, "src"[q->stage], nw[0], patch[0][0], patch[0][1], patch[0][2], q->want == FSR_MK_RUN ? "continuous" : q->want == 1 ? "one append" : "ten appends",
-            (unsigned long)fsr_cp_flips(pid), m.n, ctl, lp_img_addr(FSR_CP_IMG0), lp_img_addr(FSR_CP_IMG1));
+    if (fsr_cp_prepare(pid, f, s, q, m.n) != 1) return -2;
   } else fprintf(f, "fsr: copy: watching, armed continuous at CPU flip %lu; appends so far %u\n", (unsigned long)fsr_cp_flips(pid), m.n);
   g_cp_t[2] = fsr_now_ms();
   int ok = fsr_cp_watch(pid, f, &m, q->stage, q->want, watch ? 0 : q->want, q->ms, (const uint32_t (*)[128])ours);
@@ -1949,12 +2080,301 @@ static void fsr_copy_leave(pid_t pid, FILE *f, int t) {
   fsr_ca_guard(f, 0);
   fsr_ca_start(f, t, "the mode changed");
 }
+#if defined(FSR_SOLIZ) && defined(FSR_SOLIZ_SHARED)
+/* The target descriptor: apply's first argument (the result object) -> +0 -> the upscaler's output image object ->
+ * +8 -> +0x28 -> +0x18, the same chain as the three input descriptors (ViceFX fsr4_f4.inc, f4_desc), then 32 bytes. */
+/* A plausible image descriptor: a mapped, aligned base, a non-zero format and the layout nibble the game's
+ * descriptors carry. Between calls the result object lives on a worker's stack and its chain can point at reused
+ * stack data (a plausible address holding unrelated numbers); rejecting that here keeps a transient read from
+ * looking like a resolution change. */
+static int fsr_soliz_desc_ok(const uint32_t w[8]) {
+  uint64_t b = fsr_dbase(w);
+  return b >= 0x10000 && !(b & 0xfff) && ((w[1] >> 20) & 0x1ff) && ((w[3] >> 28) & 15) == 9;
+}
+static int fsr_soliz_target(pid_t pid, const struct fsr_pub *p, uint64_t *at, uint32_t w[8]) {
+  static const uint64_t offs[4] = {0, 8, 0x28, 0x18};
+  uint64_t q = p->arg[0];
+  for (int j = 0; j < 4; j++) {
+    uint64_t next = 0;
+    if ((q & 7) || !fsr_address(q, offs[j] + 8) || fsr_copyout(pid, q + offs[j], &next, 8)) return 0;
+    q = next;
+  }
+  if ((q & 7) || !fsr_address(q, 32) || fsr_copyout(pid, q, w, 32)) return 0;
+  if (!fsr_soliz_desc_ok(w)) return 0;
+  if (at) *at = q;
+  return 1;
+}
+static int fsr_soliz_enqueue(void *context, const uint32_t *words, uint32_t count, uint64_t signal) {
+  (void)context; (void)words;
+  return g_soliz.n.arena.pending && signal == g_soliz.n.arena.pending && count == g_soliz.list_words;
+}
+/* Called once after the sequence upload: sl_native_init lays out the arena (code, weights, constants, zero history,
+ * owned views), the 15-pass list goes into the uniform page's tail and the whole suffix is uploaded into the game's
+ * allocation behind FT.total. */
+static int fsr_soliz_upload(pid_t pid, FILE *f, struct mh_state *s) {
+  if (g_soliz.mem) free(g_soliz.mem);
+  memset(&g_soliz, 0, sizeof g_soliz);
+  if (g_lp != &FT || FT.images != FT50.images) return 0;   /* the 1080p -> 1440p layout: the 50% sequence only */
+  uint64_t capacity = s->size;
+  struct sl_graph g;
+  if (capacity < FT.total || !sl_plan(&g, capacity - FT.total, SL_FG_BYTES)) {
+    fprintf(f, "SOLIZ Lite: no room for the persistent arena (allocation %llu bytes, sequence %llu)\n",
+            (unsigned long long)capacity, (unsigned long long)FT.total);
+    return 0;
+  }
+  if (capacity < FT.total + g.size + 0x10000ull) {
+    fprintf(f, "SOLIZ Lite: no room for the second uniform page (allocation %llu bytes)\n", (unsigned long long)capacity); return 0;
+  }
+#ifdef FSR_SOLIZ_SYNTH
+  if (capacity < FT.total + SL_SYNTH_SPAN_OFF(g) + SL_SYNTH_BYTES) {
+    fprintf(f, "SOLIZ synth: no room for the %u byte span (allocation %llu bytes, needs %llu)\n", SL_SYNTH_BYTES,
+            (unsigned long long)capacity, (unsigned long long)(FT.total + SL_SYNTH_SPAN_OFF(g) + SL_SYNTH_BYTES)); return 0;
+  }
+#endif
+  unsigned char *mem = malloc(g.size + 0x10000);   /* the tail holds the second uniform page */
+  if (!mem) { fprintf(f, "SOLIZ Lite: no memory for the %u byte arena shadow\n", g.size + 0x10000); return 0; }
+  if (!sl_native_init(&g_soliz.n, &FT, g_va, capacity, mem, g.size)) {
+    fprintf(f, "SOLIZ Lite: sl_native_init refused (base %#lx, capacity %llu, arena %u)\n",
+            (unsigned long)g_va, (unsigned long long)capacity, g.size);
+    free(mem); return 0;
+  }
+  uint32_t cb_off = g.storage[SL_CB0].off, cb_size = g.storage[SL_CB0].size, cnt = g_soliz.n.program.variant[FSR_SOLIZ_VARIANT].count;
+  if (cnt > SL_LIST_WORDS || FSR_SOLIZ_LIST_OFF + 4u * cnt > cb_size) {
+    fprintf(f, "SOLIZ Lite: the %u word list does not fit the uniform page's tail\n", cnt);
+    free(mem); memset(&g_soliz, 0, sizeof g_soliz); return 0;
+  }
+  memcpy(mem + cb_off + FSR_SOLIZ_LIST_OFF, g_soliz.n.program.variant[FSR_SOLIZ_VARIANT].words, 4u * cnt);
+  uint64_t base = g_va + FT.total;
+#ifdef FSR_SOLIZ_SYNTH
+  {  /* the kernel's code at the span's start, its descriptor-table high word set as sl_init_mode sets the model's */
+    static unsigned char code[SL_SYNTH_CODE_BYTES];
+    uint32_t hi = (uint32_t)((base + cb_off) >> 32);
+    memcpy(code, sl_synth_code, sizeof code);
+    for (unsigned i = 0; i < SL_COUNT_OF(sl_synth_reloc); i++) {
+      uint32_t word;
+      if (sl_synth_reloc[i] >= sizeof code / 4) { free(mem); memset(&g_soliz, 0, sizeof g_soliz); return 0; }
+      memcpy(&word, code + 4 * sl_synth_reloc[i], 4);
+      word = (word & 0xffff0000u) | hi;
+      memcpy(code + 4 * sl_synth_reloc[i], &word, 4);
+    }
+    uint64_t sva = base + SL_SYNTH_SPAN_OFF(g);
+    if ((sva & 0xffff) || ((base + cb_off) >> 32) != ((base + cb_off + SL_SYNTH_TABLE) >> 32) ||
+        upload(pid, sva + SL_SYNTH_CODE, code, sizeof code, f, "SOLIZ synth code") != 0) {
+      fprintf(f, "SOLIZ synth: the code upload failed or the span is misaligned (%#lx)\n", (unsigned long)sva);
+      free(mem); memset(&g_soliz, 0, sizeof g_soliz); return 0;
+    }
+    g_soliz.synth_va = sva;
+    fprintf(f, "SOLIZ synth: span %#lx..%#lx (code %u bytes, colour %#lx, velocity %#lx, depth %#lx), list variant 0 "
+            "(14 passes, the head writes the game's target) with the synth pass first\n", (unsigned long)sva,
+            (unsigned long)(sva + SL_SYNTH_BYTES), SL_SYNTH_CODE_BYTES, (unsigned long)(sva + SL_SYNTH_COLOR),
+            (unsigned long)(sva + SL_SYNTH_VEL), (unsigned long)(sva + SL_SYNTH_DEPTH));
+  }
+#endif
+  if (upload(pid, base, mem, g.size, f, "SOLIZ arena") != 0) {
+    fprintf(f, "SOLIZ Lite: the arena upload failed\n");
+    free(mem); memset(&g_soliz, 0, sizeof g_soliz); return 0;
+  }
+  g_soliz.mem = mem; g_soliz.cb_off = cb_off; g_soliz.cb_size = cb_size; g_soliz.arena_size = g.size;
+  g_soliz.uniform_va = base + cb_off; g_soliz.uniform_va2 = base + g.size;
+  g_soliz.list_va = base + cb_off + FSR_SOLIZ_LIST_OFF; g_soliz.list_words = cnt;
+  if ((uint32_t)cb_off + cb_size > g.size ||
+      (g_soliz.uniform_va2 >> 32) != (g_soliz.uniform_va >> 32) ||
+      (uint32_t)g_soliz.uniform_va2 < (uint32_t)g_soliz.uniform_va + 0x10000u ||
+      (uint32_t)g_soliz.uniform_va2 > 0xfffeffffu) {
+    fprintf(f, "SOLIZ Lite: the uniform pages cannot be doubled (addresses %#lx/%#lx)\n",
+            (unsigned long)g_soliz.uniform_va, (unsigned long)g_soliz.uniform_va2);
+    free(mem); memset(&g_soliz, 0, sizeof g_soliz); return 0;
+  }
+  g_soliz.ok = 1;
+  fprintf(f, "SOLIZ Lite: arena %u bytes at %#lx (persistent %#lx, lists %u/%u words, list %#lx), uniform page %#lx\n",
+          g.size, (unsigned long)base, (unsigned long)g_soliz.n.arena.persistent, g_soliz.n.program.variant[0].count,
+          g_soliz.n.program.variant[1].count, (unsigned long)g_soliz.list_va, (unsigned long)g_soliz.uniform_va);
+  return 1;
+}
+/* The two block slots must not share one uniform page: the hook writes frame N's jitter and reset at the call,
+ * while the GPU can still be reading them for frame N - 1 (its SOLIZ list runs after the game's own work). Page 0
+ * is the arena's CB0; page 1 follows the arena in the allocation's free tail. Both hold the same tables except that
+ * page 1's SL_CB0 buffer descriptor points to page 1; each slot's list carries its own table and marker addresses. */
+static void fsr_soliz_pages(void) {
+  uint64_t cb0 = g_soliz.uniform_va, cb1 = g_soliz.uniform_va2;
+  uint32_t delta = (uint32_t)cb1 - (uint32_t)cb0;
+  unsigned char *u0 = g_soliz.mem + g_soliz.cb_off, *u1 = g_soliz.mem + g_soliz.arena_size;
+  memset(u1, 0, 0x10000);
+  memcpy(u1, u0, 0x10000);
+  uint32_t *t = (uint32_t *)(u1 + SL_TABLES), *te = (uint32_t *)(u1 + SL_TABLES + sizeof(struct sl_tables));
+  g_soliz.page_tpatch = g_soliz.page_lpatch = 0;
+  for (; t + 4 <= te; t += 4)
+    if (t[0] == (uint32_t)cb0 && t[1] == (uint32_t)(cb0 >> 32) && t[2] == sizeof sl_constants && t[3] == 0x31016facu) {
+      t[0] = (uint32_t)cb1; t[1] = (uint32_t)(cb1 >> 32); g_soliz.page_tpatch++;
+    }
+#ifdef FSR_SOLIZ_SYNTH
+  {  /* the synth table's uniform (128 bytes, so not matched above) */
+    uint32_t *d = (uint32_t *)(u1 + SL_SYNTH_TABLE);
+    if (d[0] == (uint32_t)cb0 && d[1] == (uint32_t)(cb0 >> 32) && d[2] == SL_SYNTH_CB_BYTES && d[3] == 0x31016facu) {
+      d[0] = (uint32_t)cb1; d[1] = (uint32_t)(cb1 >> 32); g_soliz.page_tpatch++;
+    }
+  }
+#endif
+  const uint32_t *src = g_soliz.n.program.variant[FSR_SOLIZ_VARIANT].words;
+  uint32_t cnt = g_soliz.list_words;
+  memcpy(g_soliz.list[0], src, 4u * cnt);
+  memcpy(g_soliz.list[1], src, 4u * cnt);
+  for (uint32_t i = 0; i < cnt; i++) {
+    uint32_t v = g_soliz.list[1][i];
+    if (v >= (uint32_t)cb0 && v < (uint32_t)cb0 + 0x10000u) { g_soliz.list[1][i] = v + delta; g_soliz.page_lpatch++; }
+  }
+}
+/* Reads the live descriptors (the inputs through fsr_measure_desc, the target through fsr_soliz_target), builds the
+ * views for 1920x1080 -> 2560x1440, submits the list through sl_native_submit (constants and tables land in the arena
+ * shadow) and uploads both 64 KiB uniform pages into the game's allocation. */
+static int fsr_soliz_build(pid_t pid, FILE *f, struct mh_state *s, int quiet) {
+  struct fsr_pub p; int got = 0, have_p = 0;
+  uint64_t tat = 0; uint32_t tw[8] = {0};
+  (void)s;
+  if (!g_soliz.ok) return 0;
+  /* The result object is on a worker thread's stack: its contents are valid right after a call and may be gone when
+   * read between calls. A few reads a few milliseconds apart find a valid one. */
+  for (int k = 0; k < 20 && !got; k++) {
+    if (k) usleep(5000);
+    if (!fsr_up_read(pid, &p) || !p.calls) continue;
+    have_p = 1;
+    fsr_measure_desc(pid, &p);
+    got = fsr_soliz_target(pid, &p, &tat, tw) && fsr_soliz_desc_ok(p.words[0]) && fsr_soliz_desc_ok(p.words[1]) &&
+          fsr_soliz_desc_ok(p.words[2]);
+  }
+  if (!have_p) { if (!quiet) fprintf(f, "SOLIZ Lite: no call of the upscaler published\n"); return 0; }
+  uint32_t sz[4] = {0};
+  if (!(p.arg[1] & 7) && fsr_address(p.arg[1], 0x54)) fsr_copyout(pid, p.arg[1] + 0x44, sz, sizeof sz);
+  if (!quiet)
+    fprintf(f, "SOLIZ Lite: descriptors: colour %#lx depth %#lx motion %#lx; target %#lx%s; render %ux%u, output %ux%u\n",
+            (unsigned long)p.desc[2], (unsigned long)p.desc[1], (unsigned long)p.desc[0], (unsigned long)tat,
+            got ? "" : " (chain did not hold)", sz[0], sz[1], sz[2], sz[3]);
+  if (!quiet) {
+    static const char *const nm[3] = {"motion", "depth", "colour"};
+    for (int i = 0; i < 3; i++) fsr_dlog(f, nm[i], p.desc[i], p.words[i]);
+    if (got) fsr_dlog(f, "target", tat, tw);
+  }
+  if (!got || sz[0] != 1920 || sz[1] != 1080 || sz[2] != 2560 || sz[3] != 1440) {
+    if (!quiet) fprintf(f, "SOLIZ Lite: refused: the game is not at 1920x1080 -> 2560x1440 (or no target)\n"); return 0;
+  }
+  if (!p.desc[0] || !p.desc[1] || !p.desc[2]) { if (!quiet) fprintf(f, "SOLIZ Lite: refused: an input descriptor was not read\n"); return 0; }
+  uint64_t frame = g_soliz.frame + 1;
+  struct sl_views v;
+  memset(&v, 0, sizeof v);
+  v.target_ready = 1;
+  static const struct { int from; uint32_t bytes; } mv[4] = {{2, 0xff0000u}, {0, 0x870000u}, {1, 0x870000u}, {-1, 0x1cc0000u}};
+  for (int i = 0; i < 4; i++) {
+    memcpy(v.game[i].words, i == 3 ? tw : p.words[mv[i].from], 32);
+    v.game[i].bytes = mv[i].bytes; v.game[i].frame = frame; v.game[i].surface = 1;
+  }
+#ifdef FSR_SOLIZ_SYNTH
+  uint32_t gw[4][8];                                       /* the game's words, for the descriptor follow */
+  for (int i = 0; i < 4; i++) memcpy(gw[i], v.game[i].words, 32);
+  /* The generated sky in place of the game's three inputs: the game's own descriptor words (format, tiling, channel
+   * selects: what sl_views_valid checks) on the span's images, without the metadata words 6 and 7 (compression), so
+   * that neither the synth pass nor the model reads or writes anything of the game's. The target stays the game's. */
+  static const uint32_t soff[3] = {SL_SYNTH_COLOR, SL_SYNTH_VEL, SL_SYNTH_DEPTH}, sbytes[3] = {0xff0000u, 0x870000u, 0x870000u};
+  for (int i = 0; i < 3; i++) {
+    uint32_t *d = v.game[i].words;
+    uint64_t a = g_soliz.synth_va + soff[i];
+    d[0] = (uint32_t)(a >> 8); d[1] = (d[1] & ~0xffu) | (uint32_t)((a >> 40) & 0xff); d[6] = d[7] = 0;
+    v.game[i].bytes = sbytes[i];
+  }
+  g_soliz.synth_pan = fsr_soliz_synth_pan();
+#endif
+  struct sl_frame fr = {frame, 1, 1920, 1080, 2560, 1440, 0.0f, 0.0f, FSR_SOLIZ_SHARP, 0};
+  g_soliz.n.history = (struct sl_history){frame - 1, 1, 1};   /* sl_prepare writes reset = 0; a fresh exposure state resets itself */
+  if (!sl_native_submit(&g_soliz.n, &fr, &v, g_soliz.ticket, g_soliz.ticket + 1, fsr_soliz_enqueue, NULL)) {
+    if (!quiet) fprintf(f, "SOLIZ Lite: refused: sl_native_submit rejected the views (format, layout, size or overlap)\n"); return 0;
+  }
+  g_soliz.ticket++;
+#ifdef FSR_SOLIZ_SYNTH
+  {  /* the synth pass's table (sl_tables_build's order for "UIII": the uniform at 0, the images at 32, 64, 96) and pan */
+    unsigned char *u = g_soliz.mem + g_soliz.cb_off;
+    uint32_t *d = (uint32_t *)(u + SL_SYNTH_TABLE);
+    memset(d, 0, 128);
+    d[0] = (uint32_t)g_soliz.uniform_va; d[1] = (uint32_t)(g_soliz.uniform_va >> 32); d[2] = SL_SYNTH_CB_BYTES; d[3] = 0x31016facu;
+    for (int i = 0; i < 3; i++) memcpy(d + 8 * (i + 1), v.game[i].words, 32);
+    uint32_t zero = 0, pan = (uint32_t)g_soliz.synth_pan;
+    memcpy(u + SL_SYNTH_WORD_T, &zero, 4);                 /* the hook writes n here on every call */
+    memcpy(u + SL_SYNTH_WORD_PAN, &pan, 4);
+  }
+#endif
+  fsr_soliz_pages();
+  if (upload(pid, g_soliz.uniform_va, g_soliz.mem + g_soliz.cb_off, 0x10000, f, "SOLIZ constants") != 0 ||
+      upload(pid, g_soliz.uniform_va2, g_soliz.mem + g_soliz.arena_size, 0x10000, f, "SOLIZ constants 2") != 0) {
+    if (!quiet) fprintf(f, "SOLIZ Lite: the uniform page upload failed\n"); return 0;
+  }
+  g_soliz.frame = frame;
+  g_soliz.kit = 1;
+#ifdef FSR_SOLIZ_SYNTH
+  for (int i = 0; i < 4; i++) { memcpy(g_soliz.last[i], gw[i], 32); memcpy(g_soliz.seen[i], gw[i], 32); }
+#else
+  for (int i = 0; i < 4; i++) { memcpy(g_soliz.last[i], v.game[i].words, 32); memcpy(g_soliz.seen[i], v.game[i].words, 32); }
+#endif
+  g_soliz.have = 1; g_soliz.seen_valid = 1; g_soliz.pending_valid = 0; g_soliz.fail_said = 0;
+#ifdef FSR_HOOK_COPY
+  fsr_cp_put(pid, FSR_CP_FIELD(soliz_reset), 1u, 4);   /* the next appended call carries reset=1 */
+#endif
+  g_soliz.force_reset = 1;
+  if (!quiet) fprintf(f, "SOLIZ Lite: live: list %u words; constants and tables in %#lx/%#lx (%u descriptors, %u list refs on page 2)\n",
+                      g_soliz.list_words, (unsigned long)g_soliz.uniform_va, (unsigned long)g_soliz.uniform_va2,
+                      g_soliz.page_tpatch, g_soliz.page_lpatch);
+#ifdef FSR_SOLIZ_SYNTH
+  fprintf(f, "SOLIZ synth: the generated sky in place of the game's inputs, pan %d render px a frame, jitter 0, reset on the "
+          "next call\n", g_soliz.synth_pan);
+#endif
+  return 1;
+}
+#if defined(FSR_HOOK_COPY)
+static uint64_t g_soliz_seen_n, g_soliz_seen_calls;
+/* 100 Hz from the injector's inner loop: logs cuts and skips, and turns a field-of-view jump over 0.05 rad into a reset
+ * request for the hook. The per-call jitter, cut-byte reset, call-gap reset and reset-request countdown are written by
+ * the hook itself, after apply and before the block is inserted, into the block slot's own uniform page; the injector
+ * does not write the page between calls, so a frame's constants cannot be replaced while the GPU still reads them. */
+static void fsr_soliz_tick(pid_t pid, FILE *f) {
+  if (!g_soliz.ok || !g_soliz.kit) return;
+  uint64_t calls = 0;
+  if (kernel_proc_copyout(pid, FSR_PUB_ADDR + __builtin_offsetof(struct fsr_pub, calls), &calls, 8) || !calls) return;
+  if (calls == g_soliz_seen_calls && g_soliz_seen_n) return;
+  struct fsr_pub p;
+  if (!fsr_up_read(pid, &p) || !p.calls) return;
+  uint64_t n = p.cp.n;
+  if (!n || n == g_soliz_seen_n) return;   /* the apply call has not returned yet (ins not run): next tick */
+  int gap = g_soliz_seen_calls && p.calls != g_soliz_seen_calls + 1;
+  g_soliz_seen_n = n; g_soliz_seen_calls = p.calls;
+  int rbyte = ((p.in[7] >> 40) & 0xffu) != 0u, fjump = 0;
+  float fov = fsr_f(p.in[9], 0);
+  if (fov == fov && fov > 0.0f && fov < 4.0f) {
+    if (g_soliz.fov_valid && (fov - g_soliz.last_fov > 0.05f || g_soliz.last_fov - fov > 0.05f)) fjump = 1;
+    g_soliz.last_fov = fov; g_soliz.fov_valid = 1;
+  } else g_soliz.fov_valid = 0;
+  /* The hook reads and clears this field on the next call (and clears it before publishing that call's record),
+   * so a rebuild's or cut's 1 applies to one call; both pages make that sufficient. */
+  if (rbyte || fjump || gap) {
+#ifdef FSR_SOLIZ_SYNTH
+    /* the generated sky does not follow the game's camera: its only reset is the one at the build */
+    fprintf(f, "SOLIZ Lite: reset at call %lu (%s%s%s): not applied (synth sky)\n", (unsigned long)p.calls,
+            rbyte ? "camera cut byte" : "", fjump ? "field of view jump" : "", gap ? "skipped call" : "");
+#else
+    uint32_t one = 1;
+    kernel_proc_copyin(pid, &one, FSR_CP_FIELD(soliz_reset), 4);
+    fprintf(f, "SOLIZ Lite: reset at call %lu (%s%s%s)\n", (unsigned long)p.calls,
+            rbyte ? "camera cut byte" : "", fjump ? "field of view jump" : "", gap ? "skipped call" : "");
+#endif
+  }
+}
+#endif
+#endif
+#if defined(FSR_SOLIZ) && defined(FSR_SOLIZ_SHARED)
+#include "soliz-switch.h"
+#endif
 /* once a second, from the injector's main loop; t: its seconds; guard_ok: LPZ's mode guard has passed */
 static void fsr_copy_tick(pid_t pid, FILE *f, struct mh_state *s, int t, int guard_ok) {
   if (g_ca.st < 0) {                     /* the first call: what the files say */
     g_ca_manual = !access(FSR_CA_NOAUTO, F_OK);
     if (g_ca_manual) { g_ca.st = FSR_CA_OFF; fprintf(f, "fsr: copy: auto: off (%s): the trigger files only\n", FSR_CA_NOAUTO); return; }
-#ifdef FSR_RES_TOGGLE   /* FSR_RES_PCT=toggle: neither sequence is known to fit what the game renders (resinject.h) */
+#ifdef FSR_RES_TOGGLE   /* FSR_RES_PCT=toggle: no sequence is known to fit what the game renders (resinject.h) */
     if (!g_fsr_res_known) {
       g_ca.st = FSR_CA_OFF;
       fprintf(f, "fsr: copy: auto: NOT arming: the game's render resolution is not known (boot3's TAA2U fix not found, see "
@@ -2005,6 +2425,84 @@ static void fsr_copy_tick(pid_t pid, FILE *f, struct mh_state *s, int t, int gua
       fprintf(f, "fsr: copy: auto: apply is handed another motion vector descriptor: %s\n", rc ? "tables rebuilt, armed again" : "NOT followed: off");
       if (!rc) g_ca.st = FSR_CA_OFF;
     } else if (!grew) g_ca.steady = 0;
+#if defined(FSR_SOLIZ) && defined(FSR_SOLIZ_SHARED)
+    if (g_soliz.ok && fsr_soliz_reference(pid, f, s, t, !access("/data/lpz/fsr_soliz_reference", F_OK))) return;
+    /* SOLIZ Lite: once the copy runs armed, build its tables for the live descriptors and swap the armed block for one
+     * that carries SOLIZ's 15-pass list between the copy's sync and the register restore. */
+    if (!g_soliz.have && !g_soliz.kit && g_soliz.ok && t - g_ca.t_armed >= 2 && t - g_soliz.last_try >= 2 && g_soliz.tries < 30) {
+      g_soliz.last_try = t; g_soliz.tries++;
+      if (fsr_soliz_build(pid, f, s, 0)) {
+        struct fsr_cp_req q = {.file = 0, .name = "run", .stage = FSR_CP_C, .want = FSR_MK_RUN, .cap = 0, .need = 0, .give = 0,
+                               .ms = FSR_CA_RUN_MS};
+        fsr_cp_put(pid, FSR_CP_FIELD(armed), 0, 4);
+        usleep(300000);
+        fprintf(f, "fsr: copy: auto: SOLIZ Lite list into the block; arming again\n");
+        int rc = fsr_copy(pid, f, s, &q);
+        fprintf(f, "fsr: copy: auto: SOLIZ Lite block: %s\n", rc == 1 ? "passed" : rc == 0 ? "incomplete" : rc < 0 ? "FAILED" : "refused");
+        if (rc != 1) {
+          g_ca.st = rc < 0 ? FSR_CA_OFF : FSR_CA_ARMED;
+          g_soliz.kit = 0;
+          if (rc >= 0) { fsr_soliz_blocks(pid, f, s, 0, "SOLIZ block incomplete", t); g_soliz.retry_at = t + 5; return; }
+          else return;                    /* kill switch set: nothing is armed again in this session */
+        }
+      }
+    }
+    /* Follow a change of the game's descriptors: the block only names the uniform page; the tables in it are rebuilt.
+     * If the game renders at another size than 1080p -> 1440p (dynamic resolution, a resolution toggle) or the build
+     * fails, the SOLIZ list leaves the blocks and the game's own TAA renders until a build works
+     * again; retried at most every 5 s while the descriptors stay the same. */
+#ifdef FSR_SOLIZ_SYNTH
+    /* a changed pan file rebuilds the pages with the new pan and resets the history (the sky's position is pan * t) */
+    if (g_soliz.have && g_soliz.kit && t != g_soliz.synth_pan_t) {
+      g_soliz.synth_pan_t = t;
+      int pan = fsr_soliz_synth_pan();
+      if (pan != g_soliz.synth_pan) {
+        fprintf(f, "SOLIZ synth: pan %d -> %d: rebuilding the pages\n", g_soliz.synth_pan, pan);
+        if (!fsr_soliz_build(pid, f, s, 0)) {
+          fprintf(f, "SOLIZ synth: rebuild refused: SOLIZ off, the game's own TAA renders\n");
+          g_soliz.fail_said = 1; g_soliz.retry_at = t + 5;
+          fsr_soliz_blocks(pid, f, s, 0, "synth pan rebuild refused", t);
+        }
+      }
+    }
+#endif
+    if (g_soliz.have) {
+      struct fsr_pub q;
+      if (fsr_up_read(pid, &q) && q.calls) {
+        fsr_measure_desc(pid, &q);
+        uint64_t at2 = 0; uint32_t tw2[8] = {0};
+        if (fsr_soliz_target(pid, &q, &at2, tw2) && fsr_soliz_desc_ok(q.words[0]) && fsr_soliz_desc_ok(q.words[1]) &&
+            fsr_soliz_desc_ok(q.words[2])) {
+          uint32_t cur[4][8];
+          memcpy(cur[0], q.words[2], 32); memcpy(cur[1], q.words[0], 32); memcpy(cur[2], q.words[1], 32); memcpy(cur[3], tw2, 32);
+          int chg = !g_soliz.seen_valid || memcmp(cur, g_soliz.seen, sizeof cur);
+          if (chg) {
+            /* A changed set has to survive a second read: the result object's chain can point at transient stack
+             * data between calls, and a rebuild on that would switch SOLIZ off for no reason. */
+            if (g_soliz.pending_valid && !memcmp(cur, g_soliz.pending, sizeof cur)) {
+              memcpy(g_soliz.seen, cur, sizeof cur); g_soliz.seen_valid = 1; g_soliz.pending_valid = 0;
+              g_soliz.retry_at = t; g_soliz.fail_said = 0;
+            } else {
+              memcpy(g_soliz.pending, cur, sizeof cur); g_soliz.pending_valid = 1;
+              chg = 0;
+            }
+          } else g_soliz.pending_valid = 0;
+          if ((chg || !g_soliz.kit) && t >= g_soliz.retry_at) {
+            g_soliz.retry_at = t + 5;
+            int quiet = g_soliz.fail_said, was = g_soliz.kit;
+            if (chg) fprintf(f, "SOLIZ Lite: the game's descriptors changed: %s the tables\n", was ? "rebuilding" : "building");
+            if (fsr_soliz_build(pid, f, s, quiet)) {
+              if (!was) fsr_soliz_blocks(pid, f, s, 1, "descriptors back at 1080p", t);
+            } else {
+              if (!quiet) fprintf(f, "SOLIZ Lite: rebuild refused: SOLIZ off, the game's own TAA renders%s\n", was ? " (blocks rewritten without it)" : "");
+              g_soliz.fail_said = 1;
+              if (was) fsr_soliz_blocks(pid, f, s, 0, "descriptors changed or build refused", t);
+            }
+          }
+        }
+      }
+    }
+#endif
     return;
   }
   if (t < g_ca.t_next || !guard_ok) return;
@@ -2117,7 +2615,7 @@ static struct {
 #endif
 } g_fsr_prof_state;
 static void fsr_prof_sample(pid_t pid, const struct mh_state *s) {
-  if (!g_fsr_prof_state.on) return;
+  if (!g_fsr_prof_state.on || g_fsr_prof_state.lists >= FSR_PROF_LISTS) return;
   static uint64_t c[FSR_PROF_MAX];
   uint64_t se[3], again = 0, mk = s->va + g_lp->off_mark; uint32_t np = g_lp->npasses < FSR_PROF_MAX ? g_lp->npasses : FSR_PROF_MAX;
   if (kernel_proc_copyout(pid, mk + 0x200, se, sizeof se) || !se[0] || se[0] == g_fsr_prof_state.last0 || se[2] <= se[0] || se[2] - se[0] > 10000000ull) return;
@@ -2145,11 +2643,29 @@ static void fsr_prof_sample(pid_t pid, const struct mh_state *s) {
   g_fsr_prof_state.lists++;
 }
 static void fsr_prof_tick(FILE *f) {
-  if (!g_fsr_prof_state.on && !access(FSR_PROF_TRIGGER, F_OK)) {
-    remove(FSR_PROF_TRIGGER); memset(&g_fsr_prof_state, 0, sizeof g_fsr_prof_state); g_fsr_prof_state.on = 1;
+  int requested = 0;
+#ifdef FSR_PROFILES
+  if (g_profile_request && !g_menu_open) {
+    requested = 1;
+    g_profile_request = 0;
+    g_prof_count = 0;
+  }
+#endif
+  if (requested || (!g_fsr_prof_state.on && !access(FSR_PROF_TRIGGER, F_OK))) {
+    if (!requested) remove(FSR_PROF_TRIGGER);
+    memset(&g_fsr_prof_state, 0, sizeof g_fsr_prof_state); g_fsr_prof_state.on = 1;
     fprintf(f, "fsr: prof: started (%u lists, %u passes in the sequence)\n", FSR_PROF_LISTS, g_lp->npasses);
   }
   if (!g_fsr_prof_state.on || g_fsr_prof_state.lists < FSR_PROF_LISTS) return;
+#ifdef FSR_PROFILES
+  /* Rank by contribution per list, including lists that skipped a pass. */
+  g_prof_pass = 0;
+  for (uint32_t i = 1; i < FSR_PROF_MAX && i < g_lp->npasses; i++)
+    if (g_fsr_prof_state.sum[i] > g_fsr_prof_state.sum[g_prof_pass]) g_prof_pass = i;
+  g_prof_count = g_fsr_prof_state.lists;
+  g_prof_ms = g_fsr_prof_state.sum[g_prof_pass] / (100000.0*g_prof_count);
+  fprintf(f, "FSR profile: largest contribution pass %u %.3f ms/list over %u lists\n", g_prof_pass, g_prof_ms, g_prof_count);
+#endif
   FILE *o = fopen(FSR_PROF_OUT, "w");
   double sum = 0;
   if (o) {
@@ -2171,5 +2687,188 @@ static void fsr_prof_tick(FILE *f) {
   fprintf(f, "fsr: prof: %s%s: %u lists, list %.3f ms mean (%.3f max), the passes' share %.3f ms\n", FSR_PROF_OUT, o ? "" : " NOT written",
           g_fsr_prof_state.lists, g_fsr_prof_state.total / (double)g_fsr_prof_state.lists / 100000.0, g_fsr_prof_state.tmax / 100000.0, sum);
   g_fsr_prof_state.on = 0;
+}
+#endif
+
+#if defined(FSR_SOLIZ) && defined(FSR_HOOK_CALLS)
+/* SOLIZ integration recon (read-only; main.c runs it once when /data/lpz/fsr_soliz_recon appears). The game's
+ * upscaler writes its result somewhere: soliz_views.h expects that target as the fourth view (2560x1440, fmt 71,
+ * layout 0x91b00fac, base 64 KiB aligned, d[4] d[6] d[7] zero). This dumps apply's result struct (its first
+ * argument), the upscaler object (its second) and the input block's other pointers, scans every dump for image
+ * descriptors, follows the known descriptor chain of those pointers, and then publishes the input block of 24
+ * consecutive calls to see which of its words move per frame. */
+static void fsr_soliz_scan(FILE *f, const char *what, uint64_t where, const uint64_t *q, int nq) {
+  const uint32_t *d = (const uint32_t *)q;
+  for (int o = 0; o + 8 <= nq * 2; o++) {
+    uint64_t base = ((uint64_t)d[o] << 8) | ((uint64_t)(d[o + 1] & 0xff) << 40);
+    uint32_t w = ((d[o + 2] & 0x3fff) << 2 | d[o + 1] >> 30) + 1;
+    uint32_t h = ((d[o + 2] >> 14) & 0x3fff) + 1;
+    uint32_t fmt = (d[o + 1] >> 20) & 0x1ff, sw = (d[o + 3] >> 20) & 0x1f;
+    if (!base || (base & 0xfff) || base >= 0x800000000000ULL || !w || w > 8192 || !h || h > 8192 || fmt > 511 || sw > 31 || d[o + 4]) continue;
+    fprintf(f, "  fsr: soliz recon: %s +%d of %#lx: descriptor base %#lx %ux%u fmt %u sw %u%s, words %08x %08x %08x %08x %08x %08x %08x %08x\n",
+            what, o * 4, (unsigned long)where, (unsigned long)base, w, h, fmt, sw,
+            fmt == 71 && ((w == 2560 && h == 1440) || (w == 3840 && h == 2160)) && d[o + 3] == 0x91b00facu && !d[o + 6] && !d[o + 7]
+              ? (w == 2560 ? " -- the target?" : " -- a 4K target?") : "",
+            d[o], d[o + 1], d[o + 2], d[o + 3], d[o + 4], d[o + 5], d[o + 6], d[o + 7]);
+  }
+}
+/* one dump: the bytes at addr as qwords, their descriptor candidates, and up to cap of their pointers one level
+ * deeper (64 bytes each). Every address is dumped once (g_fsr_recon_seen); stack addresses (>= 0x700000000000)
+ * are not chased back to. */
+static uint64_t g_fsr_recon_seen[512]; static int g_fsr_recon_nseen;
+static void fsr_soliz_dump(pid_t pid, FILE *f, const char *what, uint64_t addr, int bytes, int cap, int depth) {
+  uint64_t q[64];
+  if (bytes > (int)sizeof q * 8) bytes = (int)sizeof q * 8;
+  if (addr < 0x10000 || (addr & 7) || !fsr_address(addr, bytes)) { fprintf(f, "  fsr: soliz recon: %s at %#lx: not a plausible address\n", what, (unsigned long)addr); return; }
+  for (int k = 0; k < g_fsr_recon_nseen; k++) if (g_fsr_recon_seen[k] == addr) return;
+  if (g_fsr_recon_nseen < (int)(sizeof g_fsr_recon_seen / sizeof *g_fsr_recon_seen)) g_fsr_recon_seen[g_fsr_recon_nseen++] = addr;
+  if (fsr_copyout(pid, addr, q, bytes)) { fprintf(f, "  fsr: soliz recon: %s at %#lx: unreadable\n", what, (unsigned long)addr); return; }
+  fprintf(f, "  fsr: soliz recon: %s at %#lx, %d bytes:\n", what, (unsigned long)addr, bytes);
+  for (int i = 0; i < bytes / 8; i += 2) fprintf(f, "    +%03x: %016lx %016lx\n", i * 8, (unsigned long)q[i], (unsigned long)q[i + 1]);
+  fsr_soliz_scan(f, what, addr, q, bytes / 8);
+  int chased = 0;
+  for (int i = 0; i < bytes / 8 && chased < cap; i++) {
+    uint64_t pt = q[i];
+    if (pt == addr || (pt & 7) || pt >= 0x700000000000ULL || !fsr_address(pt, 64)) continue;
+    uint64_t c[8];
+    if (fsr_copyout(pid, pt, c, 64)) continue;
+    char nm[96]; snprintf(nm, sizeof nm, "%s -> +%d:%#lx", what, i * 8, (unsigned long)pt);
+    fsr_soliz_dump(pid, f, nm, pt, 64, depth > 1 ? 2 : 0, depth - 1);
+    chased++;
+  }
+}
+static void fsr_soliz_recon(pid_t pid, FILE *f) {
+  struct fsr_pub p;
+  if (!g_fsr_up) { fprintf(f, "fsr: soliz recon: the hook is not installed\n"); return; }
+  if (!fsr_up_read(pid, &p) || !p.calls) { fprintf(f, "fsr: soliz recon: no call published\n"); return; }
+  fprintf(f, "fsr: soliz recon: call %lu, arguments", (unsigned long)p.calls);
+  for (int i = 0; i < 6; i++) fprintf(f, " %#lx", (unsigned long)p.arg[i]);
+  fprintf(f, "\n  fsr: soliz recon: input block:");
+  for (int i = 0; i < 22; i++) fprintf(f, " %016lx", p.in[i]);
+  fprintf(f, "\n");
+  g_fsr_recon_nseen = 0;
+  fsr_soliz_dump(pid, f, "result (arg 0)", p.arg[0], 512, 10, 2);
+  fsr_soliz_dump(pid, f, "upscaler (arg 1)", p.arg[1], 512, 12, 2);
+  static const uint32_t offs[3] = {8, 0x28, 0x18};          /* the chain fsr_measure_desc follows for the three known inputs */
+  /* Every input pointer that could still hold the target: the colour and depth sources (0, 1), the per-frame
+   * records (2, 3, 4, 6; 5 is the motion vectors, known) and the four stable pointers the first round never touched
+   * (14, 15, 17, 18). The zero words (10..13, 16, 19..21) and the float words (7..9) are skipped. */
+  static const int hunt[] = {0, 1, 2, 3, 4, 6, 14, 15, 17, 18};
+  for (unsigned hi = 0; hi < sizeof hunt / sizeof *hunt; hi++) {
+    int i = hunt[hi];
+    if (!p.in[i]) continue;
+    char nm[48]; snprintf(nm, sizeof nm, "input [%d]", i);
+    fsr_soliz_dump(pid, f, nm, p.in[i], 128, 4, 2);
+    uint64_t q = p.in[i];
+    for (int j = 0; j < 3 && q; j++) {
+      uint64_t nx = 0;
+      if ((q & 7) || !fsr_address(q, offs[j] + 8) || fsr_copyout(pid, q + offs[j], &nx, 8)) { q = 0; break; }
+      q = nx;
+    }
+    if (!q) { fprintf(f, "  fsr: soliz recon: %s: the chain (+8, +0x28, +0x18) does not hold\n", nm); continue; }
+    uint32_t w[8];
+    if (fsr_copyout(pid, q, w, 32)) { fprintf(f, "  fsr: soliz recon: %s: the chain ends at %#lx, unreadable\n", nm, (unsigned long)q); continue; }
+    fprintf(f, "  fsr: soliz recon: %s: the chain ends at %#lx: words %08x %08x %08x %08x %08x %08x %08x %08x\n", nm, (unsigned long)q,
+            w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]);
+    fsr_soliz_scan(f, nm, q, (const uint64_t *)w, 8);
+  }
+  uint64_t seen = p.calls;
+  fprintf(f, "  fsr: soliz recon: following 24 calls (5 s each at most)\n");
+  for (int k = 0; k < 24; k++) {
+    struct fsr_pub r; int got = 0;
+    struct timespec t0, tn; clock_gettime(CLOCK_MONOTONIC, &t0);
+    for (;;) {
+      if (fsr_up_read(pid, &r) && r.calls != seen) { got = 1; break; }
+      clock_gettime(CLOCK_MONOTONIC, &tn);
+      if ((tn.tv_sec - t0.tv_sec) * 1000 + (tn.tv_nsec - t0.tv_nsec) / 1000000 >= 5000 || FSR_GAME_HELD(pid)) break;
+      usleep(1000);
+    }
+    if (!got) { fprintf(f, "  fsr: soliz recon: no new call within 5 s (stopped at %d of 24)\n", k); break; }
+    seen = r.calls;
+    fprintf(f, "  fsr: soliz recon: call %lu:", (unsigned long)r.calls);
+    for (int i = 0; i < 22; i++) fprintf(f, " %016lx", r.in[i]);
+    fprintf(f, " args %#lx %#lx %#lx\n", (unsigned long)r.arg[0], (unsigned long)r.arg[1], (unsigned long)r.arg[2]);
+  }
+  fprintf(f, "fsr: soliz recon: done\n");
+}
+/* GPU recon (read-only; main.c runs it once when /data/lpz/fsr_soliz_gpu appears). The copy hook's newest
+ * append record gives the worker context and where the game's words end; the words before the insert are walked
+ * as PM4 here. Every dispatch's dimensions and the compute registers it runs under are logged (above all
+ * USER_DATA_0..4, 0xb900..0xb910, whose words name the descriptor table the shader reads), and at each dispatch
+ * the descriptor table is dumped at the addresses USER_DATA could form and scanned for the output surface. */
+static void fsr_soliz_gpu(pid_t pid, FILE *f) {
+  struct fsr_pub p;
+  if (!g_fsr_up) { fprintf(f, "fsr: soliz gpu: the hook is not installed\n"); return; }
+  if (!fsr_up_read(pid, &p)) { fprintf(f, "fsr: soliz gpu: no call published\n"); return; }
+#ifdef FSR_HOOK_COPY
+  if (!p.cp.n || !p.cp.ctl) { fprintf(f, "fsr: soliz gpu: the copy made no appends\n"); return; }
+  uint64_t ctl = fsr_cp_ctl();
+  struct fsr_cp_rec rec; int got = 0;
+  for (uint32_t k = 0; k < 8 && !got; k++) {                 /* the newest stable append record */
+    uint32_t n = p.cp.n - k, i = n % FSR_CP_NREC;
+    struct fsr_cp_rec a, b;
+    if (!fsr_copyout(pid, ctl + (uint64_t)i * sizeof rec, &a, sizeof a) &&
+        !fsr_copyout(pid, ctl + (uint64_t)i * sizeof rec, &b, sizeof b) && !memcmp(&a, &b, sizeof a) && a.n == n) { rec = a; got = 1; }
+  }
+  if (!got) { fprintf(f, "fsr: soliz gpu: no stable append record among the last 8\n"); return; }
+  uint64_t cb[7];
+  if (fsr_copyout(pid, rec.ctx + FSR_CTX_CB, cb, sizeof cb)) { fprintf(f, "fsr: soliz gpu: context %#lx chunk bounds unreadable\n", (unsigned long)rec.ctx); return; }
+  fprintf(f, "fsr: soliz gpu: append n=%u ctx %#lx up %#lx at %u; chunk bottom %#lx top %#lx cursor %#lx\n",
+          rec.n, (unsigned long)rec.ctx, (unsigned long)rec.up, rec.at, (unsigned long)cb[0], (unsigned long)cb[1], (unsigned long)cb[2]);
+  uint32_t nwin = rec.at < 384 ? rec.at : 384;
+  static uint32_t w[384];
+  if (!nwin || fsr_copyout(pid, rec.up - 4ull * nwin, w, 4ull * nwin)) { fprintf(f, "fsr: soliz gpu: the words before the insert are unreadable\n"); return; }
+  uint32_t start = nwin;                                    /* a start from which the walk ends exactly at the insert */
+  for (uint32_t s = 0; s < nwin && start == nwin; s++) {
+    uint32_t i = s, np = 0;
+    while (i < nwin && (w[i] >> 30) == 3) { i += ((w[i] >> 16) & 0x3fff) + 2; np++; }
+    if (i == nwin && np >= 3) start = s;
+  }
+  if (start == nwin) { fprintf(f, "fsr: soliz gpu: the %u words do not end in whole PM4 packets\n", nwin); return; }
+  uint32_t regs[128]; memset(regs, 0, sizeof regs); uint32_t scr[64]; int ndisp = 0;
+  for (uint32_t i = start; i < nwin; ) {
+    uint32_t h = w[i], op = (h >> 8) & 0xff, len = ((h >> 16) & 0x3fff) + 2;
+    if (i + len > nwin) { fprintf(f, "fsr: soliz gpu: the packet at %u runs past the window\n", i); break; }
+    if (op == 0x15 && len >= 5) {                            /* DISPATCH_DIRECT */
+      fprintf(f, "fsr: soliz gpu: dispatch #%d at dword %u (header %08x): gx %u gy %u gz %u flags %#x; USER_DATA %#x %#x %#x %#x %#x; data:",
+              ndisp, i, w[i], w[i+1], w[i+2], w[i+3], w[i+4], regs[64], regs[65], regs[66], regs[67], regs[68]);
+      for (uint32_t j = 1; j < len; j++) fprintf(f, " %08x", w[i+j]);
+      fprintf(f, "\n");
+      ndisp++;
+      uint64_t cand[4]; cand[0] = regs[66]; cand[1] = ((uint64_t)regs[65] << 32) | regs[66];
+      cand[2] = ((uint64_t)regs[67] << 32) | regs[66]; cand[3] = ((uint64_t)regs[64] << 32) | regs[66];
+      for (int c = 0; c < 4; c++) {
+        uint64_t a = cand[c];
+        if (a < 0x10000 || (a & 7) || !fsr_address(a, 512)) continue;
+        static uint64_t q[64];
+        if (fsr_copyout(pid, a, q, sizeof q)) continue;
+        fprintf(f, "fsr: soliz gpu:   desc table form %d @%#lx (first 16 qwords):", c, (unsigned long)a);
+        for (int t = 0; t < 16; t++) fprintf(f, " %016lx", (unsigned long)q[t]);
+        fprintf(f, "\n");
+        fsr_soliz_scan(f, "gpu desc table", a, q, 64);
+      }
+    } else if (op == 0x76 && len >= 3) {                     /* SET_SH_REG: w[i+1] the first register index, then values */
+      uint32_t base = 0xb000u + 4u * w[i+1];
+      for (uint32_t j = 2; j < len; j++) { uint32_t reg = base + 4u * (j - 2), x = fsr_cp_ix(reg); if (reg >= 0xb800 && x < 128) regs[x] = w[i+j]; }
+    } else if (op == 0x63 && len >= 5) {                     /* LOAD_SH_REG_INDEX: loads registers from game memory */
+      uint64_t a = ((uint64_t)w[i+1] & ~3ull) | ((uint64_t)w[i+2] << 32); uint32_t m = w[i+4];
+      int pr = (w[i+3] >> 31) != 0;
+      fprintf(f, "fsr: soliz gpu: load_sh_reg_index at %u from %#lx count %u%s\n", i, (unsigned long)a, m, pr ? " pairs" : "");
+      if (m && m <= 32 && !fsr_copyout(pid, a, scr, 8 * m)) {
+        if (pr) for (uint32_t j = 0; j + 1 < m; j += 2) {
+          uint32_t reg = 0xb000u + 4u * (scr[j] & 0xffff), x = fsr_cp_ix(reg);
+          fprintf(f, "fsr: soliz gpu:   pair %u: reg %#x (%s) = %#x\n", j / 2, reg,
+                  reg >= 0xb800 && x < 128 ? fsr_cp_regname(reg) : "?", scr[j+1]);
+          if (reg >= 0xb800 && x < 128) regs[x] = scr[j+1];
+        }
+        fsr_soliz_scan(f, "load block", a, (const uint64_t *)scr, m);
+      }
+    }
+    i += len;
+  }
+  fprintf(f, "fsr: soliz gpu: %u dispatches in the window from dword %u\n", ndisp, start);
+#else
+  fprintf(f, "fsr: soliz gpu: needs FSR_HOOK=copy (no append records)\n");
+#endif
 }
 #endif

@@ -1,0 +1,211 @@
+Changes to AMD FidelityFX SDK v2.4.0's FSR shader sources (MIT, see the SDK's docs/license.md), on top of build.py's
+whole union (UIMOTION_PATCH: every patch up to ffx-uimotion.patch, in that order). tools/fsr/build.py applies this to the
+SDK only for the groups that end in "wh" or "whu" (no build-test.sh define names them).
+
+The game writes rotating motion vectors on wheels: a rolling tyre's texels carry a rotation about the hub of their own on
+top of the body's vector (the tread 0.2 to 0.3 of the road's motion relative to the body). FSR_STILL's test in
+fi_disocclusion_mask and FSR_STILLFIELD's and FSR_STILLLAND's tests in fi_game_motion_vector_field call a thing still
+when its vector is shorter than 0.15 of the moving surface's, so a tyre is never still against the road: the mask keeps
+the previous frame's tyre beside it (a displaced piece of tyre on the road), and the field's rules do not remove the
+road's entries over the tyre's lower crescent. out/keep/run101/wheel/REPORT.md and out/keep/run102/wheel/REPORT.md (not
+in the repository) have the measurements. EXPERIMENTAL, not in any build: at its upper bound (a hand-made wheel mask, the
+body's vector as the carrier) this patch fixes the mask's half (the previous frame rejected beside the tyre in 100% of
+the cells) but not the cut tyre: the tyre's own entries scatter off its outline by their rotating vector, and where the
+road's primaries are removed its secondaries take the cells (run102's report).
+
+The wheel buffer is meant to come from a classifier pass that is not written (run102's report, "Not done"): per render
+texel, whether it is a wheel's, and per tile of 8 x 8 texels the vector of the body that carries it (the carrier).
+With FFX_FRAMEINTERPOLATION_WHEEL:
+- the still tests read a wheel texel's carrier in place of its vector (LoadStillMotionVector), unless the moving
+  surface being tested is a wheel's itself (the mask's texel, the field's source pixel): a wheel is not still against
+  itself. Sampling and colour lookups keep the game's vectors (FSR_STILLLAND's bit 2 looks the thing up by its own
+  vector, which follows the tyre's texture);
+- in the field, a surface also counts as come out from behind where the current frame shows a wheel at the place the
+  surface had in the previous frame, still by its carrier and not clearly farther (view depth at most 1.25 times): a
+  dark tyre over dark asphalt differs by less than FFX_FRAMEINTERPOLATION_STILL_FIELD_COLOUR (design B's geometric
+  gate, confined to wheels).
+Off the wheels (every bit 0) every test is what it was. Both passes bind the wheel buffer (r_wheel, a structured buffer:
+the mask's binding 9, the field's 8). Everything is behind FFX_FRAMEINTERPOLATION_WHEEL; without it the shaders
+preprocess to the same text.
+
+diff --git a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h
+index 02e43fe..646760d 100644
+--- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h
++++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h
+@@ -647,6 +647,43 @@ SamplerState s_LinearClamp FFX_DECLARE_SAMPLER(0);
+     }
+ #endif
+
++#if defined(FFX_FRAMEINTERPOLATION_BIND_SRV_WHEEL)
++    // FSR_WHEEL (ffx-wheel.patch, tools/fsr/wheel.comp): the game writes rotating vectors on wheels, so the still tests of
++    // FSR_STILL, FSR_STILLFIELD and FSR_STILLLAND never take a rolling tyre for part of its vehicle. tools/fsr/wheel.comp
++    // finds rotating parts (per 8 x 8 render tile an affine fit of the dilated vectors whose rotation dominates) and gives
++    // the texels of a wheel the vector of the body that carries it (the carrier). Two planes in one buffer of words:
++    // the bits, one a render texel, two words a tile of 8 x 8 texels (rows 0..3 and 4..7, bit 8 * (row & 3) + column), tile
++    // t = (y >> 3) * tiles across + (x >> 3) at words 2 t and 2 t + 1; then from word 2 * tiles the carrier of each tile in
++    // UV units as two 16-bit floats (x low), the units of the dilated vectors. Only the still tests read the carrier;
++    // sampling and colour lookups keep the game's vectors.
++    StructuredBuffer<FfxUInt32> r_wheel FFX_DECLARE_SRV(FFX_FRAMEINTERPOLATION_BIND_SRV_WHEEL);
++
++    FfxBoolean WheelBit(FFX_PARAMETER_IN FfxInt32x2 iPxPos)
++    {
++        if (any(iPxPos < FfxInt32x2(0, 0)) || any(iPxPos >= RenderSize()))
++            return false;
++        const FfxUInt32x2 uPos   = FfxUInt32x2(iPxPos);
++        const FfxUInt32   uTiles = (FfxUInt32(RenderSize().x) + 7u) >> 3;
++        const FfxUInt32   uTile  = (uPos.y >> 3) * uTiles + (uPos.x >> 3);
++        return ((r_wheel[2u * uTile + ((uPos.y >> 2) & 1u)] >> ((uPos.y & 3u) * 8u + (uPos.x & 7u))) & 1u) != 0u;
++    }
++
++    FfxFloat32x2 WheelCarrier(FFX_PARAMETER_IN FfxInt32x2 iPxPos)
++    {
++        const FfxUInt32x2 uPos   = FfxUInt32x2(iPxPos);
++        const FfxUInt32x2 uTiles = (FfxUInt32x2(RenderSize()) + 7u) >> 3;
++        const FfxUInt32   uWord  = r_wheel[2u * uTiles.x * uTiles.y + (uPos.y >> 3) * uTiles.x + (uPos.x >> 3)];
++        return FfxFloat32x2(f16tof32(uWord & 0xffffu), f16tof32(uWord >> 16));
++    }
++
++    // the dilated vector as the still tests see it: on a wheel texel its carrier, unless the moving surface being tested is
++    // itself a wheel's (bSurfaceOnWheel): a wheel is not still against itself
++    FfxFloat32x2 LoadStillMotionVector(FFX_PARAMETER_IN FfxInt32x2 iPxPos, FFX_PARAMETER_IN FfxBoolean bSurfaceOnWheel)
++    {
++        return (!bSurfaceOnWheel && WheelBit(iPxPos)) ? WheelCarrier(iPxPos) : LoadDilatedMotionVector(iPxPos);
++    }
++#endif
++
+ #if defined(FFX_FRAMEINTERPOLATION_BIND_SRV_PREVZ_KEPT)
+     // FSR_PREVZ=2 (ffx-prevz.patch): the previous list's dilated vectors and depth at half the render size, kept by
+     // tools/fsr/prevz_keep.comp (per 2 x 2 render texels the nearest texel's vector in UV, the nearest and the farthest
+diff --git a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_disocclusion_mask.h b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_disocclusion_mask.h
+index 0c76c1d..512edc0 100644
+--- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_disocclusion_mask.h
++++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_disocclusion_mask.h
+@@ -275,7 +275,12 @@ void computeDisocclusionMask(FfxInt32x2 iPxPos)
+         const FfxInt32x2   iStillPos     = FfxInt32x2((fDepthUv + gameMv.fMotionVector) * RenderSize());
+         if (IsOnScreen(iStillPos, RenderSize()))
+         {
++#if defined(FFX_FRAMEINTERPOLATION_WHEEL)
++            // FSR_WHEEL: a wheel at the sample counts as part of its vehicle (its carrier), unless this texel is a wheel's
++            const FfxFloat32x2 fStillVectorPx = LoadStillMotionVector(iStillPos, WheelBit(iPxPos)) * 0.5f * FfxFloat32x2(RenderSize());
++#else
+             const FfxFloat32x2 fStillVectorPx = LoadDilatedMotionVector(iStillPos) * 0.5f * FfxFloat32x2(RenderSize());
++#endif
+ #if defined(FFX_FRAMEINTERPOLATION_STILL_OCCLUDER2)
+             // FSR_STILL=2: by the projection on this texel's motion, not by length. The thing at the sample has less than
+             // 0.2 of this texel's motion along it, and the motion is more than 4 render texels (half vector); with
+diff --git a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_game_motion_vector_field.h b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_game_motion_vector_field.h
+index 0676982..dc5ce2e 100644
+--- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_game_motion_vector_field.h
++++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_game_motion_vector_field.h
+@@ -55,9 +55,17 @@ FfxUInt32 getPriorityFactorFromViewSpaceDepth(FfxFloat32 fViewSpaceDepthInMeters
+ // times this pixel's), and only when this pixel's surface came out from behind (the previous frame's colour at its
+ // vector differs from its own by more than FFX_FRAMEINTERPOLATION_STILL_FIELD_COLOUR in a channel). A surface that
+ // passes in front (a pole before the character) shows itself in the previous frame and is written as before.
++#if defined(FFX_FRAMEINTERPOLATION_WHEEL)
++// FSR_WHEEL (ffx-wheel.patch): the still tests see a wheel texel's carrier, the vector of the body it turns on, unless this
++// pixel's own surface is a wheel's (set per pixel in computeGameFieldMvs)
++static FfxBoolean s_bWheelSurface = false;
++#define FFX_FRAMEINTERPOLATION_STILL_VECTOR(iPos) LoadStillMotionVector(iPos, s_bWheelSurface)
++#else
++#define FFX_FRAMEINTERPOLATION_STILL_VECTOR(iPos) LoadDilatedMotionVector(iPos)
++#endif
+ FfxBoolean StillFieldHolds(FfxInt32x2 iTarget, FfxFloat32x2 fHalfPx, FfxFloat32 fViewZ)
+ {
+-    const FfxFloat32x2 fStillHalfPx = LoadDilatedMotionVector(iTarget) * 0.5f * FfxFloat32x2(RenderSize());
++    const FfxFloat32x2 fStillHalfPx = FFX_FRAMEINTERPOLATION_STILL_VECTOR(iTarget) * 0.5f * FfxFloat32x2(RenderSize());
+     if (length(fStillHalfPx) < 0.15f * length(fHalfPx) && length(fHalfPx - fStillHalfPx) > 4.0f)
+     {
+         return abs(ConvertFromDeviceDepthToViewSpace(LoadDilatedDepth(iTarget))) <= 1.25f * abs(fViewZ);
+@@ -82,7 +90,7 @@ FfxBoolean StillFieldLands(FfxInt32x2 iTarget, FfxFloat32x2 fHalfPx, FfxFloat32
+     const FfxInt32x2 iSrc = FfxInt32x2(floor(FfxFloat32x2(iTarget) + 0.5f - fBehindHalfPx));
+     if (!IsOnScreen(iSrc, RenderSize()))
+         return false;
+-    const FfxFloat32x2 fSrcHalfPx = LoadDilatedMotionVector(iSrc) * 0.5f * FfxFloat32x2(RenderSize());
++    const FfxFloat32x2 fSrcHalfPx = FFX_FRAMEINTERPOLATION_STILL_VECTOR(iSrc) * 0.5f * FfxFloat32x2(RenderSize());
+     const FfxFloat32x2 fLand = FfxFloat32x2(iSrc) + fSrcHalfPx - FfxFloat32x2(iTarget);
+     if (length(fSrcHalfPx) < 0.15f * length(fHalfPx) && length(fHalfPx - fSrcHalfPx) > 4.0f && all(abs(fLand) < 1.0f))
+     {
+@@ -106,6 +114,9 @@ void computeGameFieldMvs(FfxInt32x2 iPxPos)
+
+     const FfxFloat32 fDepthSample = LoadDilatedDepth(iPxPos + iDistortionPixelOffset);
+     const FfxFloat32x2 fGameMotionVector = LoadDilatedMotionVector(iPxPos + iDistortionPixelOffset);
++#if defined(FFX_FRAMEINTERPOLATION_WHEEL)
++    s_bWheelSurface = WheelBit(iPxPos + iDistortionPixelOffset);
++#endif
+     const FfxFloat32x2 fMotionVectorHalf = fGameMotionVector * 0.5f;
+     const FfxFloat32x2 fInterpolatedLocationUv = fUvInScreenSpace + fMotionVectorHalf;
+
+@@ -132,8 +143,16 @@ void computeGameFieldMvs(FfxInt32x2 iPxPos)
+         const FfxFloat32x2 fBehindUv = fUvInScreenSpace + fGameMotionVector;
+         const FfxInt32x2 iBehind = FfxInt32x2(floor(fBehindUv * FfxFloat32x2(RenderSize())));
+         const FfxFloat32x2 fBehindHalfPx = LoadDilatedMotionVector(clamp(iBehind, FfxInt32x2(0, 0), RenderSize() - 1)) * 0.5f * FfxFloat32x2(RenderSize());
++#if defined(FFX_FRAMEINTERPOLATION_WHEEL)
++        // FSR_WHEEL: the thing behind is still by its carrier where it is a wheel (the colour lookup below keeps its own
++        // vector, which follows the tyre's texture)
++        const FfxFloat32x2 fBehindStillHalfPx = FFX_FRAMEINTERPOLATION_STILL_VECTOR(clamp(iBehind, FfxInt32x2(0, 0), RenderSize() - 1)) * 0.5f * FfxFloat32x2(RenderSize());
++        const FfxBoolean bBehindStill = IsOnScreen(iBehind, RenderSize()) && length(fBehindStillHalfPx) < 0.15f * length(fHalfPxStill)
++                                        && length(fHalfPxStill - fBehindStillHalfPx) > 4.0f;
++#else
+         const FfxBoolean bBehindStill = IsOnScreen(iBehind, RenderSize()) && length(fBehindHalfPx) < 0.15f * length(fHalfPxStill)
+                                         && length(fHalfPxStill - fBehindHalfPx) > 4.0f;
++#endif
+         FfxBoolean bCameOutLand = bCameOut;
+ #if (FFX_FRAMEINTERPOLATION_STILL_FIELD_LAND & 2)
+         if (bBehindStill && !bCameOut)
+@@ -145,6 +164,16 @@ void computeGameFieldMvs(FfxInt32x2 iPxPos)
+             bCameOutLand = ffxMax(fToThing.x, ffxMax(fToThing.y, fToThing.z)) < ffxMax(fColourStep.x, ffxMax(fColourStep.y, fColourStep.z));
+         }
+ #endif
++#if defined(FFX_FRAMEINTERPOLATION_WHEEL)
++        // FSR_WHEEL: where this pixel's surface was in the previous frame the current frame shows a wheel, still by its
++        // carrier and not clearly farther: the surface came out from behind that wheel, whatever the colours (a dark tyre
++        // over dark asphalt differs by less than FFX_FRAMEINTERPOLATION_STILL_FIELD_COLOUR, and the bit 2 test needs a
++        // texture the tyre's own vector can follow). The geometric gate of design B, confined to wheels.
++        if (!s_bWheelSurface && bBehindStill && !bCameOutLand && WheelBit(iBehind))
++        {
++            bCameOutLand = abs(ConvertFromDeviceDepthToViewSpace(LoadDilatedDepth(iBehind))) <= 1.25f * abs(fViewSpaceDepth);
++        }
++#endif
+ #endif
+ #endif
+
+@@ -159,7 +188,11 @@ void computeGameFieldMvs(FfxInt32x2 iPxPos)
+ #if defined(FFX_FRAMEINTERPOLATION_STILL_FIELD_LAND) && FFX_FRAMEINTERPOLATION_STILL_FIELD_LAND
+                 && !(bCameOutLand && (StillFieldHolds(iSamplePos, fHalfPxStill, fViewSpaceDepth)
+ #if (FFX_FRAMEINTERPOLATION_STILL_FIELD_LAND & 1)
++#if defined(FFX_FRAMEINTERPOLATION_WHEEL)
++                                      || (bBehindStill && StillFieldLands(iSamplePos, fHalfPxStill, fViewSpaceDepth, fBehindStillHalfPx))
++#else
+                                       || (bBehindStill && StillFieldLands(iSamplePos, fHalfPxStill, fViewSpaceDepth, fBehindHalfPx))
++#endif
+ #endif
+                                       ))
+ #else
+diff --git a/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_disocclusion_mask_pass.hlsl b/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_disocclusion_mask_pass.hlsl
+index efc4031..c321bc0 100644
+--- a/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_disocclusion_mask_pass.hlsl
++++ b/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_disocclusion_mask_pass.hlsl
+@@ -36,6 +36,9 @@
+ #if defined(FFX_FRAMEINTERPOLATION_PREVZ)
+ #define FFX_FRAMEINTERPOLATION_BIND_SRV_PREVZ_KEPT                              8
+ #endif
++#if defined(FFX_FRAMEINTERPOLATION_WHEEL)
++#define FFX_FRAMEINTERPOLATION_BIND_SRV_WHEEL                                   9
++#endif
+
+ #define FFX_FRAMEINTERPOLATION_BIND_UAV_DISOCCLUSION_MASK                       0
+ #if defined(FFX_FRAMEINTERPOLATION_HOLD)
+diff --git a/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_game_motion_vector_field_pass.hlsl b/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_game_motion_vector_field_pass.hlsl
+index 44770e4..5e5b60a 100644
+--- a/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_game_motion_vector_field_pass.hlsl
++++ b/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_game_motion_vector_field_pass.hlsl
+@@ -30,6 +30,9 @@
+ #define FFX_FRAMEINTERPOLATION_BIND_SRV_OV_SAVE_A                               6
+ #define FFX_FRAMEINTERPOLATION_BIND_SRV_OV_SAVE_B                               7
+ #endif
++#if defined(FFX_FRAMEINTERPOLATION_WHEEL)
++#define FFX_FRAMEINTERPOLATION_BIND_SRV_WHEEL                                   8
++#endif
+
+ #define FFX_FRAMEINTERPOLATION_BIND_UAV_GAME_MOTION_VECTOR_FIELD_X              0
+ #define FFX_FRAMEINTERPOLATION_BIND_UAV_GAME_MOTION_VECTOR_FIELD_Y              1

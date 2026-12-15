@@ -1,16 +1,19 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  *
- * FSR test build: the injector's side of FSR_RES_PCT=toggle (which of the two sequences runs) and of FSR_DEPTH=hook (FSR
+ * FSR test build: the injector's side of FSR_RES_PCT=toggle (which of the three sequences runs) and of FSR_DEPTH=hook (FSR
  * reads the depth the game hands its upscaler). Included in lpz/source/mihawk/main.c after upinject.h; the parts without
  * state are in tools/fsr/resseq.h (host test: tools/fsr/test-res.c).
  */
 #pragma once
 #include "resseq.h"
+#ifdef FSR_DRS
+#include "drs_scale.h"
+#endif
 
 #ifdef FSR_RES_TOGGLE
 /* At the injector's start, before the sequence's memory is asked for (kind_size): the sequence for the size boot3's TAA2U
  * fix makes the game render at, read from the game's code. The config cannot tell (the menu changes it while the game
- * runs), the upscaler's vectors only later (the hook is installed after the allocation). Anything but exactly boot3's 50%
+ * runs), the upscaler's vectors only later (the hook is installed after the allocation). Anything but exactly boot3's 50%, 55%
  * or 60% (the game's own code, with its own changing size; another scale; another patch; unreadable): the 60% sequence is
  * set up as at any start, but the copy of the game's vectors never arms (upinject.h, fsr_copy_tick), so FSR_WAIT keeps
  * frame generation off for the session. A size the upscaler is handed that is not the chosen sequence's is refused by
@@ -24,10 +27,18 @@ static void fsr_res_choose(pid_t pid, FILE *f) {
   uint8_t b[FSR_TAA2U_READ] = {0}; float sc = 0.0f; int pct = -2, vi = FSR_VI_NOT;
   if (!kernel_proc_copyout(pid, BASE + FSR_TAA2U_RVA, b, sizeof b)) {
     pct = fsr_taa2u_pct(b, &sc);
+#ifdef FSR_DRS
+    uint8_t source[FSR_TAA2U_LEN];
+    fsr_drs_source(source, BASE);
+    if (!memcmp(b, source, sizeof source) && !kernel_proc_copyout(pid, FSR_DRS_ADDR, &sc, sizeof sc)) {
+      pct = fsr_drs_pct(sc);
+      g_drs_available = pct > 50;
+    }
+#endif
     float vs = 0.0f;
     if (pct == -1) { vi = fsr_taa2u_vi(b, &vs); if (vi != FSR_VI_NOT) sc = vs; if (vi == 50) pct = 50; }
   }
-  g_fsr_res_known = (pct == 50 || pct == 60) && lp_ft_select(pct);
+  g_fsr_res_known = lp_ft_select(pct);
   g_res_vi = g_fsr_res_known && vi == 50;
   if (g_fsr_res_known) {
     for (int i = 0; i < NRES; i++) if (RES_VAL[i] == pct) g_res_boot = i;   /* the menu's "(next start)" is against this */
@@ -50,7 +61,7 @@ static void fsr_res_choose(pid_t pid, FILE *f) {
 static void fsr_res_choose(pid_t pid, FILE *f) {
   uint8_t b[FSR_TAA2U_LEN] = {0}; float sc = 0.0f; int pct = -2;
   if (!kernel_proc_copyout(pid, BASE + FSR_TAA2U_RVA, b, sizeof b)) pct = fsr_taa2u_pct(b, &sc);
-  g_fsr_res_known = (pct == 50 || pct == 60) && lp_ft_select(pct);
+  g_fsr_res_known = lp_ft_select(pct);
   if (g_fsr_res_known) {
     for (int i = 0; i < NRES; i++) if (RES_VAL[i] == pct) g_res_boot = i;   /* the menu's "(next start)" is against this */
     fprintf(f, "fsr: res: boot3's TAA2U fix renders the game at %d%% (scale %.2f): the %ux%u sequence, %lu MiB, FSR_MVCHECK %u of %u "
@@ -75,7 +86,7 @@ static void fsr_res_choose(pid_t pid, FILE *f) {
 #ifdef FSR_RES_TOGGLE
 #define FSR_DP_PCT (g_fsr_res->pct)
 #else
-#define FSR_DP_PCT FSR_RES_PCT                   /* menu_logic.h: 60, or 50 with FSR_RES_PCT=50 */
+#define FSR_DP_PCT FSR_RES_PCT                   /* menu_logic.h: 60 by default, or 50 or 55 */
 #endif
 #define FSR_DP_STABLE 3                          /* seconds with new calls of the upscaler and the same depth descriptor */
 #define FSR_DP_AGAIN 30                          /* seconds between two switches */

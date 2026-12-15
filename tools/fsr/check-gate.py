@@ -7,8 +7,7 @@ camera cut) on the PC.
   tools/fsr/check-gate.py --selftest [fsr_manifest.json]
 
 The copy's size and mv_check's threshold come from the manifest of the build under test (default: the kernel folder's own
-fsr_manifest.json): 2304 x 1296 and 52, or, for an FSR_RES_PCT=50 build, 1920 x 1080, 36 and the gate_copy[_cut]_mv_r50
-kernels. Without a manifest that has FSR_MVCHECK's entry, 2304 x 1296 and 52.
+fsr_manifest.json): 2304 x 1296 and 52, 2112 x 1188 and 43 (_r55), or 1920 x 1080 and 36 (_r50). Without a manifest that has FSR_MVCHECK's entry, 2304 x 1296 and 52.
 
 --selftest: both kernels (out/fsr/gate_copy.spv and gate_copy_cut.spv, or LSFG_FSR_DIR) on lavapipe, with a control area
 laid out as uphook.h says (both slots' tags at FSR_CP_GPU + 16 + 64 s, the tags the list before found after its clear at
@@ -100,7 +99,7 @@ def set_size(manifest):
     MV_GW, MV_GH = MV_RW // MV_STEP, MV_RH // MV_STEP
     assert mv['grid'] == [MV_GW, MV_GH] and mv['samples'] == MV_GW * MV_GH, mv
     MV_MIN = mv['min']
-    MV_SUFFIX = '_r50' if M.get('res_pct') == 50 else ''
+    MV_SUFFIX = '_r%d' % M['res_pct'] if M.get('res_pct', 60) != 60 else ''
     MV_KERNELS = ('gate_copy_mv' + MV_SUFFIX, 'gate_copy_cut_mv' + MV_SUFFIX)
     assert gate['kernel'] in MV_KERNELS, ('the build\'s gate kernel is not one for its size', gate['kernel'], MV_KERNELS)
     print('size from %s: copy %d x %d, grid %d x %d, threshold %d, %s' % (manifest, MV_RW, MV_RH, MV_GW, MV_GH, MV_MIN, ' and '.join(MV_KERNELS)))
@@ -176,6 +175,7 @@ def want_area(cp, ctl0, fresh, cut, cutk, mvk, mv=None):
         if mv is None: mv = ctl0[cp['FSR_CP_MVCHECK'] // 4:cp['FSR_CP_MVCHECK'] // 4 + cp['FSR_CP_MVGROUPS']]
         m = sum(int(x) for x in mv) & 0xffffffff; bad = (m & 0xffff) + (m >> 16)
         if bad >= MV_MIN: inc(g + 3)
+        elif fresh and not cut: inc(g + 6)
         top = int(a[g + 4]); top = top & 0xffff if top >> 16 == cp['FSR_CP_MVTAG'] else 0
         if bad > top: a[g + 4], a[g + 5] = bad | cp['FSR_CP_MVTAG'] << 16, m
     return a
@@ -446,8 +446,8 @@ def mv_chain(cp, ref, rng, T, OTHER):
                     bad += not ok
                     print('%-16s %-7s %4dx%-4d %-56s count %5d (%s): %d texels differ from the %s frame, counters %s, other words changed %d (%.1f s)%s' % (
                         kern, fmt, w, h, name, count, 'cut' if cut else 'fresh' if fresh else 'stale', differ, 'generated' if shown else 'current',
-                        'right' if not wrong[g:g + 6].any() else 'WRONG (%s)' % ' '.join('%#x' % x for x in c[g:g + 6]),
-                        int(np.concatenate([wrong[:g], wrong[g + 6:]]).sum()), time.time() - t, '' if ok else '  FAIL'))
+                        'right' if not wrong[g:g + 7].any() else 'WRONG (%s)' % ' '.join('%#x' % x for x in c[g:g + 7]),
+                        int(np.concatenate([wrong[:g], wrong[g + 7:]]).sum()), time.time() - t, '' if ok else '  FAIL'))
     return bad
 
 

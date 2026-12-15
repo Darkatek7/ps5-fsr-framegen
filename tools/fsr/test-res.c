@@ -4,7 +4,7 @@
  *   cc -O2 -Wall -Wextra -Werror tools/fsr/test-res.c -o /tmp/test-res && /tmp/test-res
  * What it shows:
  *   fsr_taa2u_pct     the game's own TAA2U::Update -> 0; exactly boot3's patch (lpz/source/boot3/main.c, build_res_fix:
- *                     mov eax, pct / 100.0f, then the tail) for 50 and 60 -> 50, 60; the patch for 55, 65, 67, another
+ *                     mov eax, pct / 100.0f, then the tail) for 50, 55 and 60; the patch for 65, 67, another
  *                     float, another tail, another opcode, garbage -> -1
  *   fsr_res_choose    the sequence of what boot3 patched in, its line, the menu's g_res_boot; unknown (the game's own
  *                     code, another scale, unreadable): the 60% sequence set up, g_fsr_res_known 0, a line and a toast
@@ -41,18 +41,18 @@ static int failed, checks;
 
 /* ---- stand-ins: the sequences, lsfg_build.h's selection, the menu's values */
 struct lp_pipe { uint64_t total; int id; };
-static const struct lp_pipe FT60 = {222ull << 20, 60}, FT50 = {196ull << 20, 50};
+static const struct lp_pipe FT60 = {222ull << 20, 60}, FT50 = {196ull << 20, 50}, FT55 = {208ull << 20, 55};
 static struct lp_pipe FT = {222ull << 20, 60};
 static const struct lp_pipe *g_lp = &FT;
 #define FSR_RES_TOGGLE
 #define FSR_DEPTH_HOOK
 #define FSR_HOOK_CALLS
 #include "resseq.h"
-static const struct fsr_res_seq FSR_RES_SEQ[2] = {{60, 2304, 1296, 52, 46656, &FT60}, {50, 1920, 1080, 36, 32400, &FT50}};
+static const struct fsr_res_seq FSR_RES_SEQ[] = {{60, 2304, 1296, 52, 46656, &FT60}, {50, 1920, 1080, 36, 32400, &FT50}, {55, 2112, 1188, 43, 39072, &FT55}};
 static const struct fsr_res_seq *g_fsr_res = &FSR_RES_SEQ[0];
 static int g_fsr_res_known;
 static int lp_ft_select(int pct) {                     /* lsfg_build.h's */
-  for (int i = 0; i < 2; i++) if (FSR_RES_SEQ[i].pct == pct) { FT = *FSR_RES_SEQ[i].pipe; g_fsr_res = &FSR_RES_SEQ[i]; return 1; }
+  for (size_t i = 0; i < sizeof FSR_RES_SEQ / sizeof FSR_RES_SEQ[0]; i++) if (FSR_RES_SEQ[i].pct == pct) { FT = *FSR_RES_SEQ[i].pipe; g_fsr_res = &FSR_RES_SEQ[i]; return 1; }
   return 0;
 }
 static const int RES_VAL[] = {50, 55, 60, 65, 67};
@@ -85,6 +85,12 @@ static void boot3_patch(uint8_t *b, int pct) {
   float f = pct / 100.0f; uint32_t u; memcpy(&u, &f, 4);
   static const uint8_t tail[13] = {0x89,0x87,0x90,0x00,0x00,0x00, 0x89,0x87,0x94,0x00,0x00,0x00, 0xc3};
   b[0] = 0xb8; memcpy(b + 1, &u, 4); memcpy(b + 5, tail, 13);
+}
+/* boot3's build_res_fix with FSR_SOLIZ: one 8-byte store, render scale and the 2/3 post chain */
+static void soliz_patch(uint8_t *b, int pct) {
+  float f = pct / 100.0f, post = 2.0f / 3.0f; uint32_t u, p; memcpy(&u, &f, 4); memcpy(&p, &post, 4);
+  static const uint8_t tail[8] = {0x48,0x89,0x87,0x90,0x00,0x00,0x00,0xc3};
+  b[0] = 0x48; b[1] = 0xb8; memcpy(b + 2, &u, 4); memcpy(b + 6, &p, 4); memcpy(b + 10, tail, 8);
 }
 
 /* ---- the injector's state for the depth tick */
@@ -126,12 +132,17 @@ static void test_taa2u(void) {
   memcpy(b, FSR_TAA2U_ORIG, sizeof b); CHECK(fsr_taa2u_pct(b, &sc) == 0 && sc == 0.0f);
   boot3_patch(b, 50); CHECK(fsr_taa2u_pct(b, &sc) == 50 && sc == 0.5f);
   boot3_patch(b, 60); CHECK(fsr_taa2u_pct(b, &sc) == 60 && sc == 0.6f);
-  const int other[] = {55, 65, 67, 59, 61, 100, 0};
+  boot3_patch(b, 55); CHECK(fsr_taa2u_pct(b, &sc) == 55 && sc == 0.55f);
+  const int other[] = {54, 56, 65, 67, 59, 61, 100, 0};
   for (unsigned i = 0; i < sizeof other / sizeof other[0]; i++) { boot3_patch(b, other[i]); CHECK(fsr_taa2u_pct(b, &sc) == -1); }
   boot3_patch(b, 60); b[1] ^= 1; CHECK(fsr_taa2u_pct(b, &sc) == -1);            /* a float one step off */
   boot3_patch(b, 60); b[17] = 0xcc; CHECK(fsr_taa2u_pct(b, &sc) == -1);         /* another tail */
   boot3_patch(b, 60); b[0] = 0xb9; CHECK(fsr_taa2u_pct(b, &sc) == -1);          /* another register */
   boot3_patch(b, 50); b[8] = 0x88; CHECK(fsr_taa2u_pct(b, &sc) == -1);
+  soliz_patch(b, 50); CHECK(fsr_taa2u_pct(b, &sc) == 50 && sc == 0.5f);         /* FSR_SOLIZ: movabs rax, both scales */
+  soliz_patch(b, 60); CHECK(fsr_taa2u_pct(b, &sc) == 60 && sc == 0.6f);
+  soliz_patch(b, 50); b[10] ^= 1; CHECK(fsr_taa2u_pct(b, &sc) == -1);           /* another tail */
+  soliz_patch(b, 50); b[6] ^= 1; CHECK(fsr_taa2u_pct(b, &sc) == -1);            /* another post-chain scale */
   memcpy(b, FSR_TAA2U_ORIG, sizeof b); b[5] ^= 0x10; CHECK(fsr_taa2u_pct(b, &sc) == -1);   /* the game's code, changed */
   memset(b, 0, sizeof b); CHECK(fsr_taa2u_pct(b, &sc) == -1);
   memset(b, 0xff, sizeof b); CHECK(fsr_taa2u_pct(b, &sc) == -1);
@@ -150,6 +161,9 @@ static void test_choose(void) {
   CHECK(g_fsr_res_known == 1 && g_fsr_res == &FSR_RES_SEQ[1] && FT.id == 50 && RES_VAL[g_res_boot] == 50 && g_toasts == 0);
   CHECK(!strcmp(g_log, "fsr: res: boot3's TAA2U fix renders the game at 50% (scale 0.50): the 1920x1080 sequence, 196 MiB, "
                        "FSR_MVCHECK 36 of 32400 samples; the config says 50%\n"));
+  choose(55, 0, 2);
+  CHECK(g_fsr_res_known && FT.id == 55 && RES_VAL[g_res_boot] == 55 && g_toasts == 0);
+  CHECK(strstr(g_log, "2112x1188") && strstr(g_log, "43 of 39072"));
   choose(60, 0, 0);   /* the menu changed the file to 50% while the game ran at 60% */
   CHECK(g_fsr_res_known == 1 && g_fsr_res == &FSR_RES_SEQ[0] && FT.id == 60 && RES_VAL[g_res_boot] == 60);
   CHECK(!strcmp(g_log, "fsr: res: boot3's TAA2U fix renders the game at 60% (scale 0.60): the 2304x1296 sequence, 222 MiB, "

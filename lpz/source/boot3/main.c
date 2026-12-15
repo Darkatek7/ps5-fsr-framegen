@@ -44,6 +44,9 @@ static void notify(const char *msg) {
 #define POOL_CUT         0x8000000ULL        /* 128 MB taken from the main pool */
 #endif
 #if defined(LPZ_FSR) && defined(FSR_LPZ13)
+#ifdef FSR_DRS
+#include "drs_scale.h"
+#endif
 #include "resseq.h"   /* tools/fsr: boot3's TAA2U fix and VI-Patch's resolution options as the injector decodes them */
 #endif
 #ifdef LPZ_FSR   /* FSR test build: its sequence is larger than 96 MiB; tools/fsr/build-test.sh writes the cut it needs */
@@ -206,10 +209,10 @@ static const struct fix_site GFX_FIX[] = {
   {0x3f741c5u, 6, {0x8b,0x83,0xa4,0x0d,0x00,0x00}, {0x31,0xc0,0x90,0x90,0x90,0x90}},   /* volumetrics (light) tier 0 */
 };
 /* internal resolution: TAA2U::Update() becomes "fixed scale" (18 bytes): mov eax,<scale>; mov [rdi+0x90],eax;
- * mov [rdi+0x94],eax; ret. The frame gen was made for 60% (2304x1296 at a 4K output; an FSR_RES_PCT=50 FSR build: 50%). */
+ * mov [rdi+0x94],eax; ret. The frame gen was made for 60% (2304x1296 at a 4K output; FSR builds also support 50% and 55%). */
 static struct fix_site g_res_fix = {0x62eadc0u, 18,
   {0xc4,0xe2,0x79,0x18,0x05,0x23,0x0c,0x99,0x03,0xc5,0xf8,0x13,0x87,0x90,0x00,0x00,0x00,0xc3}, {0}};
-#ifdef LPZ_FSR   /* FSR build: 60, or 50 with tools/fsr/build-test.sh's FSR_RES_PCT=50 (menu_logic.h has the same default) */
+#ifdef LPZ_FSR   /* FSR build: 60 by default, or 50 or 55 (menu_logic.h has the same default) */
 #ifndef FSR_RES_PCT
 #define FSR_RES_PCT 60
 #endif
@@ -227,8 +230,8 @@ static int read_res_pct(void) {   /* "res_pct=" in the LPZ config (menu: Render 
 #ifdef LPZ_FSR   /* FSR build: its passes and the copy of the game's vectors are built for FSR_RES_PCT (60%: 2304x1296); the game
                   * crashed at load with res_pct=67 (2026-12-03). The file's value is ignored here, before the game
                   * renders a frame; the injector writes FSR_RES_PCT into the file later (menu_logic.h, fsr_cfg_pin). */
-#ifdef FSR_RES_TOGGLE   /* FSR_RES_PCT=toggle: 60% or 50%, as chosen in the FSR menu (the injector runs the sequence for it) */
-  if (v == 50 || v == 60) return v;
+#ifdef FSR_RES_TOGGLE   /* FSR_RES_PCT=toggle: 50%, 55% or 60%, as chosen in the FSR menu (the injector runs the sequence for it) */
+  if (v == 50 || v == 55 || v == 60) return v;
   fprintf(g_log, "config: res_pct %d is not supported by the FSR build, using 60\n", v);
   return 60;
 #else
@@ -246,8 +249,19 @@ static int read_native_gfx(void) {   /* "graficos_nativos=1" in the LPZ config (
 }
 static void build_res_fix(int pct) {
   float f = pct / 100.0f; uint32_t b; memcpy(&b, &f, 4);
+#ifdef FSR_SOLIZ
+  /* SOLIZ Lite (1080p -> 1440p): the render scale follows res_pct, the post-chain scale stays the game's 1440p
+   * (ViceFX's UL_POST_1440 = 2/3) so the TAA output target is 2560x1440. One 8-byte store writes both fields
+   * (+0x90 render, +0x94 post chain): movabs rax, <both>; mov [rdi+0x90], rax; ret (18 bytes). */
+  float post = 2.0f / 3.0f; uint32_t pb; memcpy(&pb, &post, 4);
+  uint64_t both = (uint64_t)b | ((uint64_t)pb << 32);
+  g_res_fix.patch[0] = 0x48; g_res_fix.patch[1] = 0xb8; memcpy(g_res_fix.patch + 2, &both, 8);
+  static const uint8_t tail2[8] = {0x48, 0x89, 0x87, 0x90, 0x00, 0x00, 0x00, 0xc3};
+  memcpy(g_res_fix.patch + 10, tail2, 8);
+#else
   static const uint8_t tail[13] = {0x89,0x87,0x90,0x00,0x00,0x00, 0x89,0x87,0x94,0x00,0x00,0x00, 0xc3};
   g_res_fix.patch[0] = 0xb8; memcpy(g_res_fix.patch + 1, &b, 4); memcpy(g_res_fix.patch + 5, tail, 13);
+#endif
 }
 static void apply_fix_group(pid_t pid, const struct fix_site *s, int n, const char *name) {
   int orig = 1, done = 1; uint8_t cur[sizeof s->orig];   /* same size as the saved bytes (before 10: the 18-byte one overflowed) */
@@ -310,6 +324,21 @@ int main(void) {
     if (read_native_gfx()) fprintf(g_log, "graphics: native (shadows and volumetrics as the game ships them)\n");
     else apply_fix_group(pid, GFX_FIX, 3, "graphics (shadows, volumetrics)");
     int pct = read_res_pct(); build_res_fix(pct);
+#ifdef FSR_DRS
+    /* Only take the scale slot when both the game and our state are pristine.
+     * Otherwise leave the regular fixed-scale and external-patch handling intact. */
+    uint8_t original[FSR_TAA2U_LEN], state[0xf00];
+    struct fsr_drs_initial scale = FSR_DRS_INITIAL(pct), check = {0};
+    if (pct > 50 && !kernel_proc_copyout(pid, BASE + FSR_TAA2U_RVA, original, sizeof original) &&
+        !memcmp(original, FSR_TAA2U_ORIG, sizeof original) &&
+        !kernel_proc_copyout(pid, MH_STATE_ADDR, state, sizeof state) &&
+        !memcmp(state, (const uint8_t[0xf00]){0}, sizeof state) &&
+        !kernel_proc_copyin(pid, &scale, FSR_DRS_ADDR, sizeof scale) &&
+        !kernel_proc_copyout(pid, FSR_DRS_ADDR, &check, sizeof check) && !memcmp(&check, &scale, sizeof check)) {
+      fsr_drs_source(g_res_fix.patch, BASE);
+      fprintf(g_log, "internal resolution: dynamic scale available, ceiling %d%%\n", pct);
+    }
+#endif
     fprintf(g_log, "internal resolution: %d%%\n", pct);
     apply_fix_group(pid, &g_res_fix, 1, "internal resolution (TAA2U)");
 #if defined(LPZ_FSR) && defined(FSR_LPZ13)   /* VI-Patch's resolution option there instead (tools/fsr/resseq.h): said, left as it is */

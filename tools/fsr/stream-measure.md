@@ -7329,3 +7329,632 @@ Open before run 108 (answered there except the last point): whether the hardware
 the labels missing: a FAILED, safe), whether the MEC takes this WRITE_DATA, whether the driver wants another alignment or
 size of an ACB, and what a GPU fault on that queue would do to the game. A submission that never ran stays in that
 queue's ring and points into LPZ's allocation; LPZ's teardown frees it.
+
+## Standalone Vulkan graphics and compute benchmark
+
+`async-bench.sh` runs an off-screen draw and an independent compute shader in their own Vulkan application. Each
+workload writes 1,048,576 words to a separate buffer. After both fences signal, the benchmark compares every word
+to a CPU reference, including the warm-up run. Every run starts with complementary values in the buffers so stale
+output fails the check.
+
+Run on Linux with Vulkan headers and loader, a C compiler and `glslangValidator`.
+
+```sh
+sh tools/fsr/async-bench.sh
+```
+
+Pass `--require-split` to make the hardware test fail when the selected device exposes only one usable queue.
+Vary `--compute-rounds N` from 1 to 256 (default 32) to compare lighter and heavier compute jobs with
+the same graphics job. The shader specialization constant and CPU verifier receive the same value.
+The 8, 32 and 64 round checks passed on lavapipe. This tests scheduling and output integrity locally.
+The PS5 build still runs its graphics list on the existing queue.
+
+The existing shader container also runs the correctness check on lavapipe.
+
+```sh
+docker run --rm -v "$PWD:/repo:ro" -w /repo \
+  -e VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json \
+  ps5fg-shaders sh tools/fsr/async-bench.sh
+```
+
+Each queue layout runs twice per round. The serial case makes compute wait for graphics using a semaphore.
+The independent case removes that wait. With a second timestamped compute queue, the same comparison runs
+across queues too. This separates the effect of removing a dependency from the choice of queue.
+
+After warm-up, 21 rounds rotate the mode order. The benchmark reports median and p95 elapsed time from the first
+CPU submission until both fences signal. It also reports the median paired difference and counts how many rounds
+favoured the second mode. The individual graphics and compute durations use timestamp pairs from their own queues.
+Use a GPU profiler timeline to observe overlap directly. [Vulkan queues](https://docs.vulkan.org/guide/latest/queues.html)
+[Vulkan timestamp queries](https://docs.vulkan.org/samples/latest/samples/api/timestamp_queries/README.html)
+
+The local lavapipe run passed every output check in both one-queue modes. The required-split test refused this
+single-queue device as intended. A second timestamped compute queue is still needed to exercise both split modes.
+The experiment is independent of the PS5 build. Its CPU timings cannot establish GPU overlap on the console.
+
+## Development build after v1.3.0 (PC checks only)
+
+### Interpolation
+
+The PERF4 shader now reads the depth bit after the motion and moving-UI tests and before the two endpoint light
+samples. A clear bit leaves the light selection at zero, so neither the samples nor the thin-shadow test can affect
+the output. The colour and inpainting computations still run. The trace counter `early depth skips` measures eligible
+pixels in the reference shader. It does not measure GPU time or account for lanes sharing a wave.
+
+### Render resolution
+
+The toggle build includes 50%, 55% and 60%. The menu saves the percentage for the next game start. A fixed 55%
+build uses `FSR_RES_PCT=55`. The output stays at 3840x2160. The 2112x1188 motion check uses 264x148 complete
+8x8 cells (39,072 samples), with a threshold of 43 invalid samples. The next centre would land on row 1188, just
+outside the image. The interpolation and atlas tests include the last four rows. The actual texture dimensions
+and depth choice at 55% still need confirmation on hardware.
+
+### Auto GPU load
+
+Full moves to Slim after two consecutive windows of at least 500 ms and ten samples each. Each window
+must average at least 34.2 ms or have at least 25% of its intervals over 36 ms. The latter condition catches
+a repeating 29/38 ms cadence that averages 33.5 ms. It also blocks the return trial until pacing stabilizes. At a constant 36 ms the host test switches after 28 intervals (1008 ms). A single 120 ms hitch followed by
+healthy intervals and alternating heavy and healthy half-seconds both stay in Full. Slim still requires three
+one-second windows of at least 20 intervals averaging at most 33.8 ms and the existing 20 to 160 second hold.
+Forced modes, gap handling and the six-second trial period are unchanged.
+
+### Local verification
+
+- `check-same.py perf4 --fuzz 7 --big 4 --big50 4 --big55 6 --neg --trace` plus four recorded SDR scenes
+  matched the reference colour and inpainting mask byte for byte. All seven original negative controls were caught.
+  On the two driving captures, the early depth test skipped lighting samples at 392,358 and 105,419 of
+  8,294,400 pixels. Those counts describe work skipped in the shader. Frame times still need a console test.
+- `--render55` on the driving and railing scenes gave two more exact matches using resampled depth and vectors.
+  The original captures used 60%. The 55% atlas case and six 2112x1188 HUD fuzz cases passed.
+- All three gate self-tests passed. For each size, the combined build reproduced the standalone sequence's
+  command lists and tables exactly and the list checker caught all 30 injected faults. The menu, resolution
+  and GPU load host tests passed.
+
+### Optional sharpening (FSR_SHARP=1, local tests only)
+
+The two passes run after the optional lighting corrections and before moving markers and the final frame gate.
+The first computes a signed luma correction in a separate R8_UINT image. An offset of 128 means no change.
+The second only updates pixels with nonzero corrections and limits the equal RGB shifts to preserve channel
+differences. The R8 image adds about 8 MiB at 3840x2160. The sequence fits the existing pool at 50%, 55% and 60%.
+With Off selected both passes still dispatch, returning before accessing any image.
+
+Run the reference checks in the shaders container after building the development configuration in the README.
+
+```sh
+docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:$PWD" -w "$PWD" ps5fg-shaders \
+  python3 -B tools/fsr/check-sharpen.py
+```
+
+- Synthetic checks cover SDR and HDR, odd sizes, current and previous HUD coverage across cell and word boundaries,
+  stable images, low-amplitude grain, isolated peaks, edges, colour differences, alpha and local luma bounds.
+  The HDR reference binding uses RGB10_A2 in Vulkan. RADV emitted identical console code for both formats.
+- With `--captures out/keep/cap` on the local archive, Off preserved all 11 sampled HDR outputs from run 60 and
+  six 4K SDR inputs from run 62 byte for byte. Low with adaptive sharpening, HUD protection and 50% HDR strength
+  changed at most four HDR codes or two SDR codes per channel. All detected current HUD pixels stayed unchanged.
+  Run 60 sampled every second display pixel on both axes. Run 62 used its current input as the filter target.
+- In the static run60-turn-hud1-static capture the temporal check reduced the number of changed pixels from
+  399,285 to 5,603 of 2,073,600 at Low. This measures selectivity. There is no ground-truth middle frame here.
+- Console follow-up should compare a build without FSR_SHARP, the compiled filter at Off and then Low at the
+  same render size and GPU load. Check the GPU time and missed frames during a slow pan past railings, a fast
+  camera turn, a drive at night and a static view with text. Check for alternating edge contrast and grain in
+  both SDR and HDR. No console timings for these passes yet.
+
+### Motion and lighting corrections (development build, PC only)
+
+The two sharpening passes also implement three optional corrections with the same R8 scratch image.
+All three start off. The first pass looks up the game motion field at render resolution, projects the
+midpoint into both display frames and checks visibility. Missing vectors, off-screen footprints and
+current or previous HUD coverage are excluded. Single-sided visibility allows a partial blend to move
+towards the visible sample. Two aligned samples that agree can stabilize a thin edge. When they disagree
+in a dark region, agreement between both frames at the fixed screen position can indicate a displaced
+shadow or reflection. The latter is a local brightness correction, with no reconstruction of geometry.
+
+The first version moved some stationary pixels and increased total error in two driving tests.
+The revised filter leaves a stable pixel alone and needs support from a real frame at the output pixel
+for at least half the shift. It limits the change to 10 SDR or 20 HDR codes per channel and preserves alpha.
+These are separate limits from the optional sharpening strength. Sharpening is skipped at corrected pixels.
+
+The original lab check used the v111 chain from check-same.py, with a synthetic HUD. It takes the motion field and
+mask at pxl_apply and the generated picture just before ui_draw. After the README build, use
+`tools/fsr/check-sharpen.py --scene <scene-directory>` in the shader container, with the lab mounted at
+`LAB` and `LAB_SISTER` set to this checkout. Repeat the flag to check more scenes. The capture-only
+test above still runs without the lab.
+
+- The eight reference scenes were the four three-frame captures tri-d01, tri-d02, tri-d03 and tri-foot1
+  (middle frame withheld, vectors composed with the lab's occlusion rule), and the synthetic foot-h61,
+  night-car-60, n93-night1-hdr and n93-night3-hdr. The last two driving captures tri-d02 and tri-d03
+  were reserved until after tuning.
+- With all three corrections enabled and sharpening off, the sum of absolute RGB code errors decreased
+  in each scene. In the recorded replay, 245,584 pixels improved and 103,799 worsened. Running the full
+  chain again for tri-d02 gave 6,531 worsened pixels instead of 6,533. Reusing the same saved inputs to
+  the correction passes reproduced the counts exactly. Counts compare
+  each pixel's sum across the three channels against its reference. No SDR and PQ error magnitudes are
+  added across scenes. With sharpening set to Low, adaptive and HUD protection on and HDR at 50%, the
+  error increased in foot-h61 versus the unfiltered picture.
+- Four further 4K replays used the driving, railing, water and sky captures run62-drive-1, run69-railing-1,
+  run69-water-1 and run69-sky-r1. They lack a reference middle frame. Across all twelve replays, current
+  HUD pixels and pixels identical in both inputs and the generated frame stayed unchanged.
+- Auto uses the existing completed GPU clock samples for the whole frame-generation list. Slim pauses Auto.
+  Two successive windows of 16 samples averaging at least 7.5 ms also pause it. Full can restore the effects
+  after six windows at or below 6 ms and a cooldown of 10 seconds after overload or 3 seconds after Slim,
+  whichever expires later. Night lighting pauses separately at 6.8 ms for two windows. It resumes after
+  four windows at or below 6.2 ms with the other corrections available. When all corrections pause,
+  the shader initializes scratch until both passes can be skipped together.
+  `test-quality.c` exercises the policy on the host. The thresholds are estimates pending console measurements.
+
+
+### Performance build checks
+
+The optional filter pair has its own switch after the two lighting groups. Its final barrier always runs.
+The list verifier replays 96 combinations per resolution (six slots, eight switch combinations, capture on/off).
+The host switch test checks all 18 headers and both filter transitions independently of Full/Slim.
+The shader also rejects regions where local contrast and brightness rule out every selected correction
+before fetching motion and visibility. Sharpening remains available on those pixels when it can have an effect.
+
+The PERF4 interpolation pass avoids the optical-flow lookup and associated colour taps in three
+cases. FSR uses the game estimate for the first ten frames after a reset and where the binary
+disocclusion mask rejects either sample. The third case has two valid, in-bounds game samples
+with identical RGB and full similarity. The optical-flow field itself is still built. The `flow lookup skipped` trace counts eligible pixels, including cases where the
+old matching-vector rule would already have avoided the colour taps. An additional negative control
+disables flow everywhere to verify that the comparison detects a missing fallback.
+
+`check-stats.py` runs the FPS shader on lavapipe and checks the four modes, individual packed readings
+and the 273×112 save area. `test-quality.c` checks the rolling and benchmark timing arithmetic as well
+as the two GPU thresholds. The 1% low is 1000 divided by the mean of the slowest ceil(N/100) valid
+game submission intervals in milliseconds. Samples across a menu, stale input, capture, or a gap of
+at least 200 ms are excluded. Fewer than 100 intervals yield no low reading. The log uses -1 ms for
+a missing GPU average. The 7200 interval storage limit bounds a run even if a game exceeds 120 Hz.
+
+The final PERF4 test compared the output and inpainting mask with the earlier reference using
+`check-same.py perf4 --fuzz 7 --big 4 --big50 4 --big55 6 --trace --neg` and five further scene
+replays. All 26 pairs were byte-identical and all eight negative controls were detected. With the
+same synthetic HUD as the earlier lab tests, the instrumented reference counted 1,137,136 and
+717,963 eligible pixels out of 8,294,400 on run62-drive-1 and run62-drive-2. The railing and sky
+replays counted 367,217 and 347,342, and n93-night1-hdr counted 476,358. The SDR replays use
+reprojected stand-ins for the kept image. The HDR scene uses its recorded kept image. GPU waves
+can still execute the lookup for neighbouring lanes. These counts do not predict a frame-time gain.
+
+Run `tools/fsr/test-performance.sh` after the development build to check the timing logic, five menu
+variants and the three generated list layouts on Linux. For a build in another directory, set
+`LSFG_FSR_DIR` to the directory containing `fsr_lean.h` and `lsfg_pipe_ft_res.h`.
+
+The first console startup check used build `badd120b`. Its log confirmed the 3023-word lists, 216 MiB
+sequence and successful readback of the filter skip. That startup check never reached an active FSR
+frame. The subsequent local build `e0ac9d55` includes the reset and visibility shortcuts above.
+Only the PERF4 interpolation binary changed among the generated compute shaders.
+
+
+### Ultra and frame pacing in the development build
+
+The console session on 12 December used the earlier performance build, with HDR, 60% render
+scale and 60 Hz output. A flight segment in Slim averaged about 5.54 ms per GPU list with
+602 of 1995 game intervals over 34.5 ms. A later Full segment with sharpening and the three
+corrections enabled averaged about 7.6 ms per list, with 83–90% of intervals late. The scenes
+and filters changed between measurements. These samples motivated the two-second escalation
+from Slim and the longer observation period for failed Full trials. They cannot establish
+the savings from either change.
+
+The two command lists remain Full and Slim. Ultra uses the Slim list with bit 10 of UI word
+3 set. In a build with sharpening, lean switching and the level-1 search, each 16×16 group
+of level-1 luma samples checks the four predictions left by level 2. Each lane compares four
+consecutive luma codes at the predicted position. A sum of absolute differences above 16
+in any lane forces the entire group to run the original search. Partial groups always run it.
+The filter and scale passes still run for all groups. The test costs extra GPU work, and the
+net effect depends on scene content. Separate GPU and game timing lines distinguish
+`ultra` from `lean`. The latter label means Slim. The list residency summary combines both.
+
+Run `tools/fsr/check-same.py adaptive --trace --scenes DIR ...` in the shader environment
+after the development build. With the mode disabled, the reference is the stock search.
+With it enabled, a CPU implementation selects the prediction or the stock search result
+for each group. The trace also compares final RGB values for Slim and Ultra after inpainting
+and HUD compositing, with optional image filters disabled on both paths. The trace uses
+the PC interpolation chain with a synthetic HUD. Its reference is Slim, so a difference
+alone cannot show which frame looks better. The percentage threshold uses the largest
+channel difference at each pixel in encoded RGB, including PQ codes for HDR.
+
+The Ultra development build passed 27 vector comparisons on lavapipe, covering four
+synthetic inputs and five scene replays at three UI settings. Each 4K scene has 8160
+level-1 search groups. The following differences compare two generated images per pair.
+
+| Replay | Skipped groups | Changed RGB pixels | Pixels differing by over 1% of code range | Peak channel difference |
+|---|---:|---:|---:|---:|
+| run62-drive-1 | 1133 | 0.154% | 0.0032% | 9.02% |
+| run62-drive-2 | 2252 | 0.219% | 0.0090% | 16.86% |
+| run69-railing-1 | 2872 | 0.370% | 0.0021% | 5.88% |
+| run69-sky-r1 | 4312 | 0.551% | 0.0043% | 19.22% |
+| n93-night1-hdr | 1246 | 4.039% | 0.0247% | 9.19% |
+
+Sparse large differences warrant a visual check in motion. For a console comparison, use
+the same route and render scale for two 60-second runs, first Slim and then Ultra. Turn
+off sharpening and all three corrections in both runs to isolate adaptive flow. Compare
+GPU list time, game frame time, 1% low and late frames. Auto can switch tiers during
+a run, so reserve it for a separate pacing test.
+
+### Adaptive interpolation and queue control
+
+The development sequence with PERF4, SHARP and LEAN now uses `fi_setup_adaptive` and the
+`_uim_p4a` interpolation variant. Setup copies bit 10 from UI word 3 into word 2 of the existing
+12-word counter slot. The SDK keeps words 0 and 1. This keeps interpolation at its 16-binding
+limit. The original setup kernel remains available for the reference chain.
+
+For Ultra, interpolation reuses the game samples when both sources are valid, the half-vector
+is at most 16 display pixels long, the largest channel difference is at most 0.008 and normalized
+similarity is at least 0.9985. For half-vectors over 16 and up to 32 display pixels, the
+channel limit tightens to 0.0039 and the similarity threshold rises to 0.9995. Both HUD weights and the lighting adjustment must be zero.
+The moving HUD fallback stays separate. With both sources visible, the ordinary blend gives
+optical flow at most about 0.15% weight in this region. This shortcut changes the blend only
+where PERF4 would still fetch the optical-flow field.
+
+Run `python3 tools/fsr/check-interpolation.py [scene directories...]` in the shader environment
+after the development build. The test checks the setup words and compares the new interpolation
+pass with PERF4 on the same inputs, including the same optical-flow field. The disabled mode
+must match byte for byte. Ultra must preserve the inpainting mask and stay within one SDR or
+two HDR channel codes. An instrumented variant counts additional skipped lookups. The trace
+counts pixels, while the GPU executes groups of lanes. The cost of the new checks and the net
+effect on GPU time require a console measurement.
+
+The PC run for build `d874a826` checked eight synthetic cases including resets, plus these
+five 4K scene pairs. The table isolates the interpolation change with adaptive optical flow
+enabled on both sides. Each pair kept the same inpainting mask. The largest channel difference
+was one SDR code. The HDR pair matched exactly. These are individual frames.
+
+| Replay | Additional skipped flow lookups | Pixels with changed RGB |
+|---|---:|---:|
+| run62-drive-1 | 6.67% | 0.0050% |
+| run62-drive-2 | 10.94% | 0.0193% |
+| run69-railing-1 | 0.36% | 0.0001% |
+| run69-sky-r1 | 0.53% | 0.0001% |
+| n93-night1-hdr | 1.37% | 0.0000% |
+
+For the pacing test, keep GPU load fixed and compare Smoother, Lower lag and Auto on the
+same route. The existing flip ring supplies display flip counts, queue depth and limiter wait
+time. Auto tries a limit of two after three windows of 30 frames meeting all these conditions.
+
+- Mean interval at most 33.7 ms and at most three frames exceeding 34.5 ms.
+- At most one interval with a flip count other than two.
+- At least three submissions with three or more pending flips and no waits of 4 ms or longer.
+
+A limiter timeout immediately requests three. Two one-flip and two three-flip intervals
+within any eight samples at queue depth two also request three, even across a window
+boundary. Six intervals of 38 ms or longer in eight, or four intervals both over 34.5 ms
+and uneven in twelve, also trigger early recovery. Otherwise the fallback requires one 30-frame
+window averaging at least 34.2 ms, eight late intervals, four uneven intervals or five waits
+of at least 4 ms. Gaps and invalid samples break the streak. A separate GPU load rule
+counts pairs as the smaller of the counts of one-flip and three-flip intervals in a window.
+At least two pairs covering at least 20% of intervals count as uneven pacing. The pairs need
+not be adjacent. Only Auto GPU load responds. Fixed GPU load and automatic queue depth
+can be used together. These interval counts do not measure controller latency.
+
+### Live resolution feasibility
+
+The launch scale sets the allocation size. With `FSR_DRS=1` the injector can also select a
+smaller sequence within it. The three generated layouts differ in scratch offsets, texture
+sizes and vector validation thresholds.
+
+| Render scale | Input | Sequence allocation | Vector samples | Rejection threshold |
+|---|---|---:|---:|---:|
+| 60% | 2304×1296 | 216 MiB | 46656 | 52 |
+| 55% | 2112×1188 | 202 MiB | 39072 | 43 |
+| 50% | 1920×1080 | 182 MiB | 32400 | 36 |
+
+[ViceTuner](https://github.com/HSgod/ViceTuner/blob/3bc72871fa548c7535302b648eb753af2bc5601d/src/vt/vt_bridge.c#L328-L334)
+uses the launch scale as a ceiling. Its [dynamic resolution controller](https://github.com/HSgod/ViceTuner/blob/3bc72871fa548c7535302b648eb753af2bc5601d/src/vt/vt_bridge.c#L630-L650)
+reduces the internal scale in two percentage point steps and waits longer before raising it.
+Its [frame generation code](https://github.com/HSgod/ViceTuner/blob/3bc72871fa548c7535302b648eb753af2bc5601d/src/fg/fg_runtime.c#L493-L535)
+reads the motion texture dimensions and checks depth against them. We still need to observe
+whether the game changes texture dimensions, the active area within a larger texture, or both
+when the scale changes on our build.
+
+AMD sets [maxRenderSize at context creation](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX/framegeneration/fsr3/internal/ffx_frameinterpolation.cpp#L484-L485)
+and [renderSize per frame](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX/framegeneration/fsr3/internal/ffx_frameinterpolation.cpp#L1018-L1019).
+Our [constant generator](fichain.py#L242-L267) sets both to the same size within each
+sequence. Selecting the complete sequence also updates motion scaling, dispatch sizes,
+depth history dimensions and vector validation thresholds together.
+
+An offline comparison of the three generated `lsfg_pipe_ft.h` tables found that all 74
+owned images fit at the 60% offsets without overlap. All five aliases kept their parent
+image and relative offset. The 131 pass entries used identical resource bindings across
+scales, but 16 had different dispatch sizes and 21 had different push constants. These
+counts include alternative passes. The check covers storage and table entries only.
+
+The experimental [controller](drs.h) samples real game intervals in windows of 30 frames.
+A slow window averages at least 35 ms with at least half the frames over 34.5 ms. Three
+slow windows request a lower scale. A smooth window averages at most 33.65 ms with at most
+two late frames. Raising the scale takes 15 smooth windows, doubling up to 120 if a higher
+scale proves too expensive within 20 seconds. A change discards partial measurements and
+starts a five-second cooldown. Auto waits for the initial copy guard to pass.
+
+The [transition](drsinject.h) keeps the allocation and display buffers. It stops submitting
+our lists and vector copies, waits for queued flips, checks the last copy tag and, in a
+pair build, the GPU list count. It then changes a single aligned scale value. Three distinct
+upscaler calls must agree on motion and depth descriptors at the requested size. Colour
+can match that size, the launch allocation or the 4K display. The injector replaces the sequence prefix and
+reads it back, rebuilds the two copy slots and checks fresh GPU tags. The first three
+successful lists fill history while the game presents real frames alone.
+
+Host coverage in `tools/fsr/test-performance.sh` includes the generated layouts, a simulated
+60% → 55% → 50% → 60% cycle, rollback on mismatched depth, upload failure and missing GPU
+copies, and a stopped display or stale list count. A separate fake display exercises the
+real flip callback. The first console attempt rolled back (see below). On a 60% start, compare the same
+route with Auto off and on. Check `fsr: DRS`, the reported scale and the time without
+interpolation. Confirm recovery after the heavy scene and check for visible artifacts.
+The host simulation cannot establish whether the game exposes the smaller descriptors.
+
+The benchmark suppresses its next-start resolution hint for
+incomplete runs, fewer than 1200 frames, mixed settings, live scale changes, pending
+graphics or scale changes, and the 50% minimum. The hint is a
+trial recommendation. CPU-bound scenes may gain little from lowering render resolution.
+
+### Coordinated quality and pacing checks
+
+The development controller gives queue recovery priority over changing GPU load or scale. In
+Auto GPU mode, a heavy Full window pair pauses remaining Auto corrections. Sustained pressure
+then steps through Slim, Ultra and, if enabled, a pause of adaptive sharpening. Only then may
+Auto resolution step down. Fixed GPU choices leave the separate resolution control active.
+Upward resolution probes remain possible after switching GPU mode below the launch ceiling.
+A DRS change invalidates a running benchmark for comparison purposes.
+
+The host suite compares cached descriptor tables byte for byte with tables built separately
+for every history slot. It covers all three sizes, display address changes and HDR changes.
+Templates are populated on first use per size. Each pass with an external reference is
+rebuilt on every visit. During the disarmed handover one verified 64 KiB transfer initializes
+the control area, both blocks and their restore tables. The drain, input stability checks,
+GPU stamps and history warm-up remain in place. Measure the actual interruption on hardware.
+
+Run `check-stats.py` for overlay bounds and graph packing, and `check-sharpen.py` for synthetic
+SDR/HDR edges, exposure, large displacement and transient cases. Captures check code bounds,
+HUD protection and stationary pixels. These tests establish neither perceptual quality during
+a pan nor GPU cost on the console.
+
+#### Adaptive sharpening replay
+
+Replaying the eight reference inputs listed under motion and lighting corrections with
+all three fixes, adaptive Low, HUD protection and 50% HDR strength reduced the sum of
+absolute RGB code errors against the unfiltered picture in each scene. Relative to the
+previous Low filter, six scenes improved. The earlier filter was closer to the reference
+in n93-night1-hdr and n93-night3-hdr. Across the eight comparisons with the unfiltered
+picture, 289,334 pixels improved and 163,396 worsened, versus 421,949 and 425,328 with
+the previous Low filter. The new filter changes fewer pixels in both directions.
+
+With sharpening off and all three fixes enabled, 244,993 pixels improved and 103,495
+worsened relative to the unfiltered picture. All eight scenes had a net reduction in
+absolute error. Applying the same damping to corrections as to sharpening lost useful
+detail in fast motion, so only adaptive sharpening gets the motion-based gain.
+The transient check still applies to repairs. Current HUD and stationary pixels stayed
+unchanged across these eight scenes and the four replays without a reference middle
+frame. The replay uses the same saved pre-filter inputs across versions. It cannot
+establish whether a sequence looks less shimmery in motion.
+
+
+### Driving test follow-up
+
+The first on-console attempt at 60% → 55% held interpolation, drained the queue and
+confirmed the new scale, then timed out waiting for stable inputs. Recovery verified
+copies at 60% after 2,205 ms and resumed interpolation. The original log did not
+record the texture dimensions. It cannot distinguish late delivery from a different
+allocation layout or rotating descriptors.
+
+The new input check waits up to two seconds. It skips reads crossing a publication
+boundary and requires three distinct calls with the same valid motion and depth
+descriptors. Colour can retain the launch size because the interpolation samples
+the 4K display pair. A timeout reports the last sizes, observed calls, read failures,
+races, missing inputs, rejected colour or geometry, pair changes and match streak.
+The host simulation covers late delivery, fixed launch colour, a rotating pair,
+invalid colour and a direct Auto50 round trip. On hardware, check the new
+`DRS inputs ready` or `DRS input timeout` line before diagnosing the next attempt.
+Auto50 still requires verified depth and motion at 1920×1080.
+
+Two subsequent console tests requested 55% → 50% while keeping the post-processing
+output at 2560×1440. Colour, motion and depth stayed at 2112×1188. In the second
+test the active viewport also stayed at 2112×1188 across 76 distinct calls in
+2,002 ms. Neither test supplied the requested input size. Recovery verified GPU
+copies at 55% after 2,756 and 2,750 ms respectively and suspended Auto. The host
+suite now simulates this fixed viewport and checks that only recovery uploads a
+sequence. Use 50% at launch to test SOLIZ on this configuration.
+
+The short-window controller tests use six slow intervals in eight for queue recovery
+and ten in twelve for an earlier GPU load reduction. The coarse-flow path keeps the
+predicted vectors during missing updates. `check-same.py adaptive` compares that
+choice against a CPU model with both states of the Ultra flag. `check-interpolation.py`
+checks output colour, interpolation masks and warm-up. These checks cover synthetic
+inputs. The GPU time of the new list and the effect on frame pacing need a console run.
+
+The standalone Vulkan experiment ran 21 rounds per mode with 16 compute rounds.
+The software device verified 1,048,576 words for each workload. Only one timestamped
+queue was available. The console submission order stays unchanged until hardware
+overlap and the dependencies between passes can be verified.
+
+#### Filter replay after the driving test
+
+On the same eight saved inputs with reference frames, all three corrections together reduced
+total absolute RGB code error in every scene relative to unfiltered interpolation. This held
+with sharpening off (242,431 pixels closer, 102,602 farther) and adaptive Low at 50% HDR
+strength (283,984 closer, 158,369 farther). Relative to the preceding build with adaptive Low,
+five scenes improved and three regressed. The largest regression was foot-h61. The filter
+now leaves even very faint current HUD alpha untouched. The extra headlight rule stays SDR
+only after a regression in the first HDR night replay. A separate synthetic test checks that
+an isolated fast contour and a contour supported by an adjacent vector take different paths.
+
+The five-tap Ultra filter alone with adaptive Low and HUD protection reduced error in
+n93-night1-hdr and increased it in night-car-60. In run62-drive-1 and run69-railing-1,
+the largest shift was one SDR code. No reference middle frame was available for those two.
+The Stability preset leaves the filter off. These single-frame replays cannot measure
+flicker, the appearance of spinning wheels in motion, or the cost on PS5.
+
+#### Intermediate scale probes
+
+Run `python3 tools/fsr/check-atlas.py --probe-scales` in the same shader environment.
+The 2016×1134 (52.5%) and 2208×1242 (57.5%) probes passed the atlas and mip-chain
+comparisons at 3840×2160 output. The game pyramid uses ten levels in the former case
+and eleven in the latter. These probes test synthetic Vulkan inputs only. They do
+not establish which texture sizes the game publishes, valid live copy layouts, or
+a performance benefit. The selectable sizes remain 50%, 55% and 60%.
+
+#### Ultra+ and session adaptation
+
+The PC comparison in `check-same.py adaptive` matched the CPU model in 32 cases.
+At level one, Ultra+ permits a sum of absolute differences up to 24 per group of four
+luma samples when both predicted motion components are within four pixels. The
+usual limit is 16. The whole block has to qualify. Partial border blocks still refine.
+Matching the model checks the decision rule. Its GPU cost on PS5 is unknown.
+
+Run `tools/fsr/test-performance.sh` against the generated headers for each build.
+The host tests exercise repeated failed trials, cooldowns, queue recovery, automatic
+budget changes and restoring the saved settings after a cancelled or completed A/B run.
+For a console comparison, use Triangle on Benchmark with FG enabled. Compare the
+two `FSR A/B` lines after four legs. Each mode gets two 15-second samples, with one
+second discarded at the start of each leg. Keep the route and camera movement as
+consistent as possible. The test suspends automatic scale and queue changes and
+disables the filters so they do not obscure the optical flow comparison.
+
+On a regular benchmark, `FSR detail` reports the slowest 0.1% as FPS from the mean
+of the longest ceil(n / 1000) intervals, with a minimum of 1,000 intervals. A kept
+list requires fresh motion, no cut and no invalid-vector fallback. The count excludes
+gaps in observation. A list can pass these checks without reaching the display.
+The Vulkan gate tests include overlapping rejection reasons and counter wrap.
+
+For pass timings, use Square on FPS counter in a separate `FSR_PROF=1` build.
+Pair the 200-list capture with that build's manifest in `check-prof.py`. Interpret
+overlapping passes as groups when ranking their contribution to total time.
+
+#### Filter replay with motion and HDR guards
+
+The two filter settings (448 and 477) were replayed on twelve saved 4K inputs.
+For each setting, all eight captures with a reference middle frame had lower total
+absolute RGB error than the unfiltered result. Compared with the preceding filter
+build, four improved and four regressed. The largest regression was tri-d03.
+The four remaining captures had zero changes to pixels marked stable or HUD by
+the replay checks. Individual frames cannot establish whether a moving fence
+flickers less or whether a particle trail looks better in motion.
+
+#### Session stability and faster pans
+
+In the first two seconds of a Full probe, eight intervals from 35.5 through
+60 ms among ten trigger early recovery. In the 36 ms host test the decision
+arrives after eight intervals (288 ms). The earlier rule needed 28 intervals
+(1,008 ms). This measures the decision only. A handover can take longer. The
+test also covers breaks in sampling and isolated stalls. A promotion now
+requires at most two uneven intervals and at most 10% late frames per window,
+even if the mean and the number of short/long pairs look good.
+
+The Ultra+ interpolation shortcut uses the two colour checks from Ultra with
+maximum midpoint travel of 32 and 48 pixels instead of 16 and 32. The stricter
+check applies in the outer range. The existing warm-up, HUD, light selection
+and visibility checks stay in place. The normal and diagnostic builds passed
+the host tests and 30 negative controls for each generated resolution.
+
+Run `python3 tools/fsr/check-interpolation.py` in the shader environment with
+optional lab scene directories as arguments. The trace counts individual
+pixels and complete 8×8 groups where the second colour lookup can be avoided.
+For example, on run62-drive-2 the extra pixel skips with Ultra+ covered 11.85%
+of the frame, but only three whole groups qualified. On n93-night3-hdr the
+figures were 1.66% and 5,395 groups. The other lanes in a wave can still keep
+the branch active. GPU timing requires a console run. In the eight distinct
+SDR/HDR replays, the interpolation shortcut alone changed at most one code per
+channel. This excludes the optical flow search change and final filters.
+
+For the filters, run `python3 tools/fsr/check-sharpen.py --replay path/to/*.npz`
+with saved inputs containing frame, prev, cur, fx, fy, mask, hud, kept and
+optionally truth. These are local test data. Relative to build 5495b6a7,
+stronger contour correction and asymmetric SDR lighting reduced summed RGB
+absolute error in all eight scenes with a middle frame, with and without
+adaptive Low. The tests used these scenes during tuning. More individual
+pixels moved farther from the reference in some scenes. This test cannot
+establish a general quality improvement or judge flicker during play.
+
+For a local session log, use `python3 tools/fsr/check-session.py mihawk.txt --last 2`
+or choose a range with `--after 720 --until 780`. Use `--split` for one summary per
+window. Use `--scale 55` to select windows at a confirmed 55% scale. A DRS request
+alone cannot confirm a change. Transition windows, including rollbacks, are excluded
+from that selection. The counters refer to log
+markers, not seconds. The script drops partial windows and gaps, separates
+game times by FG state and tier, and weights rounded means by sample count.
+GPU batches can straddle game window boundaries. Stumbles belong to the
+entire window, including any tier change. Cut and invalid-vector counts may
+overlap. Use FG kept from the regular benchmark for a direct acceptance count.
+
+#### Temporal sharpening guard
+
+`check-sharpen.py` now tests signed excursions at a fixed pixel, a moving
+gradient, and twelve midpoints of a synthetic texture translated at 0.2,
+0.8, 1.4 and 2.0 pixels per interval. The test checks a clean midpoint
+and a softened one, in SDR and 10-bit HDR, for both adaptive Low paths.
+With the old shader (3ca1733f), sharpening sometimes made an excursion
+larger even when both input codes agreed. None of the eight new synthetic
+pan cases amplified those excursions. Sharpening reduced the total absolute
+error of all four deliberately softened inputs. It also changed some
+already correct pixels in the clean inputs.
+
+The new lite SDR path requires the midpoint to be inside both the local
+range and the interval between the two real samples. It clamps the shift
+to that intersection. One SDR code is a larger step than one HDR code.
+For HDR the lite path only suppresses sharpening when the two originals
+agree within one code. The regular adaptive path rejects a shift away
+from agreeing originals. This reuses the existing taps. The console
+sharpening kernel grew from 5,856 to 6,024 bytes with unchanged resource
+registers, no added pass and no extra image allocation.
+
+With lite Low on the six SDR inputs with a reference, 136,460 shifts in
+the previous build moved beyond the range of the two sources. The new
+path had zero such shifts. The total additional RGB absolute error from
+sharpening fell from 240,685 to 34,109 codes. On the two HDR inputs,
+the reduction in error relative to Off fell from 58,927 to 56,420 codes.
+The more conservative filter can therefore leave some real detail softer.
+These are per-filter replays and include tuning inputs. They cannot establish
+the appearance of the final image in motion or GPU time on the console.
+
+#### Benchmark waits and quality changes
+
+With build 3ca1733f, a 60.01 second Auto benchmark in HDR at 60% had 1,782
+game intervals. There were 1,278 limiter waits, 42 intervals with a flip
+count other than two and eight game intervals of at least 50 ms. The queue
+was already at three. The menu recommended three again, while the log
+reported steady timing. The old counters do not say how often the waits
+and long frames coincided. The 1% low was 20.79 FPS at 29.70 game FPS
+overall. A separate three-window segment at 60% in Ultra+ showed a weighted
+mean list time of 5.17 ms over 3,005 lists. Most input was camera movement
+with brief driving. Neither sample represents a whole driving route.
+
+Use `python3 tools/fsr/check-session.py mihawk.txt --benchmarks` on a local
+log to read the completed runs. Add `--last 2` to limit the results.
+The `FSR waits` line in newer builds joins each game interval to the
+requested sleep after the previous submission. The reader reports rates
+of 50 ms or longer intervals separately for requested waits of at least
+4 ms and shorter or absent waits. A group with zero samples has no rate.
+The duration is unavailable in older logs. The sampled stumble log alone
+cannot give these rates because it omits intervals with exactly two flips.
+
+The queue controller still sees limiter waits. The image quality budget
+responds to late frames and uneven flips. Auto also checks the first five
+seconds after moving to Slim for 32 intervals of 35 to under 50 ms in
+the last 40. On a synthetic sequence of 35.4 ms intervals this moved to
+Ultra at 1,132.8 ms instead of 2,053.2 ms. A one-second burst of 28 frames
+at 36 ms followed by normal intervals did not trigger that shortcut. Pauses,
+gaps and tier changes clear the history. This measures the decision time
+only. A game FPS benefit depends on the scene and GPU work saved.
+
+#### Confirmed 60 Hz and queue sampling
+
+On c45d3bcc, the 60-second runs counted 341/1794 and 215/1797 game
+intervals with other than two flips. Neither recorded a wait of 4 ms
+or more or a game interval of 50 ms or more. The flip status at a game
+submission contains the timestamp of the last shown flip. A delta of
+50.1 ms covering three flips is consistent with steady 60 Hz presentation.
+It does not establish that one image stayed on the screen for 50.1 ms.
+
+Two snapshots with timestamps, queue depth and a three-flip interval in
+that session supply 60 adjacent observations. All 13 raw exceptions fit
+the queue boundary rule. A later driving capture showed the same 1/3
+sampling intervals with unlimited queue depth (no waits, pending 4) and
+with the Smoother limit, so the classification now uses only the shown
+flip interval: at confirmed 60 Hz an interval of 1, 3, 4, 5 or 6 flips
+whose shown time is within 1.2 ms of that many 16.67 ms refreshes is a
+queue phase crossing (steady presentation). Two flips are timed; a shown
+time at least half a refresh too long is delayed; other mismatches remain
+unknown. This removes false `Uneven flips` health events and Auto tier
+changes from the queue limiter's phase, including with Unlimited or two
+pending flips. Invalid or missing samples retain the raw count. Menu
+comparisons, queue control, A/B and the legacy `stumbles` line remain
+raw. The 30 s report now also prints `pacing: N uneven of M game frames,
+D delayed, Q queue phase, W waits >= 4 ms`; only uneven counts the
+classified cadence. Actual visible image content and individual refresh
+times between samples remain unknown.

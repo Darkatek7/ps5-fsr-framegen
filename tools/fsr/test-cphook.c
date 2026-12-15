@@ -170,9 +170,11 @@ static uint32_t *gpu_ts(uint32_t *at, uint64_t a) {
 #include "resseq.h"
 #define FSR_RES_W60 2304
 #define FSR_RES_H60 1296
+#define FSR_RES_W55 2112
+#define FSR_RES_H55 1188
 #define FSR_RES_W50 1920
 #define FSR_RES_H50 1080
-static const struct fsr_res_seq FSR_RES_SEQ[2] = {{60, 2304, 1296, 52, 46656, &FT}, {50, 1920, 1080, 36, 32400, &FT}};
+static const struct fsr_res_seq FSR_RES_SEQ[] = {{60, 2304, 1296, 52, 46656, &FT}, {50, 1920, 1080, 36, 32400, &FT}, {55, 2112, 1188, 43, 39072, &FT}};
 static const struct fsr_res_seq *g_fsr_res = &FSR_RES_SEQ[0];
 static int g_fsr_res_known = 1;
 #define FG_NAME "FSR Framegen"
@@ -833,7 +835,7 @@ int main(int argc, char **argv) {
   st->magic = MH_MAGIC; st->stage = 5; st->va = g_va; st->size = ALLOC; st->pipe_kind = FSR_MK_PIPE; st->hist = 0x10001; st->calls = 500;
   for (unsigned i = 0; i < 0x400; i++) reg[i] = 0x9e3779b9u * (i + 1);       /* the game's compute state */
 
-  assert(sizeof BLOB == 4425 && FSR_HOOK_ADDR == 0x936B750ULL);
+  assert(sizeof BLOB == 4425 && FSR_HOOK_ADDR == 0x936B749ULL && FSR_HOOK_MAX == 0x4B7ULL);
   install(argv[1], hook_page, FSR_HOOK_ADDR, FSR_HOOK_MAX);
   check_xom();
   select_worker(0); reset_chunk();

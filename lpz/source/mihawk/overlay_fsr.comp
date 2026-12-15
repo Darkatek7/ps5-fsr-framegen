@@ -7,7 +7,7 @@ layout(binding = 0, rgba8) uniform image2D target;
 layout(push_constant) uniform Params {
 	uint real10;   // real FPS x10
 	uint tela10;   // FPS on the display x10
-	uint on;       // 0 off, 1 compact, 2 full (menu_logic.h)
+	uint on;       // 0 off, 1 compact, 2 full, 3 stats + three packed tenths (frame_stats.h)
 } pc;
 
 const int S = 7;                     // font scale (4K)
@@ -37,6 +37,14 @@ uint glyph(int c) {
 	case 14: return 0x796Fu; // G
 	case 15: return 0x79E7u; // E
 	case 16: return 0x6B6Du; // N
+	case 17: return 0x5B6Fu; // U
+	case 19: return 0x7492u; // T
+	case 20: return 0x5775u; // %
+	case 21: return 0x00E0u; // -
+	case 22: return 0x12A4u; // /
+	case 24: return 0x4594u; // >
+	case 25: return 0x2492u; // |
+	case 23: return 0x5FEDu; // M
 	default: return 0u;      // space
 	}
 }
@@ -84,11 +92,92 @@ int charAt(int l, int i) {
 	if (i == 7) return digit(v, 10);
 	return -1;                             // i == 8 handled below (".x")
 }
+// Four rows in the same saved box. Zero in a packed field means no sample yet.
+int tenths(uint v, int col) {
+	if (v == 0u) return col == 1 || col == 2 ? 21 : 18;
+	v = min(v, 9999u);
+	if (col == 0 && v >= 1000u) return digit(v, 1000);
+	if (col == 1 && v >= 100u) return digit(v, 100);
+	if (col == 2) return digit(v, 10);
+	if (col == 3) return 10;
+	if (col == 4) return digit(v, 1);
+	return 18;
+}
+// Single line: " 30> 60 |  5.2MS | 60%". A narrow status stripe
+// identifies a pacing problem even while the mean FPS stays near 30.
+int slimChar(int col) {
+	if (col <= 2 || (col >= 4 && col <= 6)) {
+		uint rate = (min(col < 3 ? pc.real10 : pc.tela10, 9990u) + 5u) / 10u;
+		int i = col < 3 ? col : col - 4;
+		if (i == 0) return rate >= 100u ? digit(rate, 100) : 18;
+		if (i == 1) return rate >= 10u ? digit(rate, 10) : 18;
+		return digit(rate, 1);
+	}
+	if (col == 3) return 24;
+	if (col == 7 || col == 15) return 25;
+	if (col >= 8 && col <= 12) return tenths((pc.on >> 4) & 1023u, col - 8);
+	if (col == 13) return 23;
+	if (col == 14) return 13;
+	uint pct = (pc.on >> 14) & 127u;
+	if (col == 17 || col == 18) return pct == 0u ? 21 : digit(pct, col == 17 ? 10 : 1);
+	return col == 19 ? 20 : 18;
+}
+void drawSlim(ivec2 q, ivec2 p) {
+	if (q.x >= 252 || q.y >= 30) return;
+	vec4 c = mix(imageLoad(target, p), vec4(0,0,0,1), 0.65);
+	uint state = (pc.on >> 21) & 7u;
+	if (q.y >= 27 && state != 0u)
+		c = state == 1u ? vec4(1,0.7,0.2,1) : state == 2u ? vec4(0.45,0.7,1,1) : vec4(1,0.25,0.2,1);
+	if (q.x >= 6 && q.y >= 6 && q.y < 21) {
+		ivec2 t = (q - 6) / 3;
+		int col = t.x / 4;
+		if (t.x % 4 < 3 && digitInk(slimChar(col), ivec2(t.x % 4, t.y)))
+			c = col >= 4 && col < 7 ? vec4(0.35,1,0.45,1) : col >= 8 ? vec4(0.7,0.87,1,1) : vec4(1);
+	}
+	imageStore(target, p, c);
+}
+int statsChar(int row, int col) {
+	if (col == 0) return row == 0 ? 11 : row == 1 ? 14 : row == 2 ? 11 : 1;
+	if (col == 1) return row == 0 || row == 1 ? 12 : row == 2 ? 19 : 20;
+	if (col == 2) return row == 0 ? 13 : row == 1 ? 17 : 18;
+	if (row == 0) {
+		if (col == 9) return 22;
+		uint mask = (pc.on & 15u) == 4u ? 4095u : 0xffffffffu;
+		return col < 9 ? tenths(pc.real10 & mask, col - 4) : tenths(pc.tela10 & mask, col - 10);
+	}
+	if (row < 3 && col == 10) return 23;
+	if (row < 3 && col == 11) return 13;
+	return tenths((pc.on >> uint(2 + (row - 1) * 10)) & 1023u, col - 4);
+}
+void drawStats(ivec2 q, ivec2 p) {
+	vec4 c = mix(imageLoad(target, p), vec4(0.0, 0.0, 0.0, 1.0), 0.65);
+	ivec2 t = q / 4;
+	int row = t.y / 7, col = (t.x - 4) / 4;
+	ivec2 bit = ivec2(t.x % 4, t.y % 7 - 1);
+	if (row > 0 && (pc.on & 15u) == 4u) {
+		// Six nibbles in the style word, then five in each FPS word.
+		int x = q.x - 8;
+		if (x >= 0 && x < 256 && q.y < 104) {
+			int i = x / 16;
+			uint word = i < 6 ? pc.on : i < 11 ? pc.real10 : pc.tela10;
+			int shift = i < 6 ? 4 + 4*i : i < 11 ? 12 + 4*(i-6) : 12 + 4*(i-11);
+			int v = int((word >> uint(shift)) & 15u);
+			if (x % 16 < 14 && q.y >= 104 - 5*v)
+				c = v <= 4 ? vec4(0.35,1,0.45,1) : v <= 10 ? vec4(1,0.75,0.2,1) : vec4(1,0.3,0.2,1);
+			else if (q.y == 84) c = vec4(0.55,0.6,0.7,1);
+		}
+	} else if (t.x >= 4 && bit.x < 3 && bit.y >= 0 && bit.y < 5 && digitInk(statsChar(row, col), bit))
+		c = col < 3 ? vec4(0.65, 0.82, 1.0, 1.0) :
+		    row == 0 && col >= 10 ? vec4(0.35, 1.0, 0.45, 1.0) : vec4(1.0);
+	imageStore(target, p, c);
+}
 void main() {
 	if (pc.on == 0u) return;
 	ivec2 q = ivec2(gl_GlobalInvocationID.xy);
 	if (q.x >= W || q.y >= H) return;
 	ivec2 p = ivec2(X0, Y0) + q;
+	if ((pc.on & 15u) == 5u) { drawSlim(q, p); return; }
+	if ((pc.on & 3u) == 3u || (pc.on & 15u) == 4u) { drawStats(q, p); return; }
 	if (pc.on == 1u) {
 		drawCompact(q, p);
 		return;

@@ -3,3 +3,6 @@ out/
 tools/recon/out/
 tools/recon/*.elf
 __pycache__/
+
+# Local game captures and measurement output
+/fgtest/

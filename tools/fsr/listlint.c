@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  *
  * FSR test build: the injector's per-frame lists and descriptor tables of the FT sequence, built on the PC by the
- * injector's own code (lpz/source/mihawk/lsfg_build.h, with tdesc/sh/barrier taken out of main.c by listlint.py) and
+ * injector's own code (lpz/source/mihawk/lsfg_build.h, with the shared compute encoder and tdesc from main.c) and
  * written as JSON for tools/fsr/listlint.py, which checks them. Addresses the console supplies are stand-ins (the
  * values of a run's log); listlint.py names them so that a check can tell the sequence's memory from the game's.
  * Built and run by listlint.py; not part of any payload.
@@ -20,7 +20,7 @@ static uint64_t g_va, g_game[2], g_gen;
 static int g_hdr;
 static uint32_t g_disp_fmt = 56;
 static int g_vg_stage = 2;
-#include "lint_helpers.h"             /* tdesc, sh, barrier, g_push_at: main.c's text (listlint.py) */
+#include "lint_helpers.h"             /* shared encoder, tdesc and g_push_at (listlint.py) */
 #ifdef FSR_HOOK_ACB
 #include "uphook.h"                   /* FSR_HOOK=acb: the ACB area in the mark page, which no list may touch */
 #endif
@@ -50,7 +50,7 @@ int main(int argc, char **argv) {
   }
 #ifdef FSR_RES_TOGGLE   /* FSR_RES_PCT=toggle: the sequence the injector selects for that render resolution (listlint.py --res) */
 #ifndef LISTLINT_RES
-#error "listlint.c with FSR_RES_TOGGLE needs -DLISTLINT_RES=60 or 50 (listlint.py --res)"
+#error "listlint.c with FSR_RES_TOGGLE needs -DLISTLINT_RES=60, 55 or 50 (listlint.py --res)"
 #endif
   if (!lp_ft_select(LISTLINT_RES)) { fprintf(stderr, "listlint: no sequence for %d%%\n", LISTLINT_RES); return 2; }
 #endif
@@ -101,7 +101,7 @@ int main(int argc, char **argv) {
     printf("], \"ov\": [%u, %u, %u], \"cap\": [%u, %u]", ov[s][0], ov[s][1], ov[s][2], cap[s][0], cap[s][1]);
 #ifdef FSR_LEAN
     printf(", \"rc\": 0, \"switches\": [");   /* lsfg_upload leaves slot_rc zero for FT */
-    if (s < FSR_LEAN_SLOTS) for (unsigned j = 0; j < FSR_LEAN_SWITCHES; j++)
+    if (s < FSR_LEAN_SLOTS) for (unsigned j = 0; j < FSR_STREAM_SWITCHES; j++)
       printf("%s[%u, %u]", j ? ", " : "", g_fsr_lean_switch[s][j].word, g_fsr_lean_switch[s][j].count);
     printf("]");
 #endif

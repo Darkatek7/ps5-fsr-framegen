@@ -1,7 +1,9 @@
 Changes to AMD FidelityFX SDK v2.4.0's FSR shader sources (MIT, see the SDK's docs/license.md), on top of
 ffx-glslang.patch (it touches no file of the optical flow, so any patch of the interpolation may go before it).
 tools/fsr/build.py applies this to the SDK only when one of the groups "ofm", "oftl" or "ofml" is asked for (FSR_PERF2=1,
-and the test kernels of tools/fsr/check-same.py msad).
+and the test kernels of tools/fsr/check-same.py msad). The ofa and ofal variants also use this patch. They
+enable FFX_OPTICALFLOW_ADAPTIVE for level 1 of the development build and the adaptive test. UI bit 10
+selects a conservative per-group prediction test. Bit 12 raises the tolerance only on slow blocks. Its output can differ from a full search.
 
 FSR_PERF2: the optical flow's search, of_compute_optical_flow_advanced_v5, with the same result for less work. glslang
 has no msad4, so FSR's header leaves its msad4 path out (FFX_PREFER_WAVE64 undefined) and the search sums the absolute
@@ -160,3 +162,44 @@ index a96184e..773d51c 100644
  #else
      for (FfxInt32 dy = 0; dy < CompareSize; dy++)
      {
+@@ -308,3 +308,9 @@
++#if defined(FFX_OPTICALFLOW_ADAPTIVE)
++StructuredBuffer<uint> r_ui : register(t2);
++FFX_GROUPSHARED uint sUltra;
++FFX_GROUPSHARED uint sRefine;
++#endif
++
+ void ComputeOpticalFlowAdvanced(FfxInt32x2 iGlobalId, FfxInt32x2 iLocalId, FfxInt32x2 iGroupId, FfxInt32 iLocalIndex)
+ {
+     FfxInt32x2 iSearchId;
+@@ -329,3 +335,29 @@
+     FfxUInt32 packedLuma_4blocks = LoadFirstImagePackedLuma(iPxPos);
++#if defined(FFX_OPTICALFLOW_ADAPTIVE)
++    // Level 1 only. A single UI read per group keeps every barrier uniform even
++    // across a live change. Leave level 2's predictions in place only if every
++    // four-pixel word agrees. Always refine partial groups at the border.
++    if (iLocalIndex == 0)
++    {
++        sUltra = r_ui[3] & 7168u;
++        sRefine = 0u;
++    }
++    FFX_GROUP_MEMORY_BARRIER;
++    // Sustained missing game vectors: preserve the coarse prediction and history.
++    // The final gate still decides whether this frame can be displayed.
++    if ((sUltra & 2048u) != 0u && OpticalFlowPyramidLevel() == 1) return;
++    if ((sUltra & 1024u) != 0u && OpticalFlowPyramidLevel() == 1 &&
++        all((iGroupId + 1) * 16 <= (DisplaySize() >> 1)))
++    {
++        FfxInt32x2 hint = LoadRwOpticalFlow(currentOFPos);
++        FfxUInt32 previous = LoadSecondImagePackedLuma(iPxPos + hint);
++        bool mismatch = WaveActiveAnyTrue(Sad(packedLuma_4blocks, previous) > (((sUltra & 4096u) != 0u && all(abs(hint) <= 4)) ? 24u : 16u));
++        if (mismatch && ffxWaveIsFirstLane())
++            InterlockedOr(sRefine, 1u);
++        FFX_GROUP_MEMORY_BARRIER;
++        if (sRefine == 0u)
++            return;
++    }
++#endif
+-
++
+ #if FFX_LOCAL_SEARCH_FALLBACK == 1

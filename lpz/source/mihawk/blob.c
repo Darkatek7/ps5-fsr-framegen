@@ -183,12 +183,20 @@ void *mh_flip(void *dcb, int handle, int idx, unsigned mode, int64_t arg) {
         }
         int want = s->fg_on ? 1 : 2;                 /* frame gen: flips at 60 Hz; without: 30 Hz (like the game) */
         if (s->fn_fliprate && s->rate_mode != want) { s->rc_rate = ((fn_rate_t)s->fn_fliprate)(handle, want == 1 ? 0 : 1); s->rate_mode = want; s->rate_set = 1; }
+#ifdef FSR_DRS
+        /* Keep staging copies and the flip counter running while the injector
+         * replaces tables. No GPU list, including the menu, may read them. */
+        if (s->drs_hold) goto present_real;
+#endif
         if (s->fg_on) {
           if (late && s->gen_idx2 >= 0 && idx >= 0 && idx <= 1 && s->dbl_words[idx] && mh_live(s, (struct agc_cb *)dcb, idx, handle, 0, 1)) {
             s->gen_frames += 2; s->dbl_frames++; s->dbl_acc -= (int64_t)s->dbl_ticks;
             ((fn_setflip_t)s->fn_setflip)(dcb, handle, s->gen_idx, mode, arg);    /* t = 1/3 in the third buffer */
             ((fn_setflip_t)s->fn_setflip)(dcb, handle, s->gen_idx2, mode, arg);   /* t = 2/3 in the fourth buffer */
           } else if (mh_live(s, (struct agc_cb *)dcb, idx, handle, 0, 0)) {
+#ifdef FSR_DRS
+            if (s->drs_warm) { s->drs_warm--; goto present_real; }
+#endif
             s->gen_frames++;
             ((fn_setflip_t)s->fn_setflip)(dcb, handle, s->gen_idx, mode, arg);   /* generated frame in the third buffer */
           }
@@ -199,5 +207,8 @@ void *mh_flip(void *dcb, int handle, int idx, unsigned mode, int64_t arg) {
       if (++s->after_stop >= 8) mh_teardown(s);
     }
   }
+#ifdef FSR_DRS
+present_real:
+#endif
   return ((fn_setflip_t)s->fn_setflip)(dcb, handle, idx, mode, arg);
 }

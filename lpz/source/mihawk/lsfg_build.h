@@ -21,14 +21,14 @@ static const struct lp_pipe LP50, LP65, LP75, LQ50, LPCAP, VGP, LH50, LG50;
 #ifdef LPZ_FSR
 /* FSR test build (-DLPZ_FSR -I<out/fsr>): type 10 is the sequence tools/fsr/build-test.sh generates, "modo=fsrteste" */
 #ifdef FSR_RES_TOGGLE
-/* FSR_RES_PCT=toggle: both sequences, FT60 and FT50 (tools/fsr/restoggle.py), and FT, this session's: a copy of the one
+/* FSR_RES_PCT=toggle: three sequences, FT60, FT55 and FT50 (tools/fsr/restoggle.py), and FT, this session's: a copy of the one
  * the game renders for, made by lp_ft_select at the injector's start (tools/fsr/resinject.h), FT60's until then. Every
  * "g_lp == &FT" stays as it is. */
 #include "lsfg_pipe_ft_res.h"
 static const struct fsr_res_seq *g_fsr_res = &FSR_RES_SEQ[0];   /* this session's: its size, FSR_MVCHECK's threshold */
 static int g_fsr_res_known;   /* 1: lp_ft_select chose by what boot3 patched into the game; 0: unknown, the copy never arms */
 static int lp_ft_select(int pct) {
-  for (int i = 0; i < 2; i++) if (FSR_RES_SEQ[i].pct == pct) { FT = *FSR_RES_SEQ[i].pipe; g_fsr_res = &FSR_RES_SEQ[i]; return 1; }
+  for (size_t i = 0; i < sizeof FSR_RES_SEQ / sizeof FSR_RES_SEQ[0]; i++) if (FSR_RES_SEQ[i].pct == pct) { FT = *FSR_RES_SEQ[i].pipe; g_fsr_res = &FSR_RES_SEQ[i]; return 1; }
   return 0;
 }
 #else
@@ -54,7 +54,7 @@ static int lp_ft_select(int pct) {
  * (MihawkGen's, the "game only" lists) end with the barrier as before. tools/fsr/listlint.py checks the hazards.
  * FSR_BARRIER=plan (-DFSR_BARRIER_PLAN on top): the same places, each barrier the one as before. */
 #include "fsr_barrier.h"
-#ifdef FSR_RES_TOGGLE   /* one plan for both (restoggle.py compared them) */
+#ifdef FSR_RES_TOGGLE   /* one shared plan (restoggle.py compared them) */
 _Static_assert(sizeof FSR_BAR[0] == sizeof FT60_PASSES / sizeof FT60_PASSES[0] && sizeof FSR_BAR[0] == sizeof FT50_PASSES / sizeof FT50_PASSES[0],
                "fsr_barrier.h was planned for another sequence");
 #else
@@ -65,14 +65,16 @@ static uint8_t g_lp_bar = LP_BAR_ASIS;   /* the barrier the next lp_emit ends wi
 #endif
 #ifdef FSR_LEAN
 #include "fsr_lean.h"
-#define FSR_LEAN_SWITCHES (sizeof FSR_LEAN_PASSES / sizeof FSR_LEAN_PASSES[0])
+#define FSR_STREAM_SWITCHES (sizeof FSR_LEAN_PASSES / sizeof FSR_LEAN_PASSES[0])
+#define FSR_LEAN_SWITCHES 2u  /* pixel lights + placement. Optional third span follows the UI filter controls. */
 #define FSR_LEAN_SLOTS 6
 /* lp_emit: at most 29 words for SH state and dispatch, 8 for the clock, 25 for a full barrier.
  * The last barrier is outside the switch. Both groups fit even with profiling and full internal barriers. */
 _Static_assert(FSR_LEAN_MAX_PASSES * 37 + (FSR_LEAN_MAX_PASSES - 1) * 25 <= 254,
                "FSR_LEAN span does not fit in the NOP count byte");
-static int g_fsr_lean_mode;
-static struct { uint32_t word, count; } g_fsr_lean_switch[FSR_LEAN_SLOTS][FSR_LEAN_SWITCHES];
+static int g_fsr_lean_mode, g_fsr_filter_skip;
+_Static_assert(FSR_STREAM_SWITCHES == 2 || FSR_STREAM_SWITCHES == 3, "unexpected switch layout");
+static struct { uint32_t word, count; } g_fsr_lean_switch[FSR_LEAN_SLOTS][FSR_STREAM_SWITCHES];
 #endif
 #endif
 /* types: 1..3 = performance 50/65/75%, 4 = quality 50% */
@@ -183,6 +185,55 @@ static void lp_build_table(uint32_t *t, const struct lp_pass *p, int k) {
     else { lp_image_desc(d, ref, k); at += 32; }
   }
 }
+#if defined(LPZ_FSR) && defined(FSR_RES_TOGGLE)
+/* One immutable template per render size. Display and game descriptors
+ * (negative references) are always built from the current inputs. */
+static inline int lp_table_dynamic(const struct lp_pass *pass) {
+  for (int j = 0; j < pass->nbind; j++) if (pass->ref[j] < 0) return 1;
+  return 0;
+}
+static inline const uint8_t *lp_table_template(void) {
+  static struct table_cache {
+    uint64_t va;
+    uint32_t fmt;
+    int hdr;
+    uint8_t *data;
+  } cache[sizeof FSR_RES_SEQ / sizeof FSR_RES_SEQ[0]];
+  if (g_lp != &FT) return NULL;
+  struct table_cache *c = &cache[g_fsr_res - FSR_RES_SEQ];
+  size_t bytes = (size_t)FT.npasses * FT.table_sz;
+  if (!c->data) c->data = calloc(1, bytes);
+  else if (c->va == g_va && c->fmt == g_disp_fmt && c->hdr == g_hdr) return c->data;
+  if (!c->data) return NULL;
+  memset(c->data, 0, bytes);
+  for (uint32_t p = 0; p < FT.npasses; p++)
+    if (!lp_table_dynamic(&FT.passes[p]))
+      lp_build_table((uint32_t *)(c->data + (size_t)p * FT.table_sz), &FT.passes[p], 0);
+  c->va = g_va; c->fmt = g_disp_fmt; c->hdr = g_hdr;
+  return c->data;
+}
+#endif
+/* History variants change the stream, never the bindings. */
+static inline void lp_build_tables(uint8_t *tables, int cache) {
+  size_t bytes = (size_t)g_lp->npasses * g_lp->table_sz;
+  const uint8_t *base = NULL;
+#if defined(LPZ_FSR) && defined(FSR_RES_TOGGLE)
+  if (cache) base = lp_table_template();
+#else
+  (void)cache;
+#endif
+  for (int k = 0; k < 2; k++) {
+    uint8_t *first = tables + k * LP_NVAR * bytes;
+    if (base) memcpy(first, base, bytes);
+    for (uint32_t p = 0; p < g_lp->npasses; p++) {
+#if defined(LPZ_FSR) && defined(FSR_RES_TOGGLE)
+      if (base && !lp_table_dynamic(&g_lp->passes[p])) continue;
+#endif
+      lp_build_table((uint32_t *)(first + (size_t)p * g_lp->table_sz), &g_lp->passes[p], k);
+    }
+    for (int h = 1; h < LP_NVAR; h++) memcpy(first + h * bytes, first, bytes);
+  }
+}
 #if defined(LPZ_FSR) && defined(FSR_BARRIER_LEAN)
 /* The packet forms are RADV's for a compute-to-compute barrier on gfx10.3 (Mesa 25.2.8, radv_cs.c,
  * gfx10_cs_emit_cache_flush, with RADV_CMD_FLAG_CS_PARTIAL_FLUSH | INV_VCACHE | INV_SCACHE):
@@ -203,27 +254,13 @@ static uint32_t *lp_bar(uint32_t *at, uint64_t mk, uint32_t val) {
   at[0] = 0xc0000000u | (0x46u << 8); at[1] = 0x407u; at += 2;
   if (b != 1) at = barrier(at, mk, val);
   if (b == LP_BAR_ASIS) return at;
-  at[0] = 0xc0065800u; at[1] = 0; at[2] = 0xffffffffu; at[3] = 0xffffffu; at[4] = 0; at[5] = 0; at[6] = 0xa; at[7] = (1u << 7) | (1u << 8) | (1u << 9);
-  return at + 8;
+  return lp_invalidate_compute(at);
 }
 #endif
 static uint32_t *lp_emit(uint32_t *at, const struct lp_pass *p, uint64_t table, uint64_t mk, uint32_t val, const uint32_t *push, int npush) {
   const struct lp_kernel *kk = &g_lp->kernels[p->k];
   uint64_t cva = g_va + kk->off;                         /* code at the start of the allocation */
-  uint32_t v[16];
-  v[0] = kk->lx; v[1] = kk->ly; v[2] = kk->lz;           at = sh(at, 0xb81c, 3, v);
-  v[0] = (uint32_t)(cva >> 8); v[1] = (uint32_t)(cva >> 40); at = sh(at, 0xb830, 2, v);
-  v[0] = kk->rsrc1; v[1] = kk->rsrc2;                    at = sh(at, 0xb848, 2, v);
-  v[0] = 0; v[1] = 0; v[2] = (uint32_t)table;
-  if (kk->scratch) {                                     /* spill per buffer: scratch base in user SGPRs 0-1 */
-    uint64_t sb = g_va + g_lp->off_scratch;
-    v[0] = (uint32_t)sb; v[1] = ((uint32_t)(sb >> 32) & 0xffffu) | (1u << 31);   /* SWIZZLE_ENABLE */
-  }
-  int n = 3; for (int i = 0; i < npush; i++) v[n++] = push[i];
-  g_push_at = at + 2 + 3;
-  at = sh(at, 0xb900, n, v);
-  at[0] = 0xc0000000u | (3u << 16) | (0x15u << 8);
-  at[1] = p->gx; at[2] = p->gy; at[3] = 1; at[4] = 0x1u | 0x40u | 0x8000u; at += 5;
+  at = lp_dispatch(at, p, kk, cva, table, g_va + g_lp->off_scratch, push, npush, &g_push_at);
 #if defined(LPZ_FSR) && defined(FSR_BARRIER_LEAN)
   return lp_bar(at, mk, val);
 #else
@@ -285,13 +322,7 @@ static uint32_t lp_build_stream(uint32_t *w, int k, int h, int solo, uint32_t *o
 #endif
   /* ACQUIRE_MEM: invalidates the scalar caches (K$, where the descriptor tables live), the vector cache and GL1,
    * so that a table rebuilt by the injector takes effect at once (e.g.: the game's textures found later) */
-  at[0] = 0xc0065800u; at[1] = 0; at[2] = 0xffffffffu; at[3] = 0xffffffu; at[4] = 0; at[5] = 0; at[6] = 0xa; at[7] = (1u << 7) | (1u << 8) | (1u << 9); at += 8;
-  v[0] = 0; v[1] = 0; v[2] = 0;                         at = sh(at, 0xb810, 3, v);
-  v[0] = 0;                                             at = sh(at, 0xb854, 1, v);
-  v[0] = 0;                                             at = sh(at, 0xb8a0, 1, v);
-  v[0] = 0xffffffffu; v[1] = 0xffffffffu;               at = sh(at, 0xb858, 2, v);
-  v[0] = 0; v[1] = 0;                                   at = sh(at, 0xb864, 2, v);
-  v[0] = 0; v[1] = 0; v[2] = 0; v[3] = 0;               at = sh(at, 0xb890, 4, v);
+  at = lp_compute_setup(lp_invalidate_compute(at));
   uint64_t save = mk + 0x100;                          /* the game's COMPUTE_TMPRING_SIZE (saved and restored) */
   if (g_lp->scr_wave && !solo) {
     at[0] = 0xc0044000u; at[1] = 0u | (5u << 8) | (1u << 20); at[2] = 0xb860u >> 2; at[3] = 0;
@@ -345,7 +376,7 @@ static uint32_t lp_build_stream(uint32_t *w, int k, int h, int solo, uint32_t *o
     if (g_lp == &FT && !solo) g_lp_bar = p->cap ? 2 : FSR_BAR[h][i];   /* the barrier this pass ends with (lp_bar) */
 #endif
 #if defined(LPZ_FSR) && defined(FSR_LEAN)
-    if (g_lp == &FT && !solo && segment < FSR_LEAN_SWITCHES && i == FSR_LEAN_PASSES[segment][0]) {
+    if (g_lp == &FT && !solo && segment < FSR_STREAM_SWITCHES && i == FSR_LEAN_PASSES[segment][0]) {
       lean_start = at;
       *at++ = 0xc0001000u;
       *at++ = 0;
@@ -378,7 +409,7 @@ static uint32_t lp_build_stream(uint32_t *w, int k, int h, int solo, uint32_t *o
       unsigned slot = k * LP_NVAR + h;
       g_fsr_lean_switch[slot][segment].word = (uint32_t)(lean_start - w);
       g_fsr_lean_switch[slot][segment].count = count;
-      if (g_fsr_lean_mode) *lean_start |= count << 16;
+      if (segment < FSR_LEAN_SWITCHES ? g_fsr_lean_mode : g_fsr_filter_skip) *lean_start |= count << 16;
       lean_start = NULL;
       segment++;
       g_lp_bar = lean_end_bar;

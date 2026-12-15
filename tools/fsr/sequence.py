@@ -190,11 +190,11 @@ import json
 
 SEQ = os.environ.get('FSR_SEQ', 'of')
 # FSR_RES_PCT: the game's render resolution in percent of the display's, the same number boot3 patches into the game and the
-# injector pins (menu_logic.h): 60 (2304 x 1296, the default) or 50 (1920 x 1080; FSR_SEQ=fg only: the sequence's render
+# injector pins (menu_logic.h): 60 (2304 x 1296, the default) or 55/50 (2112 x 1188 / 1920 x 1080; FSR_SEQ=fg only: the sequence's render
 # size, and the gate's FSR_MVCHECK threshold). tools/fsr/build-test.sh passes it only when 50.
-assert os.environ.get('FSR_RES_PCT', '') in ('', '50', '60'), 'FSR_RES_PCT: 50, 60 or nothing'
+assert os.environ.get('FSR_RES_PCT', '') in ('', '50', '55', '60'), 'FSR_RES_PCT: 50, 55, 60 or nothing'
 RES_PCT = int(os.environ.get('FSR_RES_PCT') or 60)
-assert RES_PCT == 60 or SEQ == 'fg', 'FSR_RES_PCT=50 needs FSR_SEQ=fg'
+assert RES_PCT == 60 or SEQ == 'fg', 'FSR_RES_PCT=50/55 needs FSR_SEQ=fg'
 HOOK = os.environ.get('FSR_HOOK', '')                      # FSR_HOOK=copy adds the copy's images and passes (FG only)
 assert HOOK != 'copy' or SEQ == 'fg', 'FSR_HOOK=copy needs FSR_SEQ=fg'
 MV = os.environ.get('FSR_MV', '')                          # FSR_MV=copy: FSR's passes read the copy, not the texture at the flip
@@ -247,6 +247,8 @@ assert not BORDER or SEQ == 'fg', 'FSR_BORDER=repair needs FSR_SEQ=fg'
 assert not (BORDER and EDGE), 'FSR_BORDER=repair and FSR_EDGE=1: alternatives, not built together'
 assert not (BORDER and INSET), 'FSR_BORDER=repair and FSR_INSET=2: alternatives, not built together'
 OF = os.environ.get('FSR_OF') or 'full'                   # FSR_OF=lite: no level-0 search and filter; off: no optical flow at all
+FUSED_LUMA = os.environ.get('FSR_FUSED_LUMA') == '1'
+assert not FUSED_LUMA or (SEQ == 'fg' and OF in ('lite', 'lite2')), 'Full optical flow needs level zero'
 assert OF in ('full', 'lite', 'lite2', 'off'), 'FSR_OF: full, lite, lite2, off or nothing'
 assert OF != 'lite2' or SEQ == 'fg', 'FSR_OF=lite2 needs FSR_SEQ=fg'   # lite2: no level-1 search and filter either
 assert OF == 'full' or SEQ in ('of', 'fg'), 'FSR_OF=%s needs FSR_SEQ=fg (or, for lite, of)' % OF
@@ -377,6 +379,8 @@ PLACEGATE = os.environ.get('FSR_PLACEGATE', '') not in ('', '0')
 assert os.environ.get('FSR_PLACEGATE', '') in ('', '0', '1'), 'FSR_PLACEGATE: 1, 0 or nothing'
 assert not PLACEGATE or PERF3, 'FSR_PLACEGATE=1 needs FSR_PERF3=1 (its kernels are the *_fast ones with a gate)'
 assert os.environ.get('FSR_LEAN', '') in ('', '0', '1'), 'FSR_LEAN: 1, 0 or nothing'
+SHARP = os.environ.get('FSR_SHARP') == '1'
+assert not SHARP or (UIMOTION and HUDCOARSE and SEQ == 'fg'), 'FSR_SHARP=1 needs fg with UIMOTION and HUDCOARSE'
 LEAN = os.environ.get('FSR_LEAN') == '1'
 assert not LEAN or (SEQ == 'fg' and os.environ.get('FSR_BARRIER') == 'lean' and PXLIGHT and PLACE), \
     'FSR_LEAN=1 needs FSR_SEQ=fg FSR_BARRIER=lean FSR_PXLIGHT=1 FSR_PLACE=1'
@@ -590,7 +594,10 @@ else:
     images[NULL].update(w=4, h=1)                          # the scene change result: texel (1, 0) is read, and is zero
     SCD = NULL
     if OF != 'off':                                        # FSR_OF=off: none of the optical flow's images (its constants stay)
-        PYR = [[IMG(w, h, FMT_R8UI) for w, h in LS] for _ in range(3)]      # one pyramid per history variant
+        # Lite reads level zero only while building the other levels. The
+        # fused pass quantizes each source texel in registers before SPD.
+        PYR = [[None if FUSED_LUMA and l == 0 else IMG(w, h, FMT_R8UI)
+                for l, (w, h) in enumerate(LS)] for _ in range(3)]
         F1 = [IMG(w, h, FMT_RG16I) for w, h in FS]; F2 = [IMG(w, h, FMT_RG16I) for w, h in FS]
         OUT = IMG(FS[0][0], FS[0][1], FMT_RG16I)                             # FSR's shared "optical flow vector"
     # constants: slots 0..6 are cbOF for each level, slot 7 is cbOF_SPD (mips, numWorkGroups, workGroupOffset,
@@ -608,12 +615,19 @@ else:
     # pass runs on that, neither searched nor filtered, into OUT (0.53 ms of level 1's search saved, run 92's profile).
     for h in range(3 if OF != 'off' else 0):               # "current" is this variant's pyramid, "previous" the one before
         cur, prv, m = PYR[h], PYR[(h + 2) % 3], 5 + h
-        FP('of_prepare_luma', cd(cd(W, 2), 16), cd(cd(H, 2), 16), [T(GAME_CUR), S(cur[0]), U(0)], m)
-        FP('of_compute_luminance_pyramid', SPD_X, SPD_Y, [S(x) for x in cur] + [U(0), U(7)], m)
+        if FUSED_LUMA:
+            FP('of_compute_luminance_pyramid_fused', SPD_X, SPD_Y,
+               [T(GAME_CUR)] + [S(x) for x in cur[1:]] + [U(0), U(7)], m)
+        else:
+            FP('of_prepare_luma', cd(cd(W, 2), 16), cd(cd(H, 2), 16), [T(GAME_CUR), S(cur[0]), U(0)], m)
+            FP('of_compute_luminance_pyramid', SPD_X, SPD_Y, [S(x) for x in cur] + [U(0), U(7)], m)
         for l in range(LEVELS - 1, {'full': -1, 'lite': 0, 'lite2': 1}[OF], -1):
             lw, lh = LS[l]; fw, fh = FS[l]
-            FP(OF_SEARCH, cd(cd(lw, 4) * 16, 64), cd(lh, 16),
-               [T(cur[l]), T(prv[l]), S(A(l)[l]), S(SCD), U(l)], m)
+            # Level 2 already wrote A(1)[1]. Adaptive groups may retain those predictions.
+            adaptive = SHARP and LEAN and PERF2 and l == 1
+            search = 'of_compute_optical_flow_advanced_v5_adaptive' if adaptive else OF_SEARCH
+            FP(search, cd(cd(lw, 4) * 16, 64), cd(lh, 16),
+               [T(cur[l]), T(prv[l]), S(A(l)[l]), S(SCD), U(l)] + ([('B', -11)] if adaptive else []), m)
             FP('of_filter_optical_flow_v5', cd(fw, 16), cd(fh, 4), [T(A(l)[l]), S(B(l)[l] if l else OUT), U(l)], m)
             if l:
                 FP('of_scale_optical_flow_advanced_v5', cd(FS[l - 1][0], 4), cd(FS[l - 1][1], 4),
@@ -744,7 +758,8 @@ else:
         assert os.path.realpath(fichain.ref.FSR_DIR) == os.path.realpath(FSR_DIR), (fichain.ref.FSR_DIR, FSR_DIR)
         GSET = {k: tuple(v) if isinstance(v, list) else v for k, v in json.loads(os.environ.get('FSR_GAME') or '{}').items()}
         G = dict(fichain.GAME, **GSET)
-        if RES_PCT == 50:                                  # FSR_RES_PCT=50: the game renders at half the display size (boot3)
+        assert not FUSED_LUMA or G['transfer'] == 0, 'FSR_FUSED_LUMA requires optical flow transfer 0'
+        if RES_PCT != 60:
             assert 'render' not in GSET, 'FSR_RES_PCT and FSR_GAME\'s render: one of the two'
             G['render'] = (W * RES_PCT // 100, H * RES_PCT // 100)
         if INSET:
@@ -967,8 +982,11 @@ else:
             """fichain's dispatch e as a pass of the console: the kernel (its *_atlas variant where the pyramid is bound)
             with the bindings in the order of its json, each the console's image of fichain's resource."""
             kern = perf2_kernel(fgcap.console_kernel(e['name']))
+            adaptive_fi = PERF4 and SHARP and LEAN
             if PERF4 and e['label'] == 'fi_interpolate':
-                kern += '_p4'
+                kern += '_p4a' if adaptive_fi else '_p4'
+            if adaptive_fi and kern == 'fi_setup':
+                kern = 'fi_setup_adaptive'
             j = json.load(open(os.path.join(FSR_DIR, kern + '.json')))
             assert j['bindings'][[b['kind'] for b in j['bindings']].index('uniform')]['bytes'] == 192 and \
                 um(kern)['members'] == um('fi_interpolate')['members'], kern     # cbFI as fichain packs it
@@ -979,6 +997,10 @@ else:
                     k = 'cb%d' % ncb; ncb += 1; used.add(k); b_.append(U(SLOT[bytes(e['binds'][k])])); continue
                 if b['name'] == 'rw_inpainting_pyramid_atlas':                   # in place of rw_inpainting_pyramid0..12
                     used |= {k for k in e['binds'] if k.startswith('rw_inpainting_pyramid')}; b_.append(S(ATLAS)); continue
+                if kern == 'fi_setup_adaptive' and b['name'] == 'r_ui':
+                    assert b['kind'] == 'buffer'
+                    b_.append(('B', -11))
+                    continue
                 r = e['binds'][b['name']]; used.add(b['name'])
                 if r == 'counters': assert b['kind'] == 'buffer'; b_.append(BUF(COUNTERS)); continue
                 if r == 'still_shadow': assert b['kind'] == 'buffer'; b_.append(('B', RES[r])); continue     # FSR_SHADOW=1
@@ -1159,7 +1181,7 @@ else:
                 ('gate_copy.comp (GATE_MVCHECK) has other constants than uphook.h', gm and gm.groups())
             # the threshold is the gate kernel's: the source's default (2304 x 1296), or the one build.py's variant defines
             import build
-            GATE_MV_K = ('gate_copy_cut_mv' if CUT else 'gate_copy_mv') + ('_r50' if RES_PCT == 50 else '')
+            GATE_MV_K = ('gate_copy_cut_mv' if CUT else 'gate_copy_mv') + ('_r%d' % RES_PCT if RES_PCT != 60 else '')
             dflt = re.search(r'#ifndef MV_MIN_N.*\n#define MV_MIN_N (\d+)u', gsrc)
             kmin = [int(d[len('-DMV_MIN_N='):-1]) for d in build.HC_VARIANTS[GATE_MV_K][1] if d.startswith('-DMV_MIN_N=')] or [int(dflt.group(1))]
             assert kmin == [MV_MIN], ('%s has another threshold than this grid needs' % GATE_MV_K, kmin, MV_MIN)
@@ -1176,12 +1198,44 @@ else:
             MVCHECK_INFO = dict(pass_index=MV_PASS, kernel='mv_check', words=mcp['FSR_CP_MVCHECK'], groups=MV_GROUPS, grid=[MV_GW, MV_GH],
                                 step=MV_STEP, samples=MV_SAMPLES, min=MV_MIN, limit=MV_LIMIT, marker='0xf0e2f0e2, (-10000, -10000): not counted',
                                 word='NaN or Inf | longer than the limit << 16', counters=dict(invalid=3, largest=4, split=5), tag=mcp['FSR_CP_MVTAG'])
+        def sharpen():
+            # The pair capture needs no mask after inpainting. Its R8 allocation
+            # can hold the R8_UINT filter deltas until the next fi_interpolate
+            # overwrites every mask pixel, even if the light passes are skipped.
+            if capenv == 'pair':
+                mask = images[RES['inpainting_mask']]
+                assert (mask['w'], mask['h'], mask['fmt'], mask['sw']) == (W, H, FMT_R8, 27)
+                scratch = len(images)
+                images.append(dict(mask, fmt=FMT_R8UI, size=0))
+            else:
+                scratch = IMG(W, H, FMT_R8UI)
+            def add(name, push, **resources):
+                with open(os.path.join(FSR_DIR, name + '.json')) as f:
+                    j = json.load(f)
+                assert not j['rejected'] and j['push_bytes'] == len(push) * 4, (name, j['rejected'], j['push_bytes'])
+                sid = 'fsr_' + name
+                EXTRA[sid] = (len(push), [b['vk'] for b in j['bindings']])
+                binds = [resources[b['name']] for b in j['bindings']]
+                passes.append(dict(k=K(sid), gx=cd(W, 8), gy=cd(H, 8), binds=binds, mode=2, push=push))
+            add('sharpen', [W, H, fichain.hud_coarse_base(W, H, RW, RH), cd(cd(W, 8), 16), RW, RH],
+                ui=('B', -11), src=T(GAME_GEN), rw_correction=S(scratch), coarse=('B', LIGHT_BUF),
+                prev_color=T(GAME_PREV), cur_color=T(GAME_CUR), linear_edge=SAMP_EDGE,
+                field_x=T(RES['game_motion_vector_field_x']), field_y=T(RES['game_motion_vector_field_y']),
+                visibility=T(RES['disocclusion_mask']), hud_layer=T(RES['hud_layer']))
+            add('sharp_apply', [W, H], ui=('B', -11), correction=T(scratch), rw_output=S(GAME_GEN))
+            info = dict(scratch=scratch, passes=[len(passes) - 2, len(passes) - 1])
+            if capenv == 'pair':
+                info['alias_of'] = RES['inpainting_mask']
+            return info
         pending, BY_LABEL = [], {}
         lean_passes = [[], []]
         for e in rec.passes:
             if e['name'] == 'clear':
                 assert e['value'] == 0, 'vg_clear clears to 0; %s is cleared to %#x' % (e['resource'], e['value'])
                 pending.append(e['resource']); continue
+            if SHARP and e['label'] == 'ui_draw':
+                assert not pending
+                SHARP_INFO = sharpen()
             first = len(passes)
             clears(pending)
             BY_LABEL[e['label']] = (e, shadow_passes(e) if e['name'] == 'shadow_decide' else shadow_luma(e) if e['name'] == 'shadow_luma'
@@ -1193,6 +1247,9 @@ else:
         if LEAN:
             assert [len(p) for p in lean_passes] == [3 if PXSPLIT else 2, 4 if PLACEGATE else 2]
             assert lean_passes[0][-1] + 1 == lean_passes[1][0]
+            if SHARP:
+                assert SHARP_INFO['passes'][0] > lean_passes[-1][-1]
+                lean_passes.append(SHARP_INFO['passes'])  # third span is independently selected per frame
             for group in lean_passes:
                 assert group == list(range(group[0], group[-1] + 1))
                 assert all(passes[i]['mode'] == 2 and not passes[i].get('cap') and
@@ -1253,7 +1310,7 @@ else:
                 if LIGHTMV: f.write('/* FSR_LIGHTMV=1: the slide and pxl_apply\'s step rule ramped in with the pixel\'s own motion (ffx-lightmv.patch, PXL_MV) */\n#define FSR_SEQ_LIGHTMV 1\n')
                 if PERF2: f.write('/* FSR_PERF2=1: the same bits for less work (ffx-msad.patch, ffx-nodist.patch, hud_coarse_batch) */\n#define FSR_SEQ_PERF2 1\n')
                 if PERF3: f.write('/* FSR_PERF3=1: the same bits for less work in the place passes (pxl_place*_fast, PLACE_FAST) */\n#define FSR_SEQ_PERF3 1\n')
-                if PERF4: f.write('/* FSR_PERF4=1: fi_interpolate on its *_uim_p4 kernel, the same bits for less work (ffx-perf4.patch) */\n#define FSR_SEQ_PERF4 1\n')
+                if PERF4: f.write('/* FSR_PERF4=1: batched interpolation, with optional adaptive colour lookup in Ultra (ffx-perf4.patch) */\n#define FSR_SEQ_PERF4 1\n')
                 if PLACEGATE: f.write('/* FSR_PLACEGATE=1: the place passes only in the blocks the apply reads (pxl_place_need, pxl_place*_gate) */\n#define FSR_SEQ_PLACEGATE 1\n')
                 if EDGEFIELD: f.write('/* FSR_EDGEFIELD=1: the game vector field continued past the edge the picture leaves through (ffx-edgefield.patch) */\n#define FSR_SEQ_EDGEFIELD 1\n')
                 if EDGE: f.write('/* FSR_EDGE=1: fi_interpolate leaves the frames\' outermost %d rows and columns out */\n#define FSR_SEQ_EDGE %d\n' % (2, 2))
@@ -1288,7 +1345,7 @@ else:
                 r'struct fsr_cp_rec \{[^}]*uint32_t n, hist;[^}]*uint64_t flips, ctx, up;[^}]*uint32_t at, flags;[^}]*uint64_t pad\[3\];', uh)), \
                 'gate_copy.comp (GATE_CUT) reads record n % 32 at FSR_CP_REC + 64 n, its pad[0] at +40 (uphook.h changed)'
             GATE_K = ('gate_copy_cut' if CUT else 'gate_copy') + ('_mv' if MVCHECK else '')   # FSR_MVCHECK=1: GATE_MVCHECK too
-            if MVCHECK: GATE_K = GATE_MV_K                                                    # and FSR_RES_PCT=50: its threshold
+            if MVCHECK: GATE_K = GATE_MV_K                                                    # and the resolution-specific threshold
             gj = json.load(open(os.path.join(FSR_DIR, GATE_K + '.json')))
             assert not gj['rejected'] and gj['push_bytes'] == 24 and [b['kind'] for b in gj['bindings']] == ['texture', 'image', 'buffer'], (gj['rejected'], gj['push_bytes'])
             EXTRA['fsr_' + GATE_K] = (6, [b['vk'] for b in gj['bindings']])
@@ -1585,6 +1642,13 @@ else:
             assert n % 512 == 0
             passes.append(dict(k=K('vg_clear'), gx=cd(512, 8), gy=cd(n // 512, 8), binds=[('B', CP_IMG[0]), ('B', CP_IMG[0]), ('B', DUMMY)],
                                mode=2, push=[512, n // 512]))
+        if SHARP and 'alias_of' in SHARP_INFO:
+            mask_id = SHARP_INFO['alias_of']
+            uses = [i for i, q in enumerate(passes) if any(b in (T(mask_id), S(mask_id), ('B', mask_id))
+                                                           for b in q['binds'])]
+            assert kernels[passes[uses[0]]['k']]['sid'].startswith('fsr_fi_interpolate_')
+            assert kernels[passes[uses[-1]]['k']]['sid'].startswith('fsr_fi_inpainting_')
+            assert uses[-1] < SHARP_INFO['passes'][0], 'sharpening overlaps a live inpainting mask'
         chain_bytes, cap_bytes = before, sum(im['size'] for im in images) - before
         nfi = sum(1 for q in CHAIN if q['kernel'].startswith('fsr_'))
         print('fg: a frame runs the optical flow\'s %d passes%s, the interpolation\'s %d and %d clears; images %.1f MiB, captures of %s: '
@@ -1600,6 +1664,8 @@ else:
                     window=dict(zip(('render', 'display'), fgcap.windows(W, H, RW, RH, window))), atlas=dict(size=[AW, AH], levels=ARECTS),
                     game={k: list(v) if isinstance(v, tuple) else v for k, v in G.items()},
                     constants={r[0]: list(r[1]) for r in rec.cb_fi_rows}, chain=CHAIN)
+        if SHARP: INFO['sharpen'] = SHARP_INFO
+        if FUSED_LUMA: INFO['fused_luma'] = True
         if COPYINFO: INFO['copy'] = COPYINFO
         if CLEAR: INFO['copy']['clear_pass'] = len(passes) - 1
         if GATE: INFO['copy']['gate'] = dict(pass_index=GATE_PASS, counters=cp['FSR_CP_GATE'])   # FSR_GATE=1 (absent without it)
@@ -1623,7 +1689,9 @@ else:
         if LIGHTMV: INFO['lightmv'] = 1                  # FSR_LIGHTMV: fi_interpolate_atlas_hudfall_lightz_slide_mv[_hc] and pxl_apply*_mv (absent without it)
         if PERF2: INFO['perf2'] = 1                      # FSR_PERF2: the *_msad search, the *_nd passes, hud_coarse_batch (absent without it)
         if PERF3: INFO['perf3'] = 1                      # FSR_PERF3: pxl_place_mean[_hud]_fast and pxl_place[_hud]_fast (absent without it)
-        if PERF4: INFO['perf4'] = 1                      # FSR_PERF4: fi_interpolate_*_uim_p4 (absent without it)
+        if PERF4: INFO['perf4'] = 1
+        if PERF4 and LEAN and SHARP:
+            INFO['adaptive_interpolation'] = dict(ui_word=3, mask=1024, counter_word=2, setup='fi_setup_adaptive')
         if PLACEGATE: INFO['placegate'] = 1              # FSR_PLACEGATE: pxl_place_need, pxl_place_mean[_hud]_gate, pxl_place[_hud]_gate (absent without it)
         if LEAN: INFO['lean_switches'] = lean_passes      # FSR_LEAN=1: pixel light, then place (including the need clear)
         if SLIDE: INFO['slide'] = 1                      # FSR_SLIDE: fi_interpolate_atlas_hudfall_lightz_slide (absent without it)
@@ -1631,7 +1699,7 @@ else:
         if EDGEFIELD: INFO['edgefield'] = 1              # FSR_EDGEFIELD: fi_game_motion_vector_field_edgefield (absent without it)
         if HOLD: INFO['hold'] = 1                        # FSR_HOLD: fi_disocclusion_mask_*_hold and fi_interpolate_atlas_hudfall_hold (absent without it)
         if SHADOW: INFO['shadow'] = 1                    # FSR_SHADOW: shadow_decide and fi_interpolate_atlas_hudfall_shadow (absent without it)
-        if RES_PCT != 60: INFO['res_pct'] = RES_PCT      # FSR_RES_PCT=50 (absent at 60)
+        if RES_PCT != 60: INFO['res_pct'] = RES_PCT      # absent at 60
         INFO['dm'] = 1 if DM else 0                       # FSR_DM: fi_disocclusion_mask_atlas_dm (check-fg.py runs the _dm kernel)
         INFO['inset'] = G['rect_inset']                   # FSR_INSET (also in game and constants)
         if BORDER: INFO['border'] = dict(mode=BORDER, passes=BORDER_PASSES, rows=2)   # FSR_BORDER=repair (absent without it)

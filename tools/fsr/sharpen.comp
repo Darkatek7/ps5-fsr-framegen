@@ -1,0 +1,311 @@
+#version 450
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Luma-only adaptation of the RCAS lobe in lpz/source/mihawk/rcas.comp (AMD FSR1).
+// Work on the generated frame before marker redraw and the stale/cut fallback.
+// A separate R8_UINT correction keeps all five samples immutable during the first pass.
+#extension GL_EXT_samplerless_texture_functions : require
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0, std430) readonly buffer UI { uint w[]; } ui;
+const uint GHOST = 64u, EDGES = 128u, NIGHT = 256u, AUTO = 512u;
+const uint FIXES = GHOST | EDGES | NIGHT;
+#ifdef SHARP_APPLY
+layout(push_constant) uniform Params { int width, height; } pc;
+layout(binding = 1) uniform utexture2D correction;
+#ifdef SHARP_HDR_REF
+// The console supplies its native format in the display descriptor. Vulkan needs an explicit match.
+layout(binding = 2, rgb10_a2) uniform image2D rw_output;
+#else
+layout(binding = 2, rgba8) uniform image2D rw_output;
+#endif
+#else
+layout(push_constant) uniform Params { int width, height, base, pitch, rw, rh; } pc;
+layout(binding = 1) uniform texture2D src;
+layout(binding = 2, r8ui) uniform writeonly uimage2D rw_correction;
+layout(binding = 3, std430) readonly buffer Coarse { uint w[]; } coarse;
+layout(binding = 4) uniform texture2D prev_color;
+layout(binding = 5) uniform texture2D cur_color;
+layout(binding = 6) uniform utexture2D field_x;
+layout(binding = 7) uniform utexture2D field_y;
+layout(binding = 8) uniform texture2D visibility;
+layout(binding = 9) uniform sampler linear_edge;
+layout(binding = 10) uniform texture2D hud_layer;
+const vec3 weights = vec3(0.2126, 0.7152, 0.0722);
+
+bool hud(ivec2 cell) {
+	uint bits = coarse.w[pc.base + cell.y * pc.pitch + (cell.x >> 4)];
+	return ((bits >> (2 * (cell.x & 15))) & 3u) != 0u;
+}
+
+float luma(ivec2 p) {
+	vec3 rgb = texelFetch(src, clamp(p, ivec2(0), ivec2(pc.width, pc.height) - 1), 0).rgb;
+	return dot(rgb, weights);
+}
+
+// Midpoint vectors at spinning rims and silhouettes can point at the
+// background. Require at least one nearby vector to support a fast projection.
+bool supportsMotion(ivec2 t, vec2 f, vec2 dims, float tolerance) {
+	t = clamp(t, ivec2(0), ivec2(pc.rw, pc.rh) - 1);
+	uint x = texelFetch(field_x, t, 0).r;
+	if (((x >> 21) & 1023u) == 0u) return false;
+	vec2 other = vec2(unpackHalf2x16(x).x, unpackHalf2x16(texelFetch(field_y, t, 0).r).x);
+	vec2 d = (other - f) * dims;
+	return dot(d, d) <= tolerance * tolerance;
+}
+
+// ui.w[3] bits 6..8: anti-ghosting, edge stability and night lighting.
+// Use FSR's midpoint field and validity mask. A missing vector is not zero motion.
+float repair(ivec2 p, uint opts, bool hdr, float c, float span, vec2 neighbours, inout float motionGain, out vec2 f) {
+	f = vec2(0);
+	vec2 dims = vec2(pc.width, pc.height);
+	vec2 uv = (vec2(p) + 0.5) / dims;
+	ivec2 t = min(ivec2(uv * vec2(pc.rw, pc.rh)), ivec2(pc.rw, pc.rh) - 1);
+	uint fx = texelFetch(field_x, t, 0).r, fy = texelFetch(field_y, t, 0).r;
+	vec2 valid = texelFetch(visibility, t, 0).xy;
+	if (((fx >> 21) & 1023u) == 0u || max(valid.x, valid.y) <= 0.0) return 0.0;
+	f = vec2(unpackHalf2x16(fx).x, unpackHalf2x16(fy).x);
+	vec2 offset = abs(f) * dims;
+	float travel = max(offset.x, offset.y);
+	// Midpoint travel is a local proxy for rapid pans, also covering moving objects.
+	if ((opts & 7u) > 4u && travel > 12.0) motionGain = 1.0 - 0.75 * smoothstep(12.0, 40.0, travel);
+	bool both = min(valid.x, valid.y) > 0.0;
+	bool ghost = (opts & GHOST) != 0u && !both && travel >= 1.0 && span > 0.025;
+	bool edge = (opts & EDGES) != 0u && both && travel >= 0.125 && span > 0.065;
+	bool night = (opts & NIGHT) != 0u && both && travel >= 1.5 && c < (hdr ? 0.38 : 0.35);
+	if (!(ghost || edge || night)) return 0.0;
+	// Reject unsafe footprints before any float-to-integer address conversion, including NaN.
+	if (!all(lessThanEqual(offset, min(vec2(p), dims - 1.0 - vec2(p))))) return 0.0;
+	vec2 a = uv + f, b = uv - f;
+	// A coarse HUD cell includes the extra bottom/right tap of this bilinear footprint.
+	if (hud(ivec2(max(a * dims - 0.5, vec2(0))) >> 3) ||
+	    hud(ivec2(max(b * dims - 0.5, vec2(0))) >> 3)) return 0.0;
+	vec3 prev = textureLod(sampler2D(prev_color, linear_edge), a, 0.0).rgb;
+	vec3 cur = textureLod(sampler2D(cur_color, linear_edge), b, 0.0).rgb;
+	float yp = dot(prev, weights), yc = dot(cur, weights);
+	float gap = abs(yp - yc);
+	if (ghost) {
+		// A double contour can still contain the rejected side. Only undo a partial blend.
+		float target = valid.x > 0.0 ? yp : yc;
+		float residual = abs(c - target);
+		if (gap < 0.06 || c <= min(yp, yc) || c >= max(yp, yc) || residual > 0.75 * gap) return 0.0;
+		return (target - c) * 0.80 * smoothstep(1.0, 5.0, travel);
+	}
+	if (edge && gap < 0.03) {
+		// Both aligned samples support the same thin edge. Pull an outlier towards their
+		// interval, leaving the interval itself and strongly conflicting samples alone.
+		float err = clamp(c, min(yp, yc), max(yp, yc)) - c;
+		// Isolated bright/dark specks on a rapidly uncovered surface. Keep
+		// true lines and mixed edges: all four neighbours and both warped
+		// frames must describe a tight band well away from this pixel.
+		if (travel >= 12.0 && abs(err) >= 0.10 && gap < 0.015 &&
+		    max(neighbours.y, max(yp, yc)) - min(neighbours.x, min(yp, yc)) < 0.035 &&
+		    dot(abs(prev - cur), weights) < 0.025)
+			return err * 0.5;
+		if (abs(err) < 0.10 && dot(abs(prev - cur), weights) < 0.04)
+			return err * mix(0.70, 0.54, smoothstep(4.0, 32.0, travel)) *
+			       (1.0 - smoothstep(0.01, 0.03, gap));
+	}
+	if (night && gap > 0.045) {
+		// Persistent shadow or reflection over moving pavement. Require agreement at
+		// the fixed position as well as a displaced light step bracketing the output.
+		vec3 hereP = texelFetch(prev_color, p, 0).rgb, hereC = texelFetch(cur_color, p, 0).rgb;
+		float still = dot(abs(hereP - hereC), weights);
+		float light = dot((hereP + hereC) * 0.5, weights);
+		// Moving headlights can cross a dark road. Accept a wider footprint
+		// only when the road stays fixed and both real frames support it.
+		if (!hdr && still < 0.005 && light < 0.25 && gap > 0.18 &&
+		    abs(min(yp, yc) - light) < 0.012 && c > light && c < max(yp, yc) && c - light < 0.15)
+			return (light - c) * 0.70;
+		if (still < 0.02 && light < (hdr ? 0.38 : 0.35) && c >= min(yp, yc) && c <= max(yp, yc) &&
+		    min(abs(yp - light), abs(yc - light)) < 0.025 && abs(light - c) < 0.12) {
+			// Suppress the bright smear over a stable road. A small negative
+			// excursion can be real shadow detail. Avoid lifting it in SDR.
+			float gain = hdr ? 0.5 : (c > light ? 0.68 : 0.5 * smoothstep(0.006, 0.025, light - c));
+			return (light - c) * gain * (1.0 - smoothstep(0.005, 0.02, still));
+		}
+	}
+	return 0.0;
+}
+
+int adjust(ivec2 p, uint opts, bool hdr) {
+	// Each coarse cell includes one extra texel on the right and bottom.
+	// Cover the other two taps at cell boundaries too, including the previous HUD.
+	if ((opts & (8u | FIXES)) != 0u) {
+		ivec2 cell = p >> 3;
+		if (hud(cell) || ((p.x & 7) == 0 && p.x > 0 && hud(cell - ivec2(1, 0))) ||
+		    ((p.y & 7) == 0 && p.y > 0 && hud(cell - ivec2(0, 1)))) return 0;
+	}
+	float c = luma(p), n = c, s = c, w = c, e = c;
+	// Night lighting alone only depends on the center and the two real frames.
+	if ((opts & (3u | GHOST | EDGES)) != 0u) {
+		n = luma(p - ivec2(0, 1)); s = luma(p + ivec2(0, 1));
+		w = luma(p - ivec2(1, 0)); e = luma(p + ivec2(1, 0));
+	}
+	vec2 neighbours = vec2(min(min(n, s), min(w, e)), max(max(n, s), max(w, e)));
+	float lo = min(c, neighbours.x);
+	float hi = max(c, neighbours.y);
+	float codes = hdr ? 1023.0 : 255.0;
+	// Do not reproject flat regions or fetch a motion field when none of the
+	// three corrections could act. Night can still repair flat dark surfaces.
+	float contrast = hi - lo;
+	bool candidate = ((opts & GHOST) != 0u && contrast > 0.025) ||
+	                 ((opts & EDGES) != 0u && contrast > 0.065) ||
+	                 ((opts & NIGHT) != 0u && c < (hdr ? 0.38 : 0.35));
+	float motionGain = 1.0;
+	if (candidate) {
+		vec2 f;
+		float correction = repair(p, opts, hdr, c, contrast, neighbours, motionGain, f);
+		float fix = round(correction * codes);
+		// Prefer a verified correction to sharpening an artefact. The repair target
+		// can lie outside the generated neighbourhood, so bound it by source codes.
+		fix = clamp(fix, hdr ? -20.0 : -10.0, hdr ? 20.0 : 10.0);
+		if (fix != 0.0) {
+			// A mismatched vector must not turn a stationary pixel into a one-frame flash.
+			vec3 before = texelFetch(prev_color, p, 0).rgb;
+			vec3 after = texelFetch(cur_color, p, 0).rgb;
+			float a = dot(before, weights), b = dot(after, weights);
+			// Translucent flashes can change colour at nearly constant luma.
+			// A correction should not reinforce an unstable overlay.
+			float chroma = dot(abs((before-after) - vec3(a-b)), weights);
+			if (chroma > 0.12 && abs(a-b) < 0.08) return 0;
+			// Bound shifts at the ends of the encoded HDR range, including
+			// projected bright highlights over a dark background.
+			if (hdr) {
+				float range = smoothstep(0.015, 0.065, c) * (1.0 - smoothstep(0.65, 0.9, c));
+				fix = round(fix * range);
+				if (fix == 0.0) return 0;
+			}
+			// A large one-frame flash can indicate sparks or spray. Protect
+			// near-matches if the shift also leads away from the real-frame mean.
+			if (abs(a - b) > 0.24 && min(abs(c - a), abs(c - b)) < 0.035 &&
+			    (a + b - 2.0 * c) * fix < 0.0) return 0;
+			if (max(abs(c - a), abs(c - b)) <= 1.0 / 255.0) return 0;
+			// Even two aligned samples can describe a different surface. Require
+			// one real frame at this pixel to support at least half the shift.
+			if (max((a - c) * sign(fix), (b - c) * sign(fix)) * codes < 0.5 * abs(fix)) return 0;
+			// Only check neighbours for an ambiguous contour. When both real
+			// samples agree on the direction, keep their correction.
+			if (contrast > 0.08 && (a-c)*(b-c) <= 0.0) {
+				vec2 dims = vec2(pc.width, pc.height);
+				vec2 offset = abs(f) * dims;
+				float travel = max(offset.x, offset.y);
+				if (travel > 8.0) {
+					ivec2 t = ivec2(((vec2(p) + 0.5) / dims) * vec2(pc.rw, pc.rh));
+					ivec2 axis = offset.x > offset.y ? ivec2(1, 0) : ivec2(0, 1);
+					// Only damp rapid pans where the two real frames
+					// disagree on which side of the contour we see.
+					fix = round(fix * (1.0 - 0.28 * smoothstep(18.0, 56.0, travel)));
+					if (fix == 0.0) return 0;
+					float tolerance = 2.0 + 0.12 * travel;
+					if (!supportsMotion(t + axis, f, dims, tolerance) &&
+					    !supportsMotion(t - axis, f, dims, tolerance)) return 0;
+				}
+			}
+			return int(fix);
+		}
+	}
+	// A thin stationary wire or fence can pulse in the generated image.
+	// Only stabilize a small excursion confirmed by both real frames at
+	// this exact pixel. Do not spread an edge across a moving background.
+	if ((opts & EDGES) != 0u && contrast > 0.065 &&
+	    max((c-n)*(c-s), (c-w)*(c-e)) > 0.003) {
+		float a = dot(texelFetch(prev_color, p, 0).rgb, weights);
+		float b = dot(texelFetch(cur_color, p, 0).rgb, weights);
+		float err = (a+b)*0.5 - c;
+		if (abs(a-b) <= 1.0/codes && abs(err) >= 2.0/codes && abs(err) < 0.025 &&
+		    (!hdr || (c > 0.10 && c < 0.70)))
+			return int(clamp(round(err*0.5*codes), -3.0, 3.0));
+	}
+	if ((opts & 3u) == 0u || contrast == 0.0 ||
+	    ((opts & 4u) != 0u && (contrast <= 0.012 || contrast >= 0.40))) return 0;
+	// Ultra: a bounded five-tap high pass instead of the RCAS lobe and
+	// motion reprojection. Never sharpen a static or isolated bright pixel.
+	if ((opts & 1028u) == 1028u && (opts & FIXES) == 0u) {
+		if (contrast < 0.025 || contrast > 0.22 || (hdr && (c < 0.12 || c > 0.68))) return 0;
+		float detail = 4.0*c - n - s - w - e;
+		if (abs(detail) > 1.5 * contrast || max((c-n)*(c-s), (c-w)*(c-e)) > 0.0025) return 0;
+		float gain = hdr ? 0.25 * float(1u + ((opts >> 4) & 3u)) : 1.0;
+		float shift = detail * (0.04 * gain * codes);
+		if (abs(shift) < 0.5) return 0;
+		float a = dot(texelFetch(prev_color, p, 0).rgb, weights);
+		float b = dot(texelFetch(cur_color, p, 0).rgb, weights);
+		if (abs(a-b) > 0.15 || max(abs(c-a), abs(c-b)) < 0.015) return 0;
+		// Do not amplify temporal extremes. At eight bits, even one
+		// code step is significant. Require the candidate and the result
+		// to fall between the two real samples. In HDR only hold still
+		// pixels where the two originals differ by at most one code.
+		if (!hdr) {
+			lo = max(lo, min(a,b));
+			hi = min(hi, max(a,b));
+			if (c < lo || c > hi) return 0;
+		} else if (abs(a-b) <= 1.0/codes) return 0;
+		float bound = hdr ? 2.0 : 1.0;
+		return int(clamp(round(shift), max(-bound, ceil((lo-c)*codes)), min(bound, floor((hi-c)*codes))));
+	}
+	float k = min(0.1875, 0.25 * min(lo / (hi + 1e-6), (1.0 - hi) / (1.0 - lo + 1e-6)));
+	float scale = hdr ? 0.25 * float(1u + ((opts >> 4) & 3u)) : 1.0;
+	k *= 0.18 * float(opts & 3u) * scale;
+	float detail = 4.0 * c - (n + s + w + e);
+	if ((opts & 4u) != 0u) {
+		// Avoid boosting grain, isolated peaks, and high-contrast silhouettes.
+		float span = hi - lo;
+		// An isolated bright/dark line has opposite gradients across one axis.
+		float ridge = max((c - n) * (c - s), (c - w) * (c - e));
+		k *= 1.0 - 0.75 * smoothstep(0.0004, 0.004, ridge);
+		// HDR display codes, not absolute nits. Preserve midtones at the chosen strength.
+		if (hdr) k *= smoothstep(0.03, 0.18, c) * (1.0 - smoothstep(0.60, 0.90, c));
+		k *= smoothstep(0.012, 0.05, span) * (1.0 - smoothstep(0.18, 0.40, span));
+		k *= 1.0 - smoothstep(1.0, 3.0, abs(detail) / (span + 1e-6));
+	}
+	float limit = (hdr ? 8.0 : 6.0) * scale;
+	// Never create a new local luma extremum, even with adaptation disabled.
+	float delta = detail * k * codes / (1.0 - 4.0 * k);
+	// The originals alternate with this picture. Keep a stable pixel stable instead of
+	// introducing a pulse every other frame. Only fetch when a change could survive rounding.
+	if (abs(delta) < 0.5) return 0;
+	if ((opts & 4u) != 0u) {
+		float a = dot(texelFetch(prev_color, p, 0).rgb, weights);
+		float b = dot(texelFetch(cur_color, p, 0).rgb, weights);
+		// Only sharpen towards the two originals when both agree here.
+		if (abs(a-b) <= 1.0/codes && (a+b-2.0*c)*delta <= 0.0) return 0;
+		if (!candidate) {
+			ivec2 t = ivec2((vec2(p) + 0.5) * vec2(pc.rw, pc.rh) / vec2(pc.width, pc.height));
+			uint fx = texelFetch(field_x, t, 0).r;
+			if (((fx >> 21) & 1023u) != 0u) {
+				vec2 offset = abs(vec2(unpackHalf2x16(fx).x, unpackHalf2x16(texelFetch(field_y, t, 0).r).x))
+				              * vec2(pc.width, pc.height);
+				float travel = max(offset.x, offset.y);
+				if (travel > 12.0) motionGain = 1.0 - 0.75 * smoothstep(12.0, 40.0, travel);
+			}
+		}
+		// Suppress cross-axis peaks and troughs in moving fine foliage.
+		if (abs(a-b) > 0.035 && (c-n)*(c-s) > 0.0004 && (c-w)*(c-e) > 0.0004) return 0;
+		delta *= motionGain * (1.0 - smoothstep(0.16, 0.40, abs(a - b)));
+		delta *= smoothstep(1.0 / 255.0, 5.0 / 255.0, max(abs(c - a), abs(c - b)));
+	}
+	return int(clamp(round(delta), max(-limit, ceil((lo - c) * codes)), min(limit, floor((hi - c) * codes))));
+}
+#endif
+
+void main() {
+	// menu_logic.h: level, adaptive, HUD protection, HDR scale. Off touches no images.
+	uint opts = ui.w[3];
+	if ((opts & (3u | FIXES | AUTO)) == 0u) return;
+	ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+	if (p.x >= pc.width || p.y >= pc.height) return;
+	bool hdr = ui.w[2] != 0u;
+#ifdef SHARP_APPLY
+	int d = int(texelFetch(correction, p, 0).r) - 128;
+	if (d == 0) return;
+	vec4 v = imageLoad(rw_output, p);
+	// Equal code offsets preserve colour differences. Stop at the first channel to clip.
+	float shift = clamp(float(d) / (hdr ? 1023.0 : 255.0), -min(v.r, min(v.g, v.b)), 1.0 - max(v.r, max(v.g, v.b)));
+	imageStore(rw_output, p, vec4(v.rgb + shift, v.a));
+#else
+	// Even a paused Auto frame initializes its scratch. No stale deltas on resume.
+	int d = (opts & (3u | FIXES)) != 0u ? adjust(p, opts, hdr) : 0;
+	// A nearly transparent HUD can fall below the coarse interpolation
+	// threshold. Check alpha only where a filter would actually write.
+	if (d != 0 && (opts & (8u | FIXES)) != 0u && texelFetch(hud_layer, p, 0).a > 0.0) d = 0;
+	imageStore(rw_correction, p, uvec4(uint(128 + d)));
+#endif
+}

@@ -28,7 +28,7 @@ on the pyramid its own kind of pass made: original into original, atlas into atl
   depends     4K only: per level, how many output texels change when that level of the pyramid is zeroed; each level
               but the pyramid's 1x1 one (on no reader's screen) must change some: 0..9, or 0..8 for the game pyramid
               of a 1920 x 1080 render
-The third is the console's at FSR_RES_PCT=50 (render 1920 x 1080). The second configuration is small and odd so that the atlas' layout formula meets its corner cases: heights that
+The last two cover 50% and 55%. At 55% the final 8-row group has only four valid rows. The second configuration is small and odd so that the atlas' layout formula meets its corner cases: heights that
 reach 1 before widths, levels whose height is clamped to 1, levels 1.. stacked higher than level 0.
 The inputs are synthetic: a game vector field that is dense, sparse and empty (with holes, secondary vectors, low
 priorities of 0), a colour with holes of many sizes and partial weights. The pyramid's colour channels are float16."""
@@ -41,9 +41,10 @@ import numpy as np
 import ref
 from ref import Img, Buf
 
-# the last: the render size of an FSR_RES_PCT=50 build, whose game vector pyramid has 10 levels (appended: the earlier
-# configurations' random inputs stay what they were)
-CONFIGS = [('4K', 3840, 2160, 2304, 1296, True), ('odd', 1030, 50, 618, 30, False), ('4K, render 50%', 3840, 2160, 1920, 1080, True)]
+# Keep the random inputs of the earlier cases stable by appending new configurations.
+# The 55% pyramid has 11 levels like 60%, so skip the second full dependency sweep.
+CONFIGS = [('4K', 3840, 2160, 2304, 1296, True), ('odd', 1030, 50, 618, 30, False), ('4K, render 50%', 3840, 2160, 1920, 1080, True),
+           ('4K, render 55%', 3840, 2160, 2112, 1188, False)]
 SENTINEL = np.array([7.0, -3.0, 0.75, 0.5], np.float16)       # weight and priority > 0: would count if read
 FAILS = []
 
@@ -205,7 +206,14 @@ def reduce_check(kind, chain, src_rgbaw, region0):
 
 def main():
     rng = np.random.default_rng(20261130)
-    for tag, W, H, RW, RH, deep in CONFIGS:
+    # Optional offline candidates only. No game resource layout or PS5 list is implied.
+    configs = CONFIGS
+    if sys.argv[1:] == ['--probe-scales']:
+        configs = [('4K, render 52.5%', 3840, 2160, 2016, 1134, False),
+                   ('4K, render 57.5%', 3840, 2160, 2208, 1242, False)]
+    elif sys.argv[1:]:
+        sys.exit('usage: check-atlas.py [--probe-scales]')
+    for tag, W, H, RW, RH, deep in configs:
         print('== %s: display %dx%d, render %dx%d' % (tag, W, H, RW, RH))
         cbfi = block('fi_interpolate', dict(
             renderSize=(RW, RH), displaySize=(W, H), displaySizeRcp=(1.0 / W, 1.0 / H), colorRectSize=(W, H),

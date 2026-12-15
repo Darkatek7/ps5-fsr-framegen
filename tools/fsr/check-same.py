@@ -5,12 +5,13 @@ run on lavapipe on the same inputs, and every texel they write is compared byte 
 
   tools/fsr/check-same.py pxsplit [--fuzz N] [--big N] [--scenes DIR ...] [--neg]
   tools/fsr/check-same.py hudcoarse --scenes DIR ... [--huds N] [--neg]
+  tools/fsr/check-same.py adaptive [--trace] [--scenes DIR ...]  # disabled vs stock, Ultra vs CPU decision per group
   tools/fsr/check-same.py msad [--big 1] [--scenes DIR ...] [--neg]
   tools/fsr/check-same.py nodist --scenes DIR ... [--neg]
   tools/fsr/check-same.py hcbatch [--huds N] [--neg]
   tools/fsr/check-same.py placefast [--fuzz N] [--big N] [--scenes DIR ...] [--neg]
   tools/fsr/check-same.py placegate [--fuzz N] [--big N] [--scenes DIR ...] [--neg]
-  tools/fsr/check-same.py perf4 [--fuzz N] [--big N] [--big50 N] [--scenes DIR ...] [--neg] [--trace]
+  tools/fsr/check-same.py perf4 [--fuzz N] [--big N] [--big50 N] [--big55 N] [--scenes DIR ...] [--neg] [--trace]
   tools/fsr/check-same.py uimotion [--captures DIR ... --manifest M]
 
 Subjects (the old pass -> the new passes):
@@ -74,14 +75,15 @@ Inputs:
               drive every branch; the census says how many pixels each one took.
   --big N     N more fuzz cases at the console's size (3840 x 2160, render 2304 x 1296).
   --big50 N   (pxsplit, placefast, placegate, perf4) N more at an FSR_RES_PCT=50 build's size (render 1920 x 1080), after those.
+  --big55 N   (perf4) N cases at 2112 x 1188 with 4K output.
   --small50 N (placefast, placegate) N more at 1000 x 604 rendered at 500 x 302, FSR_RES_PCT=50's ratio at a size the
               negative controls take (placegate's --neg pool holds the small cases; run with --small50 alone, every
               control must be caught on 50% cases).
   --chain C   (placefast, placegate) the chain --scenes run: int18 (default) or v111, v1.1.1's (int18 and FSR_PXSPLIT,
               FSR_HUDCOARSE, FSR_PLACE, FSR_STILLLAND=3, FSR_STRADDLE=2, FSR_UIMOTION=1: the place passes on the inputs the
               released chain gives them).
-  --render50  (placefast, placegate) --scenes with their render inputs resampled to 1920 x 1080 (nearest texel, vectors
-              scaled), as an FSR_RES_PCT=50 build renders; the kept image is then the stand-in.
+  --render50 or --render55 (placefast, placegate, perf4) resample scene inputs to 50% or 55% with nearest texels
+              and scaled motion vectors. Use a stand-in for the kept image.
   --scenes    lab scenes (the frame generation lab's format; its reader is imported from $LAB, default
               ~/ps5-framegen-testlab): the whole chain of int18 runs on the scene (tools/fsr/fichain.py, with a synthetic
               HUD layer, its kept coverage and LPZ's counter box drawn into the previous frame) and the old and new passes
@@ -336,20 +338,20 @@ INT18 = dict(dm=True, sil=True, still=True, hud_fall=True, edgefield=True, still
 CHAINS = dict(int18=INT18, v111=dict(INT18, pxsplit=True, hudcoarse=True, place=True, stillland=3, straddle=2, uimotion=True))
 
 
-def render50(p, sc):
-    """A scene's pair with its render-size inputs resampled to an FSR_RES_PCT=50 build's render size (1920 x 1080 at 4K):
+def resample_render(p, sc, pct):
+    """A scene's pair with its render-size inputs resampled to pct percent of the display size:
     nearest texel, the vectors (render pixels) scaled by the size ratio. -> (pair, render size)"""
     rh, rw = p['depth'].shape
-    nw, nh = sc.display[0] // 2, sc.display[1] // 2
+    nw, nh = sc.display[0] * pct // 100, sc.display[1] * pct // 100
     ix = np.minimum(((np.arange(nw) + 0.5) * rw / nw).astype(int), rw - 1)
     iy = np.minimum(((np.arange(nh) + 0.5) * rh / nh).astype(int), rh - 1)
     mv = p['mv'][iy][:, ix].astype(F) * np.array([nw / rw, nh / rh], F)
     return dict(p, mv=mv.astype(p['mv'].dtype), depth=np.ascontiguousarray(p['depth'][iy][:, ix])), (nw, nh)
 
 
-def scene_inputs(path, labels, chain='int18', half=False, **extra):
+def scene_inputs(path, labels, chain='int18', render_pct=None, adaptive=False, **extra):
     """The whole chain of int18 (chain='v111': v1.1.1's; and the chain options in extra) on a lab scene, with a synthetic HUD
-    and LPZ's counter box in the previous frame; half: its render inputs resampled to 50% (render50; the kept image then
+    and LPZ's counter box in the previous frame; render_pct: resample the render inputs (the kept image then
     the stand-in made from them); -> {label: (kernel, groups, resources the pass was given, push)} for the labels asked,
     and a description."""
     lab = os.environ.get('LAB', os.path.expanduser('~/ps5-framegen-testlab'))
@@ -359,7 +361,7 @@ def scene_inputs(path, labels, chain='int18', half=False, **extra):
     sc = S.Scene(path)
     p = sc.pair()
     dw, dh = sc.display; rw, rh = sc.render
-    if half: p, (rw, rh) = render50(p, sc)
+    if render_pct: p, (rw, rh) = resample_render(p, sc, render_pct)
     hdr = p['prev'].dtype == np.uint32
     rng = np.random.default_rng(7)
     hud = np.zeros((dh, dw, 4), np.uint8)                 # a minimap frame, an icon, a faint glow below the threshold
@@ -381,6 +383,15 @@ def scene_inputs(path, labels, chain='int18', half=False, **extra):
     taps, seen = {}, []
 
     class Tap(fichain.Chain):
+        def search_model(self, l, groups, binds, fsize):
+            if l != 1 or not adaptive:
+                return super().search_model(l, groups, binds, fsize)
+            out = binds['rw_optical_flow']
+            vectors, _ = of_search('of_compute_optical_flow_advanced_v5_adaptive_ldsr',
+                                   self.res['luma_cur_1'].data, self.res['luma_prev_1'].data,
+                                   self.res[out].data, dw, dh, l, options=1024)
+            self._set(out, vectors.astype(np.int16))
+
         def dispatch(self, kernel, groups, binds, label=None, src='', push=None):
             lab_ = label or kernel
             seen.append(kernel)
@@ -397,10 +408,11 @@ def scene_inputs(path, labels, chain='int18', half=False, **extra):
     kw = dict(CHAINS[chain], **extra)
     from lab import methods as M
     M._fichain = fichain                                  # this checkout's chain, not the lab's $LAB_SISTER
-    kept_img, how = M.kept_image(p, sc, game, 'standin' if half else None)
+    kept_img, how = M.kept_image(p, sc, game, 'standin' if render_pct else None)
     c = Tap(prev, p['cur'], p['mv'], p['depth'], game=game, log=lambda *a: None, snapshots=False, hud=hud, hud_prev=kept,
             ov_saves=tuple(sv), prevz=kept_img, **kw)
     c.run()
+    if 'final_image' in labels: taps['final_image'] = c.get('output')
     fi = [k for k in seen if k.startswith('fi_interpolate')]
     return taps, '%s (%s, %s\'s chain: %d passes, %s%s, render %dx%d%s)' % (
         sc.name, 'HDR' if hdr else 'SDR', chain, len(seen), fi[-1] if fi else 'no fi_interpolate', ', ui_draw' if 'ui_draw' in seen else '',
@@ -640,7 +652,7 @@ def check_of():
     return m
 
 
-def of_search(kernel, cur, prv, hint, W, H, level):
+def of_search(kernel, cur, prv, hint, W, H, level, options=None):
     """one search pass on lavapipe as the console's list runs it (fichain.Chain.optical_flow): the two luma levels, the
     vector image holding the scale pass's hint (it is read and then overwritten), cbOF of this level"""
     import fichain
@@ -649,6 +661,8 @@ def of_search(kernel, cur, prv, hint, W, H, level):
     res = {'r_optical_flow_input': ref.Img('r8ui', cur.astype(np.uint8)), 'r_optical_flow_previous_input': ref.Img('r8ui', prv.astype(np.uint8)),
            'rw_optical_flow': ref.Img('rg16i', hint.astype(np.int16)), 'rw_optical_flow_scd_output': ref.Img('r32ui', size=(3, 1)),
            'cb0': fichain.pack(cb['members'], cb['bytes'], fichain.of_constants(dict(fichain.GAME, display=(W, H)), level))}
+    if options is not None:
+        res['r_ui'] = ref.Buf(np.array([0, 0, 1, options], '<u4').tobytes())
     ref.run(kernel, (cdiv(cdiv(lw, 4) * 16, 64), cdiv(lh, 16), 1), res)
     return res['rw_optical_flow'].data.astype(np.int32).copy(), res['rw_optical_flow_scd_output'].data.copy()
 
@@ -839,6 +853,72 @@ def msad_negatives(co, tally, cases):
             if not caught: print('  NOT CAUGHT: the check would not have seen this change')
             tally.cases += 1; tally.fails += not caught
         ref.FSR_DIR = real
+
+
+def adaptive_main(args, tally, neg):
+    """Test the level-1 search on lavapipe against a CPU gate and the stock LDS search."""
+    co = check_of()
+    def compare(cur, prv, hint, label):
+        h, w = cur.shape
+        y, x = np.indices(cur.shape)
+        vectors = hint[y // 8, x // 8]
+        predicted = co.fetch(prv, y + vectors[..., 1], x + vectors[..., 0])
+        ny, nx = h // 16, w // 16
+        error = np.abs(cur.astype(np.int32) - predicted)[:ny * 16, :nx * 16]
+        skip = (error.reshape(ny, 16, nx, 4, 4).sum(axis=4) <= 16).all(axis=(1, 3))
+        keep = np.zeros(hint.shape[:2], bool)
+        keep[:ny * 2, :nx * 2] = skip.repeat(2, 0).repeat(2, 1)
+        inputs = cur, prv, hint, 2 * w, 2 * h, 1
+        stock, scd = of_search(OF_OLD, *inputs)
+        speed = np.abs(vectors[:ny*16, :nx*16:4]).max(axis=2)
+        limits = np.where(speed <= 4, 24, 16).reshape(ny, 16, nx, 4)
+        plus = (error.reshape(ny, 16, nx, 4, 4).sum(axis=4) <= limits).all(axis=(1, 3))
+        plus_keep = np.zeros_like(keep)
+        plus_keep[:ny*2, :nx*2] = plus.repeat(2, 0).repeat(2, 1)
+        if label == 'one bad tap': assert plus.sum() > skip.sum()
+        for opts in (1023, 1024, 1024 | 511, 2048, 3072, 4096, 5120, 7168):
+            actual, result = of_search('of_compute_optical_flow_advanced_v5_adaptive_ldsr', *inputs, options=opts)
+            expected = np.where((plus_keep if opts & 4096 else keep)[..., None], hint, stock) if opts & 1024 else stock
+            if opts & 2048: expected = hint
+            mismatch = np.count_nonzero((actual != expected).any(axis=2))
+            if mismatch: print(label, opts, mismatch, 'wrong vectors')
+            tally.cases += 1
+            tally.fails += int(mismatch != 0 or not np.array_equal(result, scd))
+        changed = np.count_nonzero(keep & (stock != hint).any(axis=2))
+        print('%s: %d / %d groups skip refinement, %d vectors differ from stock' %
+              (label, skip.sum(), cdiv(w, 16) * cdiv(h, 16), changed))
+        tally.add('skipped groups', int(skip.sum()))
+        return int(skip.sum()), changed
+
+    # A shift of four luma codes is just inside the gate. A single extra
+    # code must reject its entire group. The last half row is always refined.
+    cur = np.tile(np.arange(64, dtype=np.int32), (40, 1))
+    prv = cur + 4
+    hint = np.zeros((5, 8, 2), np.int32)
+    count, changed = compare(cur, prv, hint, 'at threshold')
+    assert count == 8 and changed
+    prv[15, 15] += 1
+    assert compare(cur, prv, hint, 'one bad tap')[0] == 7
+    hint[..., 0] = -4
+    assert compare(cur, prv + 4, hint, 'moving prediction')[0] > 0
+    assert compare(cur, prv + 80, hint, 'scene mismatch')[0] == 0
+    for path in args.scenes:
+        levels, _, what = msad_scene_levels(path)
+        _, cur, prv, hint = next(level for level in levels if level[0] == 1)
+        compare(cur, prv, hint, what)
+        if args.trace:
+            # Image differences are expected. Compare the final displayed RGB codes
+            # after inpainting and HUD compositing, with both Slim light passes off.
+            def image(adaptive):
+                taps, _ = scene_inputs(path, ('final_image',), adaptive=adaptive, pxlight=False, pxband=False,
+                                       hudcoarse=True, straddle=2, uimotion=True, stillland=3)
+                pic = taps['final_image']
+                return unpack(pic, pic.dtype == np.uint32)
+            base = image(False)
+            delta = np.max(np.abs(base - image(True)), axis=-1)
+            assert np.isfinite(delta).all()
+            print('  RGB changed %.3f%%, >1%% of code range %.4f%%, peak %.4f' %
+                  (100 * (delta > 0).mean(), 100 * (delta > 0.01).mean(), delta.max()))
 
 
 def msad_main(args, tally, neg):
@@ -1196,7 +1276,7 @@ def placefast_main(args, tally, neg):
                 del res
     for path in args.scenes:
         t = time.time()
-        taps, what = scene_inputs(path, ('pxl_place_mean', 'pxl_place'), chain=args.chain, half=args.render50, place=True)
+        taps, what = scene_inputs(path, ('pxl_place_mean', 'pxl_place'), chain=args.chain, render_pct=args.render_pct, place=True)
         km, _, rm, pm = taps['pxl_place_mean']; ka, _, ra, pa = taps['pxl_place']
         pair = [p for p in PLACE_PAIRS if p[0] == km][0]
         assert pair[2] == ka and pm == pa, (km, ka, pm, pa)
@@ -1467,7 +1547,7 @@ def placegate_main(args, tally, neg):
                     del res
         for path in args.scenes:
             t = time.time()
-            taps, what = scene_inputs(path, ('pxl_place_mean', 'pxl_place'), chain=args.chain, half=args.render50, place=True)
+            taps, what = scene_inputs(path, ('pxl_place_mean', 'pxl_place'), chain=args.chain, render_pct=args.render_pct, place=True)
             km, _, rm, pm = taps['pxl_place_mean']; ka, _, ra, pa = taps['pxl_place']
             assert km == 'pxl_place_mean_hud' and ka == 'pxl_place_hud' and pm == pa, (km, ka, pm, pa)
             res = dict(prev_color=rm['prev_color'], cur_color=rm['cur_color'], output=rm['r_output'], ui=rm['ui'], hud_prev=rm['hud_prev'],
@@ -1635,6 +1715,7 @@ FI_FAULTS = (
     (('&& LoadStraddleGate(FfxInt32x2(fUvInUpscalerOutputSpace * FfxFloat32x2(RenderSize())))', '&& false'), 'straddle vetoed'),
     (('if (bHudFallback)', 'if (false && bHudFallback)'), 'HUD fallback suppressed'),
     (('else if (IsHudPixelHeld(iPxPos))', 'else if (IsHudPixelCoarse(iPxPos))'), 'moving UI held'),
+    (('[branch] if (!bAgreed && all(fDisocclusionFactor > 0.0f) && FrameIndexSinceLastReset() >= 10)', '[branch] if (false)'), 'skip every flow hypothesis'),
     (('!all(asuint(ofMv.fMotionVector) == asuint(gameMv.fMotionVector))', 'false'), 'reuse even for unequal vectors'),
 )
 
@@ -1657,14 +1738,23 @@ FI_TRACE = [
     if (s_bUiGone) s_uPath |= 128u;'''),
     ('            // what is painted: both samples where the mask keeps both, else the one it keeps',
      '''            s_uPath |= 256u;
+            if (!s_bUiGone && !LoadLightGate(FfxInt32x2(fUvInUpscalerOutputSpace * FfxFloat32x2(RenderSize()))))
+                s_uPath |= 2048u;
             // what is painted: both samples where the mask keeps both, else the one it keeps'''),
     ('                    FfxFloat32 fStillWorst = FFX_FI_LIGHT_STILL_AT(fUvInScreenSpace, fHere);',
      '''                    s_uPath |= 512u;
                     if (!LoadLightGate(FfxInt32x2(fUvInUpscalerOutputSpace * FfxFloat32x2(RenderSize())))) s_uPath |= 1024u;
                     FfxFloat32 fStillWorst = FFX_FI_LIGHT_STILL_AT(fUvInScreenSpace, fHere);'''),
+    ('    // Disocclusion logic',
+     """    if (!all(fDisocclusionFactor > 0.0f) || FrameIndexSinceLastReset() < 10) s_uPath |= 4096u;
+    // Disocclusion logic"""),
     ('        // Inpaint in bi-directional disocclusion areas',
      '''        if (all(fDisocclusionFactor > 0) && fPrevColorGame.fBilinearWeightSum > 0 && fCurrColorGame.fBilinearWeightSum > 0)
             s_uPath |= 4u;
+        if (all(fDisocclusionFactor == 1.0f) && fPrevColorGame.fBilinearWeightSum > 0.0f &&
+            fCurrColorGame.fBilinearWeightSum > 0.0f && all(fPrevColorGame.fRaw == fCurrColorGame.fRaw) &&
+            NormalizedDot3(fPrevColorGame.fRaw, fCurrColorGame.fRaw) >= 1.0f)
+            s_uPath |= 4096u;
         if (bHudFallback) s_uPath |= 64u;
         if (fLightSel > 0) s_uPath |= 8u;
         // Inpaint in bi-directional disocclusion areas'''),
@@ -1686,9 +1776,9 @@ def perf4_compare(res, groups, what, tally, trace, faults, caught):
         plain = (p & (1 | 2 | 4 | 8 | 64 | 128)) == (1 | 4)
         counts = [('interpolating', (p & 1) != 0), ('plain with both game samples and no HUD cell', plain),
                   ('plain with full game bias', plain & ((p & 16) != 0)), ('matching vectors', (p & 32) != 0),
-                  ('light rule', (p & 8) != 0), ('HUD fallback', (p & 64) != 0), ('moving UI', (p & 128) != 0),
+                  ('flow lookup skipped', (p & 4096) != 0), ('light rule', (p & 8) != 0), ('HUD fallback', (p & 64) != 0), ('moving UI', (p & 128) != 0),
                   ('light sample tests', (p & 256) != 0), ('light path reads', (p & 512) != 0),
-                  ('light path with depth veto', (p & 1024) != 0)]
+                  ('light path with depth veto', (p & 1024) != 0), ('early depth skips', (p & 2048) != 0)]
         counts = [(k, int(v.sum())) for k, v in counts]
         print('    ' + ', '.join('%s %d (%.1f%%)' % (k, n, 100 * n / p.size) for k, n in counts), flush=True)
         for k, n in counts:
@@ -1723,6 +1813,7 @@ def perf4_main(args, tally, neg):
             # Cycle display format, HUD state and MOVING bits independently of the size.
             sizes = [(960, 544, 576, 326)] * max(args.fuzz, 3 if args.neg else 0)
             sizes += [(3840, 2160, 2304, 1296)] * args.big + [(3840, 2160, 1920, 1080)] * args.big50
+            sizes += [(3840, 2160, 2112, 1188)] * args.big55
             for i, (dw, dh, rw, rh) in enumerate(sizes):
                 hdr, hud = bool(i % 2), i % 3
                 frame_index = (10, 30, 30, 1, 0, 10, 9)[i % 7] if dw < 3840 else 30
@@ -1732,7 +1823,7 @@ def perf4_main(args, tally, neg):
                 perf4_compare(res, (cdiv(dw, 8), cdiv(dh, 8), 1), desc, tally, trace, faults, caught)
                 del res
             for path in args.scenes:
-                taps, what = scene_inputs(path, ('fi_interpolate',), hudcoarse=True, straddle=2, uimotion=True, stillland=3)
+                taps, what = scene_inputs(path, ('fi_interpolate',), render_pct=args.render_pct, hudcoarse=True, straddle=2, uimotion=True, stillland=3)
                 _, groups, res, _ = taps.pop('fi_interpolate')
                 perf4_compare(atlas_res(res), groups, what, tally, trace, faults, caught)
                 del res
@@ -1747,27 +1838,32 @@ def perf4_main(args, tally, neg):
 
 def main(argv):
     ap = argparse.ArgumentParser()
-    ap.add_argument('subject', choices=['pxsplit', 'hudcoarse', 'msad', 'nodist', 'hcbatch', 'placefast', 'placegate', 'perf4', 'uimotion'])
+    ap.add_argument('subject', choices=['pxsplit', 'hudcoarse', 'adaptive', 'msad', 'nodist', 'hcbatch', 'placefast', 'placegate', 'perf4', 'uimotion'])
     ap.add_argument('--captures', nargs='*', default=[], help='uimotion: folders of FSR_SEQ=in captures (frames whole)')
     ap.add_argument('--manifest', default=None, help='uimotion: the manifest of the build that took them (out/fsrtest_in3_manifest.json)')
     ap.add_argument('--huds', type=int, default=2)
     ap.add_argument('--fuzz', type=int, default=0)
     ap.add_argument('--big', type=int, default=0)
+    ap.add_argument('--big55', type=int, default=0, help='perf4 cases at 2112x1188 with 4K output')
     ap.add_argument('--big50', type=int, default=0)
     ap.add_argument('--small50', type=int, default=0)
     ap.add_argument('--chain', choices=sorted(CHAINS), default='int18')
-    ap.add_argument('--render50', action='store_true')
+    resolution = ap.add_mutually_exclusive_group()
+    for pct in (50, 55):
+        resolution.add_argument(f'--render{pct}', dest='render_pct', action='store_const', const=pct)
     ap.add_argument('--scenes', nargs='*', default=[])
     ap.add_argument('--neg', action='store_true')
-    ap.add_argument('--trace', action='store_true', help='perf4: census from an instrumented old kernel')
+    ap.add_argument('--trace', action='store_true', help='perf4: old kernel census, adaptive: final RGB differences on scenes')
     args = ap.parse_args(argv)
     t0 = time.time()
     small = [(1920, 1080, 1152, 648)] * args.fuzz
     big = [(3840, 2160, 2304, 1296)] * args.big + [(3840, 2160, 1920, 1080)] * args.big50
+    assert not args.big55 or args.subject == 'perf4', '--big55: perf4 only'
     assert not args.big50 or args.subject in ('pxsplit', 'placefast', 'placegate', 'perf4'), \
         '--big50: only pxsplit, placefast, placegate, perf4 have render sizes'
-    assert not (args.small50 or args.chain != 'int18' or args.render50) or args.subject in ('placefast', 'placegate'), \
-        '--small50, --chain, --render50: placefast and placegate only'
+    assert not args.render_pct or args.subject in ('placefast', 'placegate', 'perf4'), 'unsupported scene resampling'
+    assert not (args.small50 or args.chain != 'int18') or args.subject in ('placefast', 'placegate'), \
+        '--small50, --chain: placefast and placegate only'
     tally = Tally()
     if args.subject == 'pxsplit':
         if small or big:
@@ -1800,9 +1896,9 @@ def main(argv):
         n, f = uiselftest.identity(print, captures=args.captures, manifest=args.manifest)
         tally.cases += n; tally.fails += f
         neg = Tally()
-    if args.subject in ('msad', 'nodist', 'hcbatch', 'placefast', 'placegate', 'perf4'):
+    if args.subject in ('adaptive', 'msad', 'nodist', 'hcbatch', 'placefast', 'placegate', 'perf4'):
         neg = Tally()
-        dict(msad=msad_main, nodist=nodist_main, hcbatch=hcbatch_main, placefast=placefast_main, placegate=placegate_main, perf4=perf4_main)[args.subject](args, tally, neg)
+        dict(adaptive=adaptive_main, msad=msad_main, nodist=nodist_main, hcbatch=hcbatch_main, placefast=placefast_main, placegate=placegate_main, perf4=perf4_main)[args.subject](args, tally, neg)
         print('census: %s' % ', '.join('%s %d' % kv for kv in tally.census.items()))
         args.neg = args.neg or neg.cases > 0
     ok =tally.fails == 0 and (not args.neg or neg.fails == 0)

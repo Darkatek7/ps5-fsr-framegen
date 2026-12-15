@@ -59,17 +59,21 @@ def binary():
 
 
 def run(name, groups, res, push=None):
-    meta = json.load(open(os.path.join(FSR_DIR, name + '.json')))
+    run_batch([(name, groups, res, push)])
+    return res
+
+
+def run_batch(stages):
+    """Submit ordered dispatches together. Reuse Img/Buf objects for shared bindings."""
+    if not stages:
+        raise ValueError('empty GPU batch')
     icd = glob.glob('/usr/share/vulkan/icd.d/lvp_icd*.json')
     if not icd: raise SystemExit('no lavapipe in /usr/share/vulkan/icd.d: run this in the container of tools/fsr/Dockerfile')
     with tempfile.TemporaryDirectory() as tmp:
-        job = ['spv %s' % os.path.join(FSR_DIR, name + '.spv'), 'dispatch %d %d %d' % tuple(groups)]
-        if meta.get('push_bytes', 0) != 4 * len(push or ()):
-            raise SystemExit('%s takes %d bytes of push constants, %d given' % (name, meta.get('push_bytes', 0), 4 * len(push or ())))
-        if push: job.append('push %d %s' % (len(push), ' '.join('%d' % (x & 0xffffffff) for x in push)))
-        names, ncb, outs = {}, 0, []
+        job, names, outs, keep = [], {}, [], []
         def declare(r):
             if id(r) in names: return names[id(r)]
+            keep.append(r)  # prevent id reuse for temporary uniform buffers
             nm = names[id(r)] = 'r%d' % len(names)
             f = os.path.join(tmp, nm + '.in')
             if isinstance(r, Img):
@@ -82,19 +86,32 @@ def run(name, groups, res, push=None):
                 job.append('buffer %s %d %s' % (nm, len(r.data), f))
                 job.append('outbuf %s %s' % (nm, os.path.join(tmp, nm + '.out'))); outs.append((r, None, nm))
             return nm
-        for b in meta['bindings']:
-            key = b['name']
-            if b['kind'] == 'uniform': key = 'cb%d' % ncb; ncb += 1
-            if b['kind'] == 'sampler': job.append('bind %d sampler' % b['new']); continue
-            if key not in res: raise SystemExit('%s: no resource given for binding "%s"' % (name, key))
-            r = res[key]
-            if b['kind'] == 'uniform':
-                r = Buf(bytes(r).ljust(b['bytes'], b'\0')); job.append('bind %d uniform %s' % (b['new'], declare(r)))
-            elif b['kind'] == 'buffer': job.append('bind %d ssbo %s' % (b['new'], declare(r)))
-            elif b['kind'] == 'texture': job.append('bind %d texture %s' % (b['new'], declare(r)))
-            else:
-                r, level = r if isinstance(r, tuple) else (r, 0)
-                job.append('bind %d storage %s %d' % (b['new'], declare(r), level))
+        for index, (name, groups, res, push) in enumerate(stages):
+            if index:
+                job.append('next')
+            ncb = 0
+            meta = json.load(open(os.path.join(FSR_DIR, name + '.json')))
+            job += ['spv %s' % os.path.join(FSR_DIR, name + '.spv'), 'dispatch %d %d %d' % tuple(groups)]
+            if meta.get('push_bytes', 0) != 4 * len(push or ()):
+                raise SystemExit('%s takes %d bytes of push constants, %d given' % (name, meta.get('push_bytes', 0), 4 * len(push or ())))
+            if push: job.append('push %d %s' % (len(push), ' '.join('%d' % (x & 0xffffffff) for x in push)))
+            for b in meta['bindings']:
+                key = b['name']
+                if b['kind'] == 'uniform': key = 'cb%d' % ncb; ncb += 1
+                if b['kind'] == 'sampler': job.append('bind %d sampler' % b['new']); continue
+                if key not in res: raise SystemExit('%s: no resource given for binding "%s"' % (name, key))
+                r = res[key]
+                if b['kind'] == 'uniform':
+                    if not isinstance(r, Buf):
+                        r = Buf(bytes(r).ljust(b['bytes'], b'\0'))
+                    if len(r.data) < b['bytes']:
+                        raise ValueError('short shared uniform buffer')
+                    job.append('bind %d uniform %s' % (b['new'], declare(r)))
+                elif b['kind'] == 'buffer': job.append('bind %d ssbo %s' % (b['new'], declare(r)))
+                elif b['kind'] == 'texture': job.append('bind %d texture %s' % (b['new'], declare(r)))
+                else:
+                    r, level = r if isinstance(r, tuple) else (r, 0)
+                    job.append('bind %d storage %s %d' % (b['new'], declare(r), level))
         open(os.path.join(tmp, 'job'), 'w').write('\n'.join(job) + '\n')
         p = subprocess.run([binary(), os.path.join(tmp, 'job')], env=dict(os.environ, VK_ICD_FILENAMES=icd[0]),
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -102,7 +119,6 @@ def run(name, groups, res, push=None):
         for r, l, nm in outs:
             if l is None: r.data = open(os.path.join(tmp, nm + '.out'), 'rb').read()
             else: r.levels[l] = np.fromfile(os.path.join(tmp, '%s.%d' % (nm, l)), dtype=r.levels[l].dtype).reshape(r.levels[l].shape)
-    return res
 
 
 def console(folder, entry):

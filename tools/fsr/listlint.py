@@ -4,14 +4,14 @@
 the PC by the injector's own code (tools/fsr/listlint.c around lpz/source/mihawk/lsfg_build.h) and checked here.
 
   listlint.py <dir> [--cflags "-DFSR_HOOK_COPY ..."] [--sdr] [--diff <other dir>] [--dump <file>] [--quiet] [--selftest]
-               [--res 60|50] [--memory <image index>|need[,...]]
+               [--res 60|55|50] [--memory <image index>|need[,...]]
 
 <dir> holds what tools/fsr/sequence.py generated for one build (lsfg_pipe_ft.h, fsr_manifest.json, fsr_copy.h);
 the kernels' json are read from out/fsr. The defines a build passes to the injector (FSR_HOOK_COPY, FSR_HUD_LAYER,
 FSR_PROF, FSR_HOOK_MARKER, ...) come from --cflags; tools/fsr/build-test.sh passes its own. Exit 1 on a finding.
 --res: an FSR_RES_PCT=toggle build (--cflags with -DFSR_RES_TOGGLE): the injector is built from <dir>'s
 lsfg_pipe_ft_res.h (both sequences) and selects the sequence for that render resolution as it does at run time
-(lp_ft_select); the manifest and the pass list are <dir>'s for 60, <dir>/r50's for 50.
+(lp_ft_select); the manifest and the pass list are <dir>'s for 60, <dir>/r55 or <dir>/r50 for 55 or 50.
 
 What it checks, for each of the eight lists (two display buffers k times three history variants h, and the two
 "game only" lists) and the tables they use:
@@ -77,13 +77,12 @@ class Lint:
     def bad(self, where, what): self.findings.append('%s: %s' % (where, what))
 
 def helpers(dst):
-    """tdesc, sh, barrier and g_push_at exactly as lpz/source/mihawk/main.c has them"""
+    """Use the same packet encoder and descriptor helper as LPZ."""
     src = open(os.path.join(ROOT, 'lpz', 'source', 'mihawk', 'main.c')).read()
-    out = []
-    for name in ('tdesc', 'sh', 'barrier'):
-        m = re.search(r'^static [^\n]*\b%s\(.*?^}\n' % name, src, re.S | re.M)
-        assert m, 'main.c: %s not found' % name
-        out.append(m.group(0))
+    out = ['#include "lp_dispatch.h"\n']
+    m = re.search(r'^static [^\n]*\btdesc\(.*?^}\n', src, re.S | re.M)
+    assert m, 'main.c: tdesc not found'
+    out.append(m.group(0))
     m = re.search(r'^static uint32_t \*g_push_at;.*\n', src, re.M); assert m
     out.append(m.group(0))
     font = open(os.path.join(ROOT, 'lpz', 'source', 'mihawk', 'font_bin.h')).read(200)
@@ -91,7 +90,7 @@ def helpers(dst):
     open(os.path.join(dst, 'lint_helpers.h'), 'w').write(''.join(out))
 
 def build(gen, cflags, hdr, seq=None):
-    """seq: the folder of the sequence the lists are of (FSR_RES_PCT=toggle: <dir> or <dir>/r50), gen by default"""
+    """seq: the folder of the sequence the lists are of (FSR_RES_PCT=toggle: <dir>, <dir>/r50 or <dir>/r55), gen by default"""
     seq = seq or gen
     with tempfile.TemporaryDirectory() as tmp:
         helpers(tmp)
@@ -883,7 +882,7 @@ def selftest(d, man):
     if man.get('lean_switches'):
         start, count = d['lists'][0]['switches'][0]
         end = start + count + 2
-        group, place = man['lean_switches']
+        group, place = man['lean_switches'][:2]
         faults['switch: landing inside a packet'] = lambda x: x['lists'][0]['switches'][0].__setitem__(1, count + 1)
         want['switch: landing inside a packet'] = 'is not a packet boundary'
         faults['switch: overlaps a blob patch offset'] = lambda x: x['lists'][0].__setitem__('rc', start + 2)
@@ -930,13 +929,13 @@ def main():
     sdr = opt('--sdr', flag=True); quiet = opt('--quiet', flag=True); st = opt('--selftest', flag=True)
     other = opt('--diff'); ocflags = opt('--diff-cflags', cflags); dump = opt('--dump')
     res = opt('--res'); mem = opt('--memory')
-    if len(av) != 1 or res not in (None, '60', '50'): print(__doc__); sys.exit(2)
+    if len(av) != 1 or res not in (None, '60', '55', '50'): print(__doc__); sys.exit(2)
     gen = av[0]
     seq = gen
     if res:
         assert '-DFSR_RES_TOGGLE' in cflags.split(), '--res is for an FSR_RES_PCT=toggle build: --cflags with -DFSR_RES_TOGGLE'
         cflags += ' -DLISTLINT_RES=' + res
-        seq = gen if res == '60' else os.path.join(gen, 'r50')
+        seq = gen if res == '60' else os.path.join(gen, 'r' + res)
     man = json.load(open(os.path.join(seq, 'fsr_manifest.json')))
     d = build(gen, cflags, not sdr, seq)
     if dump: json.dump(d, open(dump, 'w'))

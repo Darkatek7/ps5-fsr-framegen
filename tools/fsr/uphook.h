@@ -7,8 +7,8 @@
 #ifdef FSR_HOOK_COPY
 /* FSR_HOOK=copy is larger: it starts right behind LPZ's routine (4425 bytes, to 0x936B749; upinject.h asserts it) and
  * keeps the same end. uphook.ld takes the address from build-test.sh (--defsym). */
-#define FSR_HOOK_ADDR  0x936B750ULL
-#define FSR_HOOK_MAX   0x4B0ULL
+#define FSR_HOOK_ADDR  0x936B749ULL
+#define FSR_HOOK_MAX   0x4B7ULL
 #else
 #define FSR_HOOK_ADDR  0x936B800ULL
 #define FSR_HOOK_MAX   0x400ULL
@@ -134,7 +134,7 @@ _Static_assert(sizeof(struct fsr_mk_rec) == 32 && FSR_MK_REC + FSR_MK_SLOTS * 32
                                           * FSR_MVCHECK=1: a fourth, the lists whose copy held invalid vectors (shown as the
                                           * current frame), a fifth, the largest invalid count of any list | FSR_CP_MVTAG << 16
                                           * (0 while the high half is not the tag), a sixth, that list's count split
-                                          * (NaN or Inf | longer than 4000 px << 16); the third stays unused without FSR_CUT */
+                                          * (NaN or Inf | longer than 4000 px << 16); the seventh counts accepted interpolations */
 #define FSR_CP_MVCHECK 0x6240ULL         /* uint32_t[FSR_CP_MVGROUPS], FSR_MVCHECK=1: each group of tools/fsr/mv_check.comp writes
                                           * its count of this list's invalid samples of the copy (NaN or Inf | long << 16) */
 #define FSR_CP_MVGROUPS 16u
@@ -162,7 +162,7 @@ struct fsr_cp_fresh { uint64_t cleared[FSR_CP_NSLOT], now[FSR_CP_NSLOT], clock, 
 _Static_assert(sizeof(struct fsr_cp_fresh) == 64 && FSR_CP_END <= FSR_CP_CLEARED && FSR_CP_CLEARED + 16 <= FSR_CP_FRESH &&
                FSR_CP_FRESH + 6 * 64 <= 0x10000, "the fresh records lie in the control area's image, behind what the routine bounds");
 _Static_assert(FSR_CP_FRESH + 6 * 64 <= FSR_CP_GATE && FSR_CP_GATE + 12 <= 0x10000, "the gate's counters: behind the fresh records");
-_Static_assert(FSR_CP_GATE + 24 <= FSR_CP_MVCHECK && FSR_CP_MVCHECK % 16 == 0 && FSR_CP_MVCHECK + 4 * FSR_CP_MVGROUPS <= 0x10000,
+_Static_assert(FSR_CP_GATE + 28 <= FSR_CP_MVCHECK && FSR_CP_MVCHECK % 16 == 0 && FSR_CP_MVCHECK + 4 * FSR_CP_MVGROUPS <= 0x10000,
                "FSR_MVCHECK's words: behind the gate's six counters, 16-byte aligned (gate_copy.comp loads them four at a time)");
 _Static_assert(FSR_CP_MVCHECK + 4 * FSR_CP_MVGROUPS <= FSR_CP_UI && FSR_CP_UI % 16 == 0 && FSR_CP_UI + 48 <= 0x10000,
                "FSR_UIMOTION's counters: behind FSR_MVCHECK's words");
@@ -173,6 +173,9 @@ struct fsr_cp {
   uint16_t patch[FSR_CP_NPATCH];         /* dwords of the block that receive n */
   uint32_t refused[FSR_CP_NREASON];      /* armed calls that appended nothing, by reason */
   uint32_t desc[8];                      /* the motion vector descriptor the copy's table holds; apply must get the same */
+  uint64_t soliz_cb[2];                  /* SOLIZ uniform pages of the two block slots; 0 disables the writes */
+  uint32_t soliz_reset;                  /* calls still forced to reset=1 (injector: rebuild / cut) */
+  uint32_t pad;                          /* alignment */
   uint64_t ret;                          /* where apply returns to in the game, from the last armed call */
 };
 _Static_assert(sizeof(struct fsr_cp_rec) == 64 && __builtin_offsetof(struct fsr_cp_rec, pad) == 40 && FSR_CP_REC == 0 && FSR_CP_NREC == 32 &&

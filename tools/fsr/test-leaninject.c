@@ -18,7 +18,7 @@ static uint32_t g_disp_fmt = 56;
 #include "lint_helpers.h"
 #include "lsfg_build.h"
 
-enum { SLOT_WORDS = MH_STREAM_SLOT / sizeof(uint32_t), SWITCHES = FSR_LEAN_SLOTS * FSR_LEAN_SWITCHES };
+enum { SLOT_WORDS = MH_STREAM_SLOT / sizeof(uint32_t), SWITCHES = FSR_LEAN_SLOTS * FSR_STREAM_SWITCHES };
 static struct mh_state state;
 static uint32_t lists[8][SLOT_WORDS], expected[8][SLOT_WORDS];
 static unsigned transfers, readbacks;
@@ -33,7 +33,7 @@ static uint64_t fsr_lean_now_ms(void) { return now; }
 static int switch_at(size_t offset) {
   unsigned slot = offset / MH_STREAM_SLOT;
   if (slot >= FSR_LEAN_SLOTS) return 0;
-  for (unsigned j = 0; j < FSR_LEAN_SWITCHES; j++)
+  for (unsigned j = 0; j < FSR_STREAM_SWITCHES; j++)
     if (offset % MH_STREAM_SLOT == 4u * g_fsr_lean_switch[slot][j].word) return 1;
   return 0;
 }
@@ -74,7 +74,7 @@ static int upload(pid_t pid, uint64_t va, const void *src, uint64_t len, FILE *f
   assert((offset | len) % 8 == 0 && state.copy_seq == state.copy_done);
   size_t first = 4u * g_fsr_lean_switch[0][0].word;
   size_t last = (FSR_LEAN_SLOTS - 1) * MH_STREAM_SLOT +
-                4u * (g_fsr_lean_switch[FSR_LEAN_SLOTS - 1][FSR_LEAN_SWITCHES - 1].word + 2);
+                4u * (g_fsr_lean_switch[FSR_LEAN_SLOTS - 1][FSR_STREAM_SWITCHES - 1].word + 2);
   assert(offset == (first & ~(size_t)7) && offset + len == ((last + 7) & ~(size_t)7));
   unsigned covered = 0;
   for (size_t i = 0; i < len / 4; i++) {
@@ -102,6 +102,12 @@ static int upload(pid_t pid, uint64_t va, const void *src, uint64_t len, FILE *f
 }
 
 /* menu_logic.h's side of the advanced page's GPU load row (main.c includes it before leaninject.h) */
+#ifdef FSR_SHARP
+#include "compare.h"
+#define FSR_PROFILES 1
+static struct fsr_ab g_ab;
+static int g_filter_desired;
+#endif
 static int g_lean_pick, g_lean_menu_owed, g_lean_live_shown = -1;
 #define FSR_LEAN_TRIGGER lean_trigger
 #define FSR_FULL_TRIGGER full_trigger
@@ -152,6 +158,22 @@ static void test_transfer(FILE *log) {
   build_lists(lists);
   tick(log, 0);
 
+#ifdef FSR_SHARP
+  /* A corrupt third header must not be masked by a valid Full/Slim layout. */
+  unsigned filter_word = g_fsr_lean_switch[2][2].word;
+  uint32_t saved_filter = lists[2][filter_word];
+  lists[2][filter_word] ^= 0x00100000u;
+  g_filter_desired = 1;
+  tick(log, 0);
+  assert(!g_fsr_filter_skip && g_fsr_lean_retry_ms > now);
+  lists[2][filter_word] = saved_filter;
+  fsr_lean_rebuilt(1);
+  tick(log, 1);
+  assert(g_fsr_filter_skip && !g_fsr_lean_mode && readbacks == SWITCHES);
+  build_lists(expected);
+  assert(!memcmp(lists, expected, sizeof lists));
+  tick(log, 0);
+#endif
   touch(lean_trigger);
   tick(log, 1);
   assert(g_fsr_lean_mode && readbacks == SWITCHES);
@@ -162,6 +184,13 @@ static void test_transfer(FILE *log) {
   printf("test-leaninject: one %zu-byte transfer at offset %#zx, %u headers verified\n",
          transfer_bytes, transfer_offset, (unsigned)SWITCHES);
 
+#ifdef FSR_SHARP
+  g_filter_desired = 0;
+  tick(log, 1);
+  assert(!g_fsr_filter_skip && g_fsr_lean_mode && readbacks == SWITCHES);
+  build_lists(expected);
+  assert(!memcmp(lists, expected, sizeof lists));
+#endif
   touch(lean_trigger);
   touch(auto_trigger);
   tick(log, 0);
@@ -177,6 +206,24 @@ static void test_transfer(FILE *log) {
   build_lists(expected);
   assert(memcmp(lists, expected, sizeof lists) == 0);
 
+#ifdef FSR_SHARP
+  g_lean_pick = FSR_LEAN_FORCE_FULL;
+  g_ab.phase = 1;
+  g_filter_desired = g_lean_menu_owed = 1;
+  tick(log, 1);
+  assert(g_fsr_lean_mode && g_fsr_filter_skip && g_lean_pick == FSR_LEAN_FORCE_FULL);
+  g_ab.phase = 2;
+  tick(log, 0);
+  assert(g_lean_pick == FSR_LEAN_FORCE_FULL);
+  g_ab.phase = 0;
+  g_filter_desired = 0;
+  g_lean_menu_owed = 1;
+  tick(log, 1);
+  assert(!g_fsr_lean_mode && !g_fsr_filter_skip && g_fsr_lean_request == FSR_LEAN_FORCE_FULL);
+  touch(auto_trigger);
+  tick(log, 0);
+  assert(g_fsr_lean_request == FSR_LEAN_AUTO);
+#endif
   unsigned sw = g_fsr_lean_switch[1][0].word;
   uint32_t original = lists[1][sw];
   lists[1][sw] ^= 0x00100000;           /* a foreign NOP count */
@@ -256,10 +303,10 @@ static void test_transfer(FILE *log) {
   touch(auto_trigger);
   tick(log, 0);
   struct fsr_lean_decision decision = {0};
-  for (unsigned i = 0; i < 56; i++) {
+  for (unsigned i = 0; i < 28; i++) {
     now += 36;
-    decision = fsr_lean_policy_feed(&g_fsr_lean_policy, now, 36, 1);
-    assert((decision.reason == FSR_LEAN_HEAVY) == (i == 55));
+    decision = fsr_lean_policy_feed(&g_fsr_lean_policy, now, 36, 1, 2);
+    assert((decision.reason == FSR_LEAN_HEAVY) == (i == 27));
   }
   fsr_lean_tick(1, log, &state, 59, decision);
   assert(transfers == 1 && g_fsr_lean_mode && g_fsr_lean_request == FSR_LEAN_AUTO);
@@ -324,6 +371,18 @@ static void test_transfer(FILE *log) {
   tick(log, 1);
   assert(g_fsr_lean_mode && g_lean_live_shown == 1 && !g_fsr_lean_manual_pending);
   tick(log, 0);
+#ifdef FSR_SHARP
+  g_lean_pick = FSR_LEAN_FORCE_ULTRA;
+  g_filter_desired = 1;
+  g_lean_menu_owed = 1;
+  tick(log, 1);
+  assert(g_fsr_lean_mode && g_fsr_filter_skip && g_fsr_lean_request == FSR_LEAN_FORCE_ULTRA);
+  g_lean_pick = FSR_LEAN_FORCE_FULL;
+  g_filter_desired = 0;
+  g_lean_menu_owed = 1;
+  tick(log, 1);
+  assert(!g_fsr_lean_mode && !g_fsr_filter_skip);
+#endif
   /* and one that asks for full: nothing to write */
   g_fsr_lean_mode = 0;
   g_fsr_lean_live = FSR_LIST_FULL;
@@ -339,7 +398,7 @@ struct simulation { struct fsr_lean_policy p; uint64_t us; unsigned changes; };
 
 static enum fsr_lean_reason interval(struct simulation *s, unsigned us, int eligible) {
   s->us += us;
-  struct fsr_lean_decision d = fsr_lean_policy_feed(&s->p, s->us / 1000, us / 1000.0, eligible);
+  struct fsr_lean_decision d = fsr_lean_policy_feed(&s->p, s->us / 1000, us / 1000.0, eligible, 2);
   if (d.reason) {
     assert(d.means[0] > 0 && d.means[1] > 0);
     if (d.reason == FSR_LEAN_TRIAL) assert(d.means[2] <= FSR_LEAN_LIGHT_MS);
@@ -355,19 +414,31 @@ static void intervals(struct simulation *s, unsigned n, unsigned us, int eligibl
 
 static void test_policy(void) {
   struct simulation s = {.p.hold_s = FSR_LEAN_HOLD_S};
-  intervals(&s, 1798, 33300, 1);          /* steady 30 Hz */
-  intervals(&s, 55, 36000, 1);
+  intervals(&s, 1792, 33300, 1);          /* steady 30 Hz */
+  intervals(&s, 27, 36000, 1);
   assert(interval(&s, 36000, 1) == FSR_LEAN_HEAVY);
+  assert(s.us - 1792ull * 33300 == 1008000);
   uint64_t lean_at = s.us;
 
+#ifdef FSR_SHARP
+  intervals(&s, 32, 36000, 1);             /* recent Full demotion, now at the first Ultra window */
+  assert(s.p.ultra && !s.p.samples);
+#endif
   intervals(&s, 896, 36000, 1);           /* still late in lean: no trial, even after H */
+#ifdef FSR_SHARP
+  assert(s.p.ultra);
+  intervals(&s, 31 * 7, 33300, 1);
+  assert(s.p.ultra);
+  intervals(&s, 31, 33300, 1);
+  assert(!s.p.ultra && !s.p.windows);
+#endif
   intervals(&s, 92, 33300, 1);            /* 3 consecutive 31-interval light windows */
   assert(interval(&s, 33300, 1) == FSR_LEAN_TRIAL);
   assert(s.us >= lean_at + 20000000);
-  intervals(&s, 1953, 33300, 1);          /* the trial passes */
+  intervals(&s, 1952, 33300, 1);          /* the trial passes */
   assert(!s.p.lean && s.changes == 2 && s.p.hold_s == 20);
 
-  intervals(&s, 55, 36000, 1);
+  intervals(&s, 27, 36000, 1);
   assert(interval(&s, 36000, 1) == FSR_LEAN_HEAVY);
   const unsigned holds[] = {20, 40, 80, 160, 160};
   for (unsigned i = 0; i + 1 < sizeof holds / sizeof holds[0]; i++) {
@@ -377,7 +448,7 @@ static void test_policy(void) {
     enum fsr_lean_reason reason;
     do { reason = interval(&s, 33300, 1); } while (!reason && s.us < start + (holds[i] + 2) * 1000000ull);
     assert(reason == FSR_LEAN_TRIAL);
-    intervals(&s, 55, 36000, 1);
+    intervals(&s, 7, 36000, 1);
     assert(interval(&s, 36000, 1) == FSR_LEAN_TRIAL_FAILED && s.p.hold_s == holds[i + 1]);
   }
   for (unsigned i = 0; i < 10; i++) {     /* alternating good and bad seconds stay lean */
@@ -391,25 +462,150 @@ static void test_policy(void) {
   assert(s.changes == 12);
 
   s = (struct simulation){.p.hold_s = FSR_LEAN_HOLD_S};
-  for (unsigned i = 0; i < 40; i++) {      /* alternating windows never enter lean */
-    intervals(&s, 28, 36000, 1);
-    intervals(&s, 31, 33300, 1);
+  for (unsigned i = 0; i < 40; i++) {      /* alternating half-seconds never enter lean */
+    intervals(&s, 14, 36000, 1);
+    intervals(&s, 16, 33300, 1);
   }
-  intervals(&s, 55, 36000, 1);
+  intervals(&s, 1, 120000, 1);          /* isolated hitch, followed by a healthy window */
+  intervals(&s, 28, 33300, 1);
+  intervals(&s, 27, 36000, 1);
   intervals(&s, 300, 36000, 0);            /* menu/capture/recovery resets the partial window and streak */
-  intervals(&s, 55, 36000, 1);
+  intervals(&s, 27, 36000, 1);
   intervals(&s, 1, 200000, 1);            /* gap resets them again */
   intervals(&s, 1, 0, 1);                 /* duplicate/non-increasing timestamps */
-  intervals(&s, 60, 66667, 1);            /* too few intervals per window */
-  intervals(&s, 55, 36000, 1);
+  intervals(&s, 64, 66667, 1);            /* too few intervals per window */
+  intervals(&s, 27, 36000, 1);
   assert(interval(&s, 36000, 1) == FSR_LEAN_HEAVY);
   assert(s.changes == 1);
+  s = (struct simulation){.p.hold_s = FSR_LEAN_HOLD_S};
+  for (unsigned i = 0; i < 700; i++) interval(&s, i % 2 ? 38000 : 29000, 1);
+  assert(s.changes == 1 && s.p.lean);  /* 33.5 ms average hides persistent jitter */
+  s = (struct simulation){.p.hold_s = FSR_LEAN_HOLD_S};
+  for (unsigned i = 0; i < 32; i++) interval(&s, i % 2 ? 35500 : 31100, 1);
+  assert(s.changes == 1 && s.p.lean);
+#ifdef FSR_SHARP
+  intervals(&s, 1, 33300, 0);
+  intervals(&s, 27, 37500, 1);
+  intervals(&s, 1, 33300, 0); /* menu separates the windows */
+  intervals(&s, 31, 37500, 1);
+  assert(!s.p.ultra);
+  intervals(&s, 1, 37500, 1);
+  assert(s.p.ultra);
+  intervals(&s, 31 * 7, 33300, 1);
+  intervals(&s, 1, 200000, 1);
+  intervals(&s, 31 * 7, 33300, 1);
+  assert(s.p.ultra);
+  intervals(&s, 31, 33300, 1);
+  assert(!s.p.ultra);
+#endif
+  /* Do not retry Full on one-sided stutter hidden by good means. */
+  struct fsr_lean_policy recovery = {.lean=1, .hold_s=20};
+  for (unsigned i=0; i<31*6; i++)
+    assert(!fsr_lean_policy_feed(&recovery, 22000+34*i, 33.3, 1, i%31<3 ? 3 : 2).reason);
+  assert(!recovery.windows);
+  for (unsigned i=0; i<31*6; i++)
+    assert(!fsr_lean_policy_feed(&recovery, 30000+34*i, i%31<5 ? 35 : 33, 1, 2).reason);
+  assert(!recovery.windows);
+  /* Gaps split the ten-sample probe. Long loading stalls never count as a burst. */
+  s = (struct simulation){.p.hold_s = FSR_LEAN_HOLD_S};
+  fsr_lean_policy_change(&s.p, 0, 0, FSR_LEAN_TRIAL);
+  intervals(&s, 7, 36000, 1);
+  intervals(&s, 1, 200000, 1);
+  intervals(&s, 2, 36000, 1);
+  intervals(&s, 2, 67000, 1);
+  intervals(&s, 5, 36000, 1);
+  assert(interval(&s, 36000, 1) == FSR_LEAN_TRIAL_FAILED);
+  /* A trial that fails after ten seconds should also back off. */
+  s = (struct simulation){.p.hold_s = FSR_LEAN_HOLD_S};
+  fsr_lean_policy_change(&s.p, 0, 0, FSR_LEAN_TRIAL);
+  intervals(&s, 16 * 18, 33300, 1);
+  intervals(&s, 27, 36000, 1);
+  assert(interval(&s, 36000, 1) == FSR_LEAN_TRIAL_FAILED && s.p.hold_s == 40);
+  /* Identical submission times, uneven display cadence. A single 1/3 pair
+   * per window must not force a change. Repeated pairs must do so. */
+  struct fsr_lean_policy burst = {.hold_s = FSR_LEAN_HOLD_S};
+  for (int i = 0; i < 9; i++) assert(!fsr_lean_policy_feed(&burst, 39*i, 39, 1, 2).reason);
+  assert(fsr_lean_policy_feed(&burst, 390, 39, 1, 2).reason == FSR_LEAN_HEAVY);
+  struct fsr_lean_policy cadence = {.hold_s = FSR_LEAN_HOLD_S};
+  for (unsigned i = 0; i < 64; i++) {
+    unsigned flips = i % 16 == 0 ? 1 : i % 16 == 1 ? 3 : 2;
+    assert(!fsr_lean_policy_feed(&cadence, 34 * i, 33.3, 1, flips).reason);
+  }
+  for (unsigned i = 0; i < 32; i++) {
+    unsigned flips = i % 8 == 0 ? 1 : i % 8 == 1 ? 3 : 2;
+    assert(fsr_lean_policy_feed(&cadence, 3000 + 34 * i, 33.3, 1, flips).reason ==
+           (i == 31 ? FSR_LEAN_HEAVY : FSR_LEAN_NO_CHANGE));
+  }
+  fsr_lean_policy_change(&cadence, 1, 5000, FSR_LEAN_HEAVY);
+  for (unsigned i = 0; i < 31 * 25; i++)
+    assert(!fsr_lean_policy_feed(&cadence, 5000 + 34 * i, 33.3, 1, i % 2 ? 3 : 1).reason);
+#ifdef FSR_SHARP
+  assert(cadence.ultra);
+  s = (struct simulation){.p = {.lean=1, .adaptive_sharp=1, .hold_s=160}};
+  intervals(&s, 10, 39000, 1);
+  assert(s.p.ultra && !s.p.shed);
+  intervals(&s, 9, 39000, 1);
+  assert(!s.p.shed);
+  intervals(&s, 1, 39000, 1);
+  assert(s.p.shed);
+  /* Persistent pressure right after Full drops out. Count across the
+   * one-second boundary, but never across a menu, gap or tier change. */
+  s = (struct simulation){.p = {.lean=1, .adaptive_sharp=1, .hold_s=160}};
+  intervals(&s, 28, 36000, 1);
+  intervals(&s, 12, 33300, 1);
+  assert(!s.p.ultra);
+  intervals(&s, 1, 200000, 1);
+  intervals(&s, 31, 35400, 1);
+  assert(!s.p.ultra);
+  intervals(&s, 1, 35400, 1);
+  assert(s.p.ultra && !s.p.shed);
+  intervals(&s, 32, 35400, 1);
+  assert(!s.p.shed);
+  s = (struct simulation){.p = {.lean=1, .hold_s=160}};
+  for (int i=0; i<40; i++) interval(&s, i%4 ? 35400 : 66700, 1);
+  assert(!s.p.ultra);
+  s = (struct simulation){.p = {.lean=1, .adaptive_sharp=1, .hold_s=160}, .us=6000000};
+  intervals(&s, 53, 37500, 1);
+  assert(!s.p.ultra);
+  intervals(&s, 1, 37500, 1);
+  assert(s.p.ultra && !s.p.shed);
+  assert(!fsr_scale_allowed(&s.p, 1, 0) && fsr_scale_allowed(&s.p, 1, 1));
+  assert(fsr_scale_allowed(&s.p, 0, 0));
+  intervals(&s, 54, 37500, 1);
+  assert(s.p.ultra && s.p.shed);
+  assert(fsr_scale_allowed(&s.p, 1, 0));
+  s.p.scale_first = 1;
+  intervals(&s, 31*16, 33300, 1);
+  assert(s.p.ultra && s.p.shed);
+  s.p.scale_first = 0;
+  intervals(&s, 31*8, 33300, 1);
+  assert(s.p.ultra && !s.p.shed);
+  intervals(&s, 31*8, 33300, 1);
+  assert(!s.p.ultra && !s.p.shed);
+  assert(!fsr_scale_allowed(&s.p, 1, 0) && fsr_scale_allowed(&s.p, 1, 1));
+#endif
   assert(fsr_lean_ring_count(3, UINT32_MAX - 2) == 6);
   assert(fsr_lean_ring_count(10, 10) == 0 && fsr_lean_ring_count(10, 11) == 0);
   assert(fsr_lean_ring_count(40, 10) == 30 && fsr_lean_ring_count(41, 10) == 0);
   puts("test-leaninject: steady, heavy, hold, passing trial, capped backoff, oscillation, ineligibility, gaps and wrap passed");
 }
 
+static void test_tables(void) {
+  size_t bytes = 2ull * LP_NVAR * FT.npasses * FT.table_sz;
+  uint8_t *actual = calloc(1, bytes), *expected = calloc(1, bytes);
+  assert(actual && expected);
+  for (int i = 0; i < 4; i++) {
+    g_game[0] += 65536; g_ext_desc[0][0]++;
+    if (i == 2) { g_va += 65536; g_hdr = !g_hdr; g_disp_fmt = g_hdr ? 50 : 56; }
+    memset(actual, 0, bytes);
+    memset(expected, 0, bytes);
+    lp_build_tables(actual, 1);
+    for (int k = 0; k < 2; k++) for (int h = 0; h < LP_NVAR; h++) for (uint32_t p = 0; p < FT.npasses; p++)
+      lp_build_table((uint32_t *)(expected + ((k*LP_NVAR+h)*FT.npasses+p)*FT.table_sz), &FT.passes[p], k);
+    assert(!memcmp(actual, expected, bytes));
+  }
+  free(actual); free(expected);
+}
 int main(void) {
   char dir[] = "/tmp/test-leaninject.XXXXXX";
   assert(mkdtemp(dir));
@@ -423,9 +619,14 @@ int main(void) {
   assert(lp_ft_select(60));
 #endif
   test_transfer(log);
+  test_tables();
 #ifdef FSR_RES_TOGGLE
+  assert(lp_ft_select(55));
+  test_transfer(log);
+  test_tables();
   assert(lp_ft_select(50));
   test_transfer(log);
+  test_tables();
 #endif
   fclose(log);
   assert(rmdir(dir) == 0);

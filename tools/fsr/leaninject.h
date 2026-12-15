@@ -12,8 +12,18 @@
 enum fsr_lean_live { FSR_LIST_FULL, FSR_LIST_LEAN, FSR_LIST_MIXED, FSR_LIST_UNKNOWN };
 enum fsr_lean_write_result { FSR_LEAN_OK, FSR_LEAN_REFUSED, FSR_LEAN_BUSY, FSR_LEAN_WRITE_FAILED };
 static const char *const FSR_LEAN_MODE_NAMES[] = {"full", "lean", "mixed", "unknown"};
-static const char *const FSR_LEAN_REQUEST_NAMES[] = {"auto", "forced lean", "forced full"};
+static const char *const FSR_LEAN_REQUEST_NAMES[] = {"auto", "forced lean", "forced full"
+#ifdef FSR_SHARP
+  , "forced ultra", "forced ultra+"
+#endif
+};
+_Static_assert(sizeof FSR_LEAN_REQUEST_NAMES / sizeof *FSR_LEAN_REQUEST_NAMES == FSR_LEAN_REQUEST_COUNT, "load options");
 
+#ifndef FSR_SHARP
+#define g_filter_desired 0
+#else
+_Static_assert(FSR_STREAM_SWITCHES == 3, "missing filter span");
+#endif
 static enum fsr_lean_request g_fsr_lean_request;
 static enum fsr_lean_live g_fsr_lean_live;
 static struct fsr_lean_policy g_fsr_lean_policy = {.hold_s = FSR_LEAN_HOLD_S};
@@ -45,15 +55,16 @@ static void fsr_lean_account(uint64_t now) {
 static void fsr_lean_start(FILE *f, uint64_t now) {
   fsr_lean_account(now);
   fsr_lean_policy_change(&g_fsr_lean_policy, 0, now, FSR_LEAN_NO_CHANGE);
-  g_fsr_lean_request = g_lean_pick >= 0 && g_lean_pick <= FSR_LEAN_FORCE_FULL ? (enum fsr_lean_request)g_lean_pick : FSR_LEAN_AUTO;
+  g_fsr_lean_request = g_lean_pick >= 0 && g_lean_pick < FSR_LEAN_REQUEST_COUNT ? (enum fsr_lean_request)g_lean_pick : FSR_LEAN_AUTO;
   g_lean_pick = g_fsr_lean_request;
   g_fsr_lean_manual_pending = g_fsr_lean_request != FSR_LEAN_AUTO;
   g_lean_menu_owed = 0;
   g_lean_live_shown = g_fsr_lean_live <= FSR_LIST_LEAN ? (int)g_fsr_lean_live : -1;
-  fprintf(f, "fsr: lean: start in %s, full; %d ms windows, >= %d intervals, poll %d ms, gap %d ms; "
-          "enter %d windows >= %.1f ms, trial %d windows <= %.1f ms, hold %d s (max %d), "
+  fprintf(f, "fsr: lean: start in %s, full; windows full %d ms (min %d), slim %d ms (min %d), poll %d ms, gap %d ms; "
+          "enter %d windows >= %.1f ms or jitter, trial %d windows <= %.1f ms, hold %d s (max %d), "
           "trial %.0f s, reset hold after %.0f s full\n", FSR_LEAN_REQUEST_NAMES[g_fsr_lean_request],
-          FSR_LEAN_WINDOW_MS, FSR_LEAN_WINDOW_MIN, FSR_LEAN_POLL_MS, FSR_LEAN_GAP_MS,
+          FSR_LEAN_FULL_WINDOW_MS, FSR_LEAN_FULL_WINDOW_MIN, FSR_LEAN_SLIM_WINDOW_MS, FSR_LEAN_SLIM_WINDOW_MIN,
+          FSR_LEAN_POLL_MS, FSR_LEAN_GAP_MS,
           FSR_LEAN_HEAVY_WINDOWS, FSR_LEAN_HEAVY_MS, FSR_LEAN_LIGHT_WINDOWS, FSR_LEAN_LIGHT_MS,
           FSR_LEAN_HOLD_S, FSR_LEAN_HOLD_MAX_S, FSR_LEAN_TRIAL_MS / 1000.0, FSR_LEAN_RESET_MS / 1000.0);
 }
@@ -81,16 +92,24 @@ static void fsr_lean_triggers(FILE *f, int t) {
   if (!auto_req && !lean && !full && !menu) return;
   int file = auto_req || lean || full;
   enum fsr_lean_request request = full ? FSR_LEAN_FORCE_FULL : lean ? FSR_LEAN_FORCE_LEAN : auto_req ? FSR_LEAN_AUTO :
-                                  g_lean_pick >= 0 && g_lean_pick <= FSR_LEAN_FORCE_FULL ? (enum fsr_lean_request)g_lean_pick :
+                                  g_lean_pick >= 0 && g_lean_pick < FSR_LEAN_REQUEST_COUNT ? (enum fsr_lean_request)g_lean_pick :
                                   FSR_LEAN_AUTO;
+#ifdef FSR_PROFILES
+  if (file && g_ab.phase) g_ab = (struct fsr_ab){0};
+  if (g_ab.phase) request = FSR_LEAN_FORCE_LEAN;
+#endif
   if (request != g_fsr_lean_request) {
     fprintf(f, "t=%d fsr: lean: policy %s by %s (lists %s)\n", t, FSR_LEAN_REQUEST_NAMES[request],
             file ? "trigger file" : "menu", FSR_LEAN_MODE_NAMES[g_fsr_lean_live]);
     fsr_lean_discontinuity();
     g_fsr_lean_policy.trial = 0;
+#ifdef FSR_SHARP
+    g_fsr_lean_policy.shed = g_fsr_lean_policy.ultra = 0;
+#endif
   }
   g_fsr_lean_request = request;
-  g_lean_pick = request;
+  /* The comparison borrows the Slim list without changing saved preferences. */
+  if (file) g_lean_pick = request;
   g_fsr_lean_manual_pending = request != FSR_LEAN_AUTO;
   g_fsr_lean_forced_fails = 0;
   g_fsr_lean_retry_ms = 0;
@@ -125,25 +144,27 @@ static enum fsr_lean_write_result fsr_lean_write(pid_t pid, FILE *f, const struc
   }
   unsigned first = WORDS, end = 0;
   int metadata_ok = before.nvar == LP_NVAR && before.solo0 == FSR_LEAN_SLOTS;
-  unsigned offsets[FSR_LEAN_SLOTS * FSR_LEAN_SWITCHES];
+  unsigned offsets[FSR_LEAN_SLOTS * FSR_STREAM_SWITCHES];
   enum fsr_lean_write_result result = FSR_LEAN_REFUSED;
-  int saved_mode = g_fsr_lean_mode;
+  int saved_mode = g_fsr_lean_mode, saved_skip = g_fsr_filter_skip;
+  g_fsr_filter_skip = g_filter_desired;
   g_fsr_lean_mode = lean;
   for (unsigned slot = 0; slot < FSR_LEAN_SLOTS; slot++) {
     uint32_t ov[3] = {0}, ovn, cap[2];
     uint32_t words = lp_build_stream(want + slot * SLOT_WORDS, slot / LP_NVAR, slot % LP_NVAR, 0, ov, &ovn, cap);
     metadata_ok &= words == before.slot_words[slot] && words <= SLOT_WORDS && !before.slot_rc[slot] &&
                    !memcmp(ov, before.slot_ov[slot], sizeof ov) && !memcmp(cap, before.slot_cap[slot], sizeof cap);
-    for (unsigned j = 0; j < FSR_LEAN_SWITCHES; j++) {
+    for (unsigned j = 0; j < FSR_STREAM_SWITCHES; j++) {
       uint32_t word = g_fsr_lean_switch[slot][j].word, count = g_fsr_lean_switch[slot][j].count;
       unsigned off = slot * SLOT_WORDS + word;
-      offsets[slot * FSR_LEAN_SWITCHES + j] = off;
+      offsets[slot * FSR_STREAM_SWITCHES + j] = off;
       if (!word || word >= SLOT_WORDS - 1 || word + 1 >= words || !count || count > 255) metadata_ok = 0;
       if (off < first) first = off;
       if (off + 2 > end) end = off + 2;
     }
   }
   g_fsr_lean_mode = saved_mode;
+  g_fsr_filter_skip = saved_skip;
   first &= ~1u;                          /* mh_copy reads and writes qwords */
   end = (end + 1) & ~1u;
   size_t bytes = (end - first) * sizeof *want;
@@ -158,23 +179,29 @@ static enum fsr_lean_write_result fsr_lean_write(pid_t pid, FILE *f, const struc
     goto done;
   }
 
-  unsigned full = 0, skipped = 0, switches = FSR_LEAN_SLOTS * FSR_LEAN_SWITCHES;
+  int filter_matches = 1;
+  unsigned full = 0, skipped = 0, switches = FSR_LEAN_SLOTS * FSR_STREAM_SWITCHES;
   for (unsigned i = 0; i < switches; i++) {
     unsigned off = offsets[i];
-    uint32_t header = 0xc0001000u | (g_fsr_lean_switch[i / FSR_LEAN_SWITCHES][i % FSR_LEAN_SWITCHES].count << 16);
-    if (have[off] == 0xc0001000u) full++;
+    uint32_t header = 0xc0001000u | (g_fsr_lean_switch[i / FSR_STREAM_SWITCHES][i % FSR_STREAM_SWITCHES].count << 16);
+    if (i % FSR_STREAM_SWITCHES >= FSR_LEAN_SWITCHES) {
+      /* Independently selectable. Its state never identifies Full or Slim. */
+      if (have[off] != 0xc0001000u && have[off] != header) continue;
+      filter_matches &= have[off] == want[off];
+    } else if (have[off] == 0xc0001000u) full++;
     else if (have[off] == header) skipped++;
     else continue;                       /* the comparison below will refuse this word */
     have[off] = want[off];
   }
-  *live = full == switches ? FSR_LIST_FULL : skipped == switches ? FSR_LIST_LEAN :
-          full + skipped == switches ? FSR_LIST_MIXED : FSR_LIST_UNKNOWN;
+  const unsigned load_switches = FSR_LEAN_SLOTS * FSR_LEAN_SWITCHES;
+  *live = full == load_switches ? FSR_LIST_FULL : skipped == load_switches ? FSR_LIST_LEAN :
+          full + skipped == load_switches ? FSR_LIST_MIXED : FSR_LIST_UNKNOWN;
   for (unsigned i = 0; i < WORDS; i++) if (have[i] != want[i]) {
     fprintf(f, "t=%d fsr: lean: refused, live list %u word %u is %#x, expected %#x\n",
             t, i / SLOT_WORDS, i % SLOT_WORDS, have[i], want[i]);
     goto done;
   }
-  if (*live == (lean ? FSR_LIST_LEAN : FSR_LIST_FULL)) {
+  if (filter_matches && *live == (lean ? FSR_LIST_LEAN : FSR_LIST_FULL)) {
     result = FSR_LEAN_OK;
     goto done;
   }
@@ -185,13 +212,14 @@ static enum fsr_lean_write_result fsr_lean_write(pid_t pid, FILE *f, const struc
     uint32_t word;
     if (fsr_copyout(pid, base + offsets[i] * sizeof word, &word, sizeof word) || word != want[offsets[i]]) {
       fprintf(f, "t=%d fsr: lean: switch readback failed (slot %zu switch %zu)\n",
-              t, i / FSR_LEAN_SWITCHES, i % FSR_LEAN_SWITCHES);
+              t, i / FSR_STREAM_SWITCHES, i % FSR_STREAM_SWITCHES);
       goto done;
     }
   }
   *live = lean ? FSR_LIST_LEAN : FSR_LIST_FULL;
   result = FSR_LEAN_OK;
 done:
+  if (result == FSR_LEAN_OK) g_fsr_filter_skip = g_filter_desired;
   free(want); free(have);
   return result;
 }
@@ -229,7 +257,7 @@ static void fsr_lean_rollback(pid_t pid, FILE *f, const struct mh_state *s, int 
   g_fsr_lean_retry_ms = rc == FSR_LEAN_REFUSED ? now + FSR_LEAN_RETRY_MS : rc == FSR_LEAN_OK ? 0 : g_fsr_lean_retry_ms;
   fprintf(f, "t=%d fsr: lean: restore full %s\n", t,
           !g_fsr_lean_restore ? "read back ok" : rc == FSR_LEAN_REFUSED ? "refused, next try in 10 s" : "deferred");
-  if (g_fsr_lean_restore || g_fsr_lean_request != FSR_LEAN_FORCE_LEAN || g_fsr_lean_manual_pending) return;
+  if (g_fsr_lean_restore || !fsr_force_slim(g_fsr_lean_request) || g_fsr_lean_manual_pending) return;
   if (g_fsr_lean_forced_fails < FSR_LEAN_FORCED_TRIES) g_fsr_lean_manual_pending = 1;   /* the forced slim again */
   else fprintf(f, "t=%d fsr: lean: forced lean given up after %d failed transfers, full until the next choice or rebuild\n",
                t, FSR_LEAN_FORCED_TRIES);
@@ -244,7 +272,7 @@ static void fsr_lean_rebuilt(pid_t pid) {
   fsr_lean_observe(live, now, FSR_LEAN_NO_CHANGE);
   g_fsr_lean_retry_ms = 0;
   g_fsr_lean_forced_fails = 0;
-  if (g_fsr_lean_request != FSR_LEAN_AUTO && (g_fsr_lean_request == FSR_LEAN_FORCE_LEAN) != (g_fsr_lean_mode != 0))
+  if (g_fsr_lean_request != FSR_LEAN_AUTO && (fsr_force_slim(g_fsr_lean_request)) != (g_fsr_lean_mode != 0))
     g_fsr_lean_manual_pending = 1;
 }
 
@@ -252,8 +280,9 @@ static void fsr_lean_tick(pid_t pid, FILE *f, const struct mh_state *s, int t, s
   if (!fsr_lean_is_ft(s)) return;
   int manual = g_fsr_lean_manual_pending, later = fsr_lean_now_ms() < g_fsr_lean_retry_ms;
   if (g_fsr_lean_restore) { if (!later) fsr_lean_rollback(pid, f, s, t); return; }
-  if (!manual && (g_fsr_lean_request != FSR_LEAN_AUTO || !d.reason || later)) return;
-  int want = manual ? g_fsr_lean_request == FSR_LEAN_FORCE_LEAN : d.reason != FSR_LEAN_TRIAL;
+  int filter = g_filter_desired != g_fsr_filter_skip;
+  if (!manual && (later || (!filter && (g_fsr_lean_request != FSR_LEAN_AUTO || !d.reason)))) return;
+  int want = manual ? fsr_force_slim(g_fsr_lean_request) : d.reason ? d.reason != FSR_LEAN_TRIAL : g_fsr_lean_mode;
   enum fsr_lean_live was = g_fsr_lean_live, live;
   enum fsr_lean_write_result rc = fsr_lean_write(pid, f, s, t, want, &live);
   if (rc == FSR_LEAN_BUSY) return;
@@ -270,7 +299,9 @@ static void fsr_lean_tick(pid_t pid, FILE *f, const struct mh_state *s, int t, s
     fsr_lean_rollback(pid, f, s, t);
     return;
   }
-  if (live != was) fsr_lean_after_transfer(pid, now);
+  if (filter && rc == FSR_LEAN_OK)
+    fprintf(f, "t=%d fsr: image filters %s (verified)\n", t, g_fsr_filter_skip ? "skipped" : "active");
+  if (live != was || (filter && rc == FSR_LEAN_OK)) fsr_lean_after_transfer(pid, now);
   fsr_lean_observe(live, now, rc == FSR_LEAN_OK && !manual ? d.reason : FSR_LEAN_NO_CHANGE);
   if (rc != FSR_LEAN_OK || live == was) return;
   if (manual) {
@@ -279,11 +310,15 @@ static void fsr_lean_tick(pid_t pid, FILE *f, const struct mh_state *s, int t, s
   } else if (d.reason == FSR_LEAN_TRIAL) {
     fprintf(f, "t=%d fsr: lean: auto trial full (%d windows <= %.1f ms: %.2f %.2f %.2f)\n", t,
             FSR_LEAN_LIGHT_WINDOWS, FSR_LEAN_LIGHT_MS, d.means[0], d.means[1], d.means[2]);
+  } else if (d.early) {
+    fprintf(f, "t=%d fsr: lean: %s (slow burst, last %.2f ms), hold %u s\n", t,
+            d.reason == FSR_LEAN_TRIAL_FAILED ? "auto trial full failed" : "auto -> lean",
+            d.means[1], g_fsr_lean_policy.hold_s);
   } else if (d.reason == FSR_LEAN_TRIAL_FAILED) {
-    fprintf(f, "t=%d fsr: lean: auto trial full failed, hold %u s (%d windows >= %.1f ms: %.2f %.2f)\n", t,
+    fprintf(f, "t=%d fsr: lean: auto trial full failed, hold %u s (%d windows >= %.1f ms or jitter: %.2f %.2f)\n", t,
             g_fsr_lean_policy.hold_s, FSR_LEAN_HEAVY_WINDOWS, FSR_LEAN_HEAVY_MS, d.means[0], d.means[1]);
   } else {
-    fprintf(f, "t=%d fsr: lean: auto -> lean (%d windows >= %.1f ms: %.2f %.2f)\n", t,
+    fprintf(f, "t=%d fsr: lean: auto -> lean (%d windows >= %.1f ms or jitter: %.2f %.2f)\n", t,
             FSR_LEAN_HEAVY_WINDOWS, FSR_LEAN_HEAVY_MS, d.means[0], d.means[1]);
   }
 }

@@ -67,7 +67,7 @@ def parse_pipe(path):
         k, mode, nb, cap, gx, gy = (int(x) for x in m.groups()[:6])
         types, refs = m.group(7), [int(x) for x in m.group(8).split(',')][:nb]
         assert len(types) == nb, m.group(0)
-        passes.append(dict(k=k, mode=mode, cap=cap, gx=gx, gy=gy, type=types, ref=refs, kernel=m.group(10)))
+        passes.append(dict(k=k, mode=mode, cap=cap, gx=gx, gy=gy, type=types, ref=refs, push=[int(x) for x in m.group(9).split(',') if x], kernel=m.group(10)))
     tail = t.split('static const struct lp_pipe %s = {' % name, 1)[1]
     nums = [int(x, 0) for x in re.findall(r'-?0x[0-9a-f]+|-?\d+', tail.split('{', 1)[0])]
     # nkernels, nimages, npasses, nhipatch, consts_len, code_len; 7 offsets; flow_w, flow_h, null_img, ...

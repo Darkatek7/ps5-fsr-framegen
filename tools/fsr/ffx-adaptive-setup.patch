@@ -1,0 +1,20 @@
+The interpolation kernel already uses all 16 bindings. At setup, copy the Ultra
+and Ultra+ flags into the third word of the existing 48-byte counter slot. The SDK owns the
+first two words. Applied to the MIT-licensed FidelityFX SDK with build.py.
+
+--- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_setup.h
++++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_setup.h
+@@ -25,7 +25,13 @@
++#if defined(FFX_FRAMEINTERPOLATION_ADAPTIVE)
++StructuredBuffer<uint> r_ui : register(t15);
++#endif
+ void setupFrameinterpolationResources(FfxInt32x2 iPxPos)
+ {
+     // Update reset counters
+     StoreCounter(COUNTER_SPD, 0);
+     if (all(FFX_EQUAL(iPxPos, FfxInt32x2(0, 0))))
+     {
++#if defined(FFX_FRAMEINTERPOLATION_ADAPTIVE)
++        StoreCounter(2, r_ui[3] & 5120u);
++#endif
+         if(Reset() || HasSceneChanged()) {

@@ -313,6 +313,31 @@ static inline uint64_t tls_ctx(void) {
   return *(const volatile uint64_t *)(tp - FSR_CTX_TLS);
 }
 
+/* SOLIZ: the block slot's uniform page gets this call's jitter and reset word before the block goes in. The page is
+ * written on this thread right after apply, so the GPU never sees a later call's constants in it. Flat code: the
+ * C version was >200 bytes larger. Offsets checked below. */
+_Static_assert(__builtin_offsetof(struct fsr_pub, cp) + __builtin_offsetof(struct fsr_cp, soliz_cb) == 472 &&
+               __builtin_offsetof(struct fsr_pub, cp) + __builtin_offsetof(struct fsr_cp, soliz_reset) == 488 &&
+               __builtin_offsetof(struct fsr_pub, in) + 7 * 8 == 128, "soliz_constants offsets");
+#ifdef FSR_SOLIZ_SYNTH
+/* FSR_SOLIZ_SYNTH=1: no jitter (the page keeps the 0 the injector wrote: the generated sky has none), and n, the frame of
+ * the generated sky, at +112, behind the model's 112 bytes (soliz_native.h, SL_SYNTH_WORD_T). The reset word as below. */
+static __attribute__((naked, noinline)) void soliz_constants(volatile struct fsr_pub *p, uint32_t n) {
+  __asm__("movl %esi, %r8d\n\tandl $1, %esi\n\tmovq 472(%rdi,%rsi,8), %rcx\n\ttestq %rcx, %rcx\n\tjz 1f\n\t"
+          "movl %r8d, 112(%rcx)\n\t"
+          "movzbl 488(%rdi), %edx\n\tmovb $0, 488(%rdi)\n\tmovl %edx, 72(%rcx)\n"
+          "1:\tret\n");
+}
+#else
+static __attribute__((naked, noinline)) void soliz_constants(volatile struct fsr_pub *p, uint32_t n) {
+  __asm__("andl $1, %esi\n\tmovq 472(%rdi,%rsi,8), %rcx\n\ttestq %rcx, %rcx\n\tjz 1f\n\t"
+          "movq 32(%rdi), %rsi\n\tmovl 0xf8(%rsi), %eax\n\tmovl 0xfc(%rsi), %edx\n\tbtcl $31, %eax\n\tbtcl $31, %edx\n\t"
+          "movl %eax, 24(%rcx)\n\tmovl %edx, 28(%rcx)\n\t"
+          "movzbl 488(%rdi), %edx\n\tmovb $0, 488(%rdi)\n\tmovl %edx, 72(%rcx)\n"
+          "1:\tret\n");
+}
+#endif
+
 /* After apply, on its thread. ctx0 is the slot's raw value before the call (compared, never followed); same says
  * that apply was handed the descriptor of cp.desc. Returns why nothing was appended, or FSR_CP_NREASON. */
 static __attribute__((noinline)) int ins(volatile struct fsr_pub *p, uint64_t ctx0, int same) {
@@ -356,6 +381,7 @@ static __attribute__((noinline)) int ins(volatile struct fsr_pub *p, uint64_t ct
   r->pad[0] = p->in[7];
   __asm__ volatile("sfence" ::: "memory");
 #endif
+  soliz_constants(p, n);
   __atomic_store_n(&r->n, n, __ATOMIC_RELEASE);
   return FSR_CP_NREASON;
 }
@@ -385,7 +411,7 @@ struct ret2 fsr_apply(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e
       const volatile uint64_t *q = (const volatile uint64_t *)c;
       p->seq++;                                            /* odd while writing */
       for (int i = 0; i < 22; i++) p->in[i] = q[i];
-      p->arg[0] = a; p->arg[1] = b; p->arg[2] = c; p->arg[3] = d; p->arg[4] = e; p->arg[5] = f;
+      p->arg[0] = a; p->arg[1] = b;
       p->calls++;
       p->seq++;
     }

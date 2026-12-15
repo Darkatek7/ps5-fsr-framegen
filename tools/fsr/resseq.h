@@ -3,9 +3,9 @@
  * FSR test build, FSR_RES_PCT=toggle and FSR_DEPTH=hook: what the injector, the generated header and the host tests share.
  * No state and no I/O here (resinject.h has those), so that tools/fsr/test-res.c can test it alone.
  *
- * FSR_RES_PCT=toggle (tools/fsr/build-test.sh): one payload with both FSR sequences, the one built for the game rendered at
- * 60% (2304x1296) and the one for 50% (1920x1080), each exactly as FSR_RES_PCT unset and FSR_RES_PCT=50 generate it.
- * tools/fsr/restoggle.py writes them into out/fsr/lsfg_pipe_ft_res.h as FT60 and FT50, with FSR_RES_SEQ, the table below's
+ * FSR_RES_PCT=toggle (tools/fsr/build-test.sh): one payload with three render sequences at
+ * 60% (2304x1296), 55% (2112x1188) and 50% (1920x1080).
+ * tools/fsr/restoggle.py writes them into out/fsr/lsfg_pipe_ft_res.h as FT60, FT55 and FT50, with FSR_RES_SEQ, the table below's
  * entries. Which one runs is decided once, at the injector's start, by what boot3 patched into the game: its TAA2U fix
  * (lpz/source/boot3/main.c, g_res_fix) replaces TAA2U::Update() with "mov eax,<scale>; mov [rdi+0x90],eax;
  * mov [rdi+0x94],eax; ret", so the scale the game renders at is in the game's code. The config cannot tell: the menu
@@ -29,18 +29,26 @@ struct fsr_res_seq { int pct; uint32_t w, h, mv_min, mv_samples; const struct lp
 #define FSR_TAA2U_LEN 18
 __attribute__((unused)) static const uint8_t FSR_TAA2U_ORIG[FSR_TAA2U_LEN] = {0xc4,0xe2,0x79,0x18,0x05,0x23,0x0c,0x99,0x03,0xc5,0xf8,0x13,0x87,0x90,0x00,0x00,0x00,0xc3};
 __attribute__((unused)) static const uint8_t FSR_TAA2U_TAIL[13] = {0x89,0x87,0x90,0x00,0x00,0x00, 0x89,0x87,0x94,0x00,0x00,0x00, 0xc3};
-/* The render resolution boot3's fix makes the game render at: 50 or 60 for exactly the bytes build_res_fix writes for
+/* The render resolution boot3's fix makes the game render at: 50, 55 or 60 for exactly the bytes build_res_fix writes for
  * that percentage; 0 for the game's own code (no fix: its own, changing, resolution); -1 for anything else (another
  * scale, another patch). *scale gets the patch's scale (0 when there is none). */
 static inline int fsr_taa2u_pct(const uint8_t b[FSR_TAA2U_LEN], float *scale) {
   *scale = 0.0f;
   if (!memcmp(b, FSR_TAA2U_ORIG, FSR_TAA2U_LEN)) return 0;
-  if (b[0] != 0xb8 || memcmp(b + 5, FSR_TAA2U_TAIL, sizeof FSR_TAA2U_TAIL)) return -1;
-  memcpy(scale, b + 1, 4);
-  static const int PCT[2] = {50, 60};
-  for (int i = 0; i < 2; i++) {
+  /* FSR_SOLIZ builds write the render scale (+0x90) and the post-chain scale (+0x94, the game's 2/3 = 2560x1440) in
+   * one 8-byte store: movabs rax, <both>; mov [rdi+0x90], rax; ret (boot3/main.c, build_res_fix). */
+  static const uint8_t soliz_tail[8] = {0x48,0x89,0x87,0x90,0x00,0x00,0x00,0xc3};
+  uint8_t lo[4];
+  if (b[0] == 0xb8 && !memcmp(b + 5, FSR_TAA2U_TAIL, sizeof FSR_TAA2U_TAIL)) memcpy(lo, b + 1, 4);
+  else if (b[0] == 0x48 && b[1] == 0xb8 && !memcmp(b + 10, soliz_tail, sizeof soliz_tail)) {
+    uint32_t post; memcpy(lo, b + 2, 4); memcpy(&post, b + 6, 4);
+    if (post != 0x3f2aaaabu) return -1;                /* 2.0f / 3.0f, as build_res_fix computes it */
+  } else return -1;
+  memcpy(scale, lo, 4);
+  static const int PCT[] = {50, 55, 60};
+  for (size_t i = 0; i < sizeof PCT / sizeof PCT[0]; i++) {
     float f = PCT[i] / 100.0f;                         /* as build_res_fix computes it */
-    if (!memcmp(&f, b + 1, 4)) return PCT[i];
+    if (!memcmp(&f, lo, 4)) return PCT[i];
   }
   return -1;
 }

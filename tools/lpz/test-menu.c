@@ -7,7 +7,7 @@
  *   cc -O2 -Wall -Wextra -Werror -DLPZ_FSR -DFSR_RES_PCT=50 tools/lpz/test-menu.c -lm -o /tmp/test-menu-r50 && /tmp/test-menu-r50
  * (the last: tools/fsr/build-test.sh's FSR_RES_PCT=50 build; every "60" below is then 50, and 60 is a value it corrects)
  *   cc -O2 -Wall -Wextra -Werror -DLPZ_FSR -DFSR_RES_TOGGLE tools/lpz/test-menu.c -lm -o /tmp/test-menu-tg && /tmp/test-menu-tg
- * (FSR_RES_PCT=toggle: 60% or 50% kept, any other value 60%; the render resolution row flips between the two, writes the
+ * (FSR_RES_PCT=toggle: 50%, 55% or 60% kept, any other value 60%; the render resolution row cycles through the three, writes the
  * file and sends a toast, or owes it inside a watch; "(next start)" against what the game renders at)
  *   cc -O2 -Wall -Wextra -Werror -DLPZ_FSR -DFSR_RES_TOGGLE -DFSR_LPZ13 tools/lpz/test-menu.c -lm -o /tmp/test-menu-13 && /tmp/test-menu-13
  * (FSR_LPZ13=1, int30: quick taps through the pad hook's pad_or, read and cleared only with the menu open, what was
@@ -16,6 +16,7 @@
  *   cc -O2 -Wall -Wextra -Werror -DLPZ_FSR -DFSR_RES_TOGGLE -DFSR_LPZ13 -DFSR_PADFIX=1 tools/lpz/test-menu.c -lm -o /tmp/test-menu-pf1 && /tmp/test-menu-pf1
  *   cc -O2 -Wall -Wextra -Werror -DLPZ_FSR -DFSR_RES_TOGGLE -DFSR_LPZ13 -DFSR_PADFIX=2 tools/lpz/test-menu.c -lm -o /tmp/test-menu-pf2 && /tmp/test-menu-pf2
  *   cc -O2 -Wall -Wextra -Werror -DLPZ_FSR -DFSR_RES_TOGGLE -DFSR_LPZ13 -DFSR_PADFIX=2 -DFSR_LEAN tools/lpz/test-menu.c -lm -o /tmp/test-menu-lean && /tmp/test-menu-lean
+ *   cc -O2 -Wall -Wextra -Werror -DLPZ_FSR -DFSR_RES_TOGGLE -DFSR_LPZ13 -DFSR_PADFIX=2 -DFSR_LEAN -DFSR_SHARP tools/lpz/test-menu.c -lm -o /tmp/test-menu-sharp && /tmp/test-menu-sharp
  * (FSR_LEAN=1, int35: the advanced page's GPU load row, Auto / Slim / Full in both directions and by X, the file written at
  * once or owed inside a watch, the injector's flag set; the config key fsr_lean read, an unknown value said once and the
  * file written again, five corrections at once; "Auto (slim)" or "Auto (full)" as leaninject.h reports the lists)
@@ -156,17 +157,17 @@ __attribute__((unused)) static int ui_has(const char *word) { for (int r = 0; r 
 #define RES FSR_RES_PCT                              /* the build's one render resolution: 60, or 50 */
 #define RES_S FSR_RES_STR(FSR_RES_PCT)
 #ifdef FSR_RES_TOGGLE                                /* FSR_RES_PCT=toggle: 60 is the default, 50 is kept as well */
-#define OTHER_S "55"
-#define NOT_SHOWN "55%"
-#define RES_OK() (RES_VAL[g_set.res] == 60 || RES_VAL[g_set.res] == 50)
+#define OTHER_S "65"
+#define NOT_SHOWN "65%"
+#define RES_OK() (RES_VAL[g_set.res] == 60 || RES_VAL[g_set.res] == 55 || RES_VAL[g_set.res] == 50)
 #elif FSR_RES_PCT == 60
 #define OTHER_S "50"                                 /* a resolution of upstream's menu that this build corrects */
 #define NOT_SHOWN "50%"
-#elif FSR_RES_PCT == 50
+#elif FSR_RES_PCT == 50 || FSR_RES_PCT == 55
 #define OTHER_S "60"
 #define NOT_SHOWN "60%"
 #else
-#error "test-menu.c: FSR_RES_PCT 60 or 50"
+#error "test-menu.c: FSR_RES_PCT 60, 55 or 50"
 #endif
 #ifndef RES_OK
 #define RES_OK() (RES_VAL[g_set.res] == RES)
@@ -240,10 +241,40 @@ static void test_fps(void) {
   settings_save();
   CHECK(has_line(cfg_read(), "fps_na_tela=1") && has_line(cfg_read(), "fps_style=full"));
   fsr_menu_change(1, BT_RIGHT);
+#ifdef FSR_LEAN
+  CHECK(fsr_fps_mode() == FPS_STATS);
+  settings_save();
+  CHECK(has_line(cfg_read(), "fps_style=stats"));
+  load(cfg_read());
+  g_sel = IT_FPS;
+  CHECK(fsr_fps_mode() == FPS_STATS);
+  fsr_menu_change(1, BT_RIGHT);
+  CHECK(fsr_fps_mode() == FPS_GRAPH);
+  settings_save();
+  CHECK(has_line(cfg_read(), "fps_style=graph"));
+  load(cfg_read());
+  g_sel = IT_FPS;
+  CHECK(fsr_fps_mode() == FPS_GRAPH);
+  fsr_menu_change(1, BT_RIGHT);
+  CHECK(fsr_fps_mode() == FPS_SLIM);
+  settings_save();
+  CHECK(has_line(cfg_read(), "fps_style=slim"));
+  load(cfg_read()); g_sel = IT_FPS;
+  CHECK(fsr_fps_mode() == FPS_SLIM);
+  fsr_menu_change(1, BT_RIGHT);
+#endif
   CHECK(fsr_fps_mode() == FPS_OFF);
   settings_save();
-  CHECK(has_line(cfg_read(), "fps_na_tela=0") && has_line(cfg_read(), "fps_style=full"));
+  CHECK(has_line(cfg_read(), "fps_na_tela=0"));
   fsr_menu_change(-1, BT_LEFT);
+#ifdef FSR_LEAN
+  CHECK(fsr_fps_mode() == FPS_SLIM);
+  fsr_menu_change(-1, BT_LEFT);
+  CHECK(fsr_fps_mode() == FPS_GRAPH);
+  fsr_menu_change(-1, BT_LEFT);
+  CHECK(fsr_fps_mode() == FPS_STATS);
+  fsr_menu_change(-1, BT_LEFT);
+#endif
   CHECK(fsr_fps_mode() == FPS_FULL);
   fsr_menu_change(-1, BT_LEFT);
   CHECK(fsr_fps_mode() == FPS_COMPACT);
@@ -255,12 +286,14 @@ static void test_fps(void) {
 #ifdef FSR_RES_TOGGLE
 static int res_index(int pct) { for (int i = 0; i < NRES; i++) if (RES_VAL[i] == pct) return i; return -1; }
 static void test_toggle(void) {
-  /* the two supported values are kept, nothing logged, the file not written; the others give 60, said once */
+  /* the three supported values are kept, nothing logged, the file not written; the others give 60, said once */
   load("frame_gen=1\npreset=4\nmodo=fsrteste\nres_pct=50\nlista_ib=0\n");
   CHECK(RES_VAL[g_set.res] == 50 && g_res_boot == g_set.res && g_log[0] == 0);
   load("res_pct=60\n");
   CHECK(RES_VAL[g_set.res] == 60 && g_log[0] == 0);
-  const int bad[] = {55, 65, 67, 0, 100, 49, 51};
+  load("res_pct=55\n");
+  CHECK(RES_VAL[g_set.res] == 55 && g_res_boot == g_set.res && g_log[0] == 0);
+  const int bad[] = {54, 56, 65, 67, 0, 100, 49, 51};
   for (unsigned i = 0; i < sizeof bad / sizeof bad[0]; i++) {
     char t[64], want[96]; snprintf(t, sizeof t, "res_pct=%d\n", bad[i]);
     load(t);
@@ -269,7 +302,7 @@ static void test_toggle(void) {
     CHECK(RES_VAL[g_set.res] == 60);
     if (known) CHECK(strstr(g_log, want) && has_line(cfg_read(), "res_pct=60"));   /* the parser keeps only the menu's steps */
   }
-  /* the row: reachable, flips 60 -> 50 -> 60, writes the file, a toast each time, "(next start)" against the game's */
+  /* the row: reachable, cycles 60 -> 50 -> 55 -> 60, writes the file, a toast each time, "(next start)" against the game's */
   load("res_pct=60\n");
   g_menu_open = 1; g_page = 1; g_sel = AV_RES;
   CHECK(fsr_row_live(1, AV_RES) && fsr_row_step(1, AV_RES - 1, 1) == AV_RES);
@@ -280,11 +313,15 @@ static void test_toggle(void) {
   CHECK(!strcmp(g_msg, "  Resolution applies at the next game start") && !strcmp(fsr_res_toast(), FG_NAME ": render resolution 50% from the next game start"));
   ui_build(); CHECK(strstr(row(3), "50% (next start)"));
   menu_tick(1, BT_CROSS, 5020, NULL); menu_tick(1, 0, 5030, NULL);
-  CHECK(RES_VAL[g_set.res] == 60 && g_notified == n0 + 2 && has_line(cfg_read(), "res_pct=60") && g_msg[0] == 0);
+  CHECK(RES_VAL[g_set.res] == 55 && g_notified == n0 + 2 && has_line(cfg_read(), "res_pct=55"));
+  CHECK(!strcmp(fsr_res_toast(), FG_NAME ": render resolution 55% from the next game start"));
+  ui_build(); CHECK(strstr(row(3), "55% (next start)"));
+  menu_tick(1, BT_RIGHT, 5032, NULL); menu_tick(1, 0, 5034, NULL);
+  CHECK(RES_VAL[g_set.res] == 60 && g_notified == n0 + 3 && has_line(cfg_read(), "res_pct=60") && g_msg[0] == 0);
   CHECK(!strcmp(fsr_res_toast(), FG_NAME ": render resolution 60% (as now)"));
   ui_build(); CHECK(strstr(row(3), "60%") && !strstr(row(3), "next start"));
   menu_tick(1, BT_LEFT, 5040, NULL); menu_tick(1, 0, 5050, NULL);
-  CHECK(RES_VAL[g_set.res] == 50 && g_notified == n0 + 3);
+  CHECK(RES_VAL[g_set.res] == 55 && g_notified == n0 + 4);
   /* the game started at 50% (the injector sets g_res_boot from boot3's patch, resinject.h): 60 is then the next start's */
   g_res_boot = res_index(50); menu_tick(1, BT_RIGHT, 5060, NULL); menu_tick(1, 0, 5070, NULL);
   CHECK(RES_VAL[g_set.res] == 60 && !strcmp(fsr_res_toast(), FG_NAME ": render resolution 60% from the next game start"));
@@ -299,9 +336,97 @@ static void test_toggle(void) {
   load(cfg_read()); CHECK(RES_VAL[g_set.res] == 50 && g_log[0] == 0);
 }
 #endif
+#ifdef FSR_SHARP
+static void test_sharp(void) {
+  load("fsr_ghost=auto\r\nfsr_edges=on\nfsr_night=bad\n");
+  g_menu_open = 1; g_sel = IT_GHOST; ui_build();
+  CHECK(((uint32_t *)g_ui)[3] == (28u | 64u | 128u | 512u) && ui_has("< Auto (on) >"));
+  g_fixes_paused = 1; ui_build();
+  CHECK(((uint32_t *)g_ui)[3] == (28u | 128u | 512u) && ui_has("< Auto (paused) >"));
+  fsr_menu_change(1, BT_RIGHT);
+  g_sel = IT_EDGES; fsr_menu_change(1, BT_CROSS);
+  g_sel = IT_NIGHT; fsr_menu_change(-1, BT_LEFT);
+  CHECK(has_line(cfg_read(), "fsr_ghost=on") && has_line(cfg_read(), "fsr_edges=off") && has_line(cfg_read(), "fsr_night=on"));
+  load(cfg_read()); ui_build();
+  CHECK(((uint32_t *)g_ui)[3] == (28u | 64u | 256u));
+  load("nitidez=6\n"); ui_build();
+  CHECK(((uint32_t *)g_ui)[3] == 28u);   /* Off, Adaptive, HUD, 50% HDR */
+  load("fsr_sharp=high\r\nfsr_sharp_adaptive=0\nfsr_sharp_hud=0\nfsr_sharp_hdr=100\n");
+  g_menu_open = 1; g_page = 1; g_sel = AV_SHARP; ui_build();
+  CHECK(((uint32_t *)g_ui)[3] == 51u && ui_has("< High >") && ui_has("100%") && ui_has("<  Back"));
+  for (int i = 0; i < SH_GHOST; i++) {
+    g_sel = AV_SHARP + i;
+    CHECK(fsr_row_step(1, g_sel - 1, 1) == g_sel);
+    int prev = g_sharp[i];
+    for (int j = 0; j < SH_ROWS[i].count; j++) {
+      fsr_menu_change(1, BT_RIGHT); ui_build();
+      int expected = (prev + j + 1) % SH_ROWS[i].count;
+      CHECK(g_sharp[i] == expected && ui_has(SH_ROWS[i].label) && ui_has(SH_ROWS[i].names[expected]));
+    }
+    fsr_menu_change(-1, BT_LEFT);
+    CHECK(g_sharp[i] == (prev + SH_ROWS[i].count - 1) % SH_ROWS[i].count);
+  }
+  load(cfg_read()); ui_build();
+  CHECK(((uint32_t *)g_ui)[3] == 46u && has_line(cfg_read(), "fsr_sharp=medium") && has_line(cfg_read(), "fsr_sharp_hdr=75"));
+  load("fsr_sharp=low\nfsr_sharp=high!\nfsr_sharp_adaptive=off\nfsr_sharp_hud=0x\nfsr_sharp_hdr=150\n");
+  ui_build(); CHECK(((uint32_t *)g_ui)[3] == 28u);
+}
+#endif
 #ifdef FSR_LEAN
+static void test_auto_queue(void) {
+  load("fila_max=3\n");
+  CHECK(!g_queue_auto && fsr_live_limit() == 3);
+  g_menu_open = 1; g_page = 1; g_sel = AV_FILA;
+  menu_tick(1, BT_RIGHT, 1000, NULL);
+  CHECK(g_queue_auto && fsr_live_limit() == 3 && has_line(cfg_read(), "fsr_queue_auto=1"));
+  g_queue.low = 1;
+  apply_live(1); ui_build();
+  CHECK(g_game_state.fila_max == 2 && g_set.fila == 3);
+  int found = 0;
+  for (int i = 0; i < MH_UI_ROWS; i++) if (strstr(row(i), "Auto (2)")) found = 1;
+  CHECK(found);
+  settings_save(); CHECK(has_line(cfg_read(), "fila_max=3"));
+  load(cfg_read());
+  CHECK(g_queue_auto && fsr_live_limit() == 3);
+  g_menu_open = 1; g_page = 1; g_sel = AV_FILA;
+  fsr_menu_change(1, BT_RIGHT);
+  CHECK(!g_queue_auto && !fsr_live_limit());
+  fsr_menu_change(1, BT_RIGHT);
+  CHECK(!g_queue_auto && fsr_live_limit() == 2);
+  fsr_menu_change(-1, BT_LEFT); fsr_menu_change(-1, BT_LEFT);
+  CHECK(g_queue_auto && fsr_live_limit() == 3);
+  g_queue.low = 1;
+  g_set.fg = 0; apply_live(1);
+  CHECK(g_game_state.fila_max == 3 && !g_queue.low);
+  load("fsr_queue_auto=9\nfila_max=0\n");
+  CHECK(!g_queue_auto && !fsr_live_limit());
+#ifdef FSR_RES_TOGGLE
+  load("res_pct=60\n");
+  g_menu_open = 1; g_page = 0; g_sel = IT_BENCH;
+  g_bench = (struct fsr_bench){.done = 1, .n = 1600, .late = 1300, .elapsed = 60000};
+  ui_build();
+  CHECK(strstr(row(15), "Try 55%") && RES_VAL[g_set.res] == 60);
+  g_bench.low = 23; g_bench.uneven = 200; g_bench.low_queue = 1300;
+  fsr_compare(&g_compare, &g_bench);
+  g_bench.low = 24;
+  fsr_compare(&g_compare, &g_bench);
+  ui_build();
+  CHECK(strstr(row(1), "low +1.0"));
+#ifdef FSR_PROFILES
+  CHECK(strstr(row(13), "Sustained slow") && strstr(row(14), "Ultra, filters off, Smoother"));
+#else
+  CHECK(strstr(row(13), "Sustained slow"));
+#endif
+  g_page = 1; g_sel = AV_FILA; fsr_menu_change(1, BT_RIGHT);
+  g_page = 0; g_sel = IT_BENCH; ui_build();
+  CHECK(g_bench.mixed && !strstr(row(15), "Try 55%") && !strstr(row(1), "low +1.0"));
+  g_compare = (struct fsr_comparison){0};
+  g_bench = (struct fsr_bench){0};
+#endif
+}
+
 static void test_lean(void) {
-  /* the config: the three values kept without a word, nothing or another value auto, an unknown one said once */
+  /* the config: the supported values kept without a word, nothing or another value auto, an unknown one said once */
   static const char *const OK[] = {"fsr_lean=auto\n", "fsr_lean=slim\n", "fsr_lean=full\r\n"};
   for (int i = 0; i < 3; i++) { load(OK[i]); CHECK(g_lean_pick == i && g_log[0] == 0); }
   load(NULL); CHECK(g_lean_pick == 0 && g_log[0] == 0);
@@ -317,22 +442,45 @@ static void test_lean(void) {
   load("preset=3\nmodo=guard\nres_pct=67\nlista_ib=1\nfsr_lean=x\n");
   CHECK(strstr(g_log, "config: modo guard") && strstr(g_log, "config: preset 3") && strstr(g_log, "config: res_pct 67") &&
         strstr(g_log, "config: lista_ib 1") && strstr(g_log, "config: fsr_lean x is not known"));
-  /* the row: reachable, Auto -> Slim -> Full -> Auto to the right and by X, back to the left; the file and the flag at once */
+#ifdef FSR_SHARP
+  load("fsr_lean=ultra\nfsr_sharp=high\nfsr_ghost=on\nfsr_edges=auto\n");
+  CHECK(g_lean_pick == 3 && !g_log[0]);
+  g_menu_open = 1; g_page = 1; g_sel = AV_LEAN;
+  ui_build();
+  CHECK(((uint32_t *)g_ui)[3] == 1024u && g_filter_desired && strstr(row(4), "Ultra"));
+  CHECK(strstr(row(6), "High (paused)"));
+  g_page = 0; ui_build();
+  CHECK(ui_has("On (paused)") && ui_has("Auto (paused)"));
+  settings_save();
+  CHECK(has_line(cfg_read(), "fsr_sharp=high") && has_line(cfg_read(), "fsr_ghost=on"));
+  g_lean_pick = 0; g_auto_ultra = 1; g_lean_live_shown = 1; g_page = 1; ui_build();
+  CHECK(strstr(row(4), "Auto (ultra)") && !g_filter_desired && (((uint32_t *)g_ui)[3] & 1091u) == 1091u);
+  g_auto_ultra = 0; ui_build();
+  CHECK(!(((uint32_t *)g_ui)[3] & 1024u) && !g_filter_desired);
+#else
+  load("fsr_lean=ultra\n"); CHECK(!g_lean_pick && strstr(g_log, "is not known"));
+#endif
+  /* Both directions wrap, with the file and the flag updated at once. */
   load("fsr_lean=auto\n");
   g_menu_open = 1; g_page = 1; g_sel = AV_LEAN;
   CHECK(fsr_row_live(1, AV_LEAN) && fsr_row_step(1, AV_RES, 1) == AV_LEAN && fsr_row_step(1, AV_LEAN, 1) == AV_GFX);
   ui_build(); CHECK(strstr(row(3), "Render resolution") && strstr(row(4), "GPU load") && strstr(row(4), "< Auto >"));
+#ifdef FSR_SHARP
+  static const uint32_t KEY[] = {BT_RIGHT, BT_CROSS, BT_RIGHT, BT_RIGHT, BT_RIGHT, BT_LEFT, BT_LEFT, BT_LEFT, BT_LEFT, BT_LEFT};
+  static const int AFTER[] = {1, 2, 3, 4, 0, 4, 3, 2, 1, 0};
+#else
   static const uint32_t KEY[] = {BT_RIGHT, BT_CROSS, BT_RIGHT, BT_LEFT, BT_LEFT, BT_LEFT};
   static const int AFTER[] = {1, 2, 0, 2, 1, 0};
+#endif
   uint64_t now = 7000;
-  for (int i = 0; i < 6; i++) {
+  for (int i = 0; i < 2 * LEAN_PICK_COUNT; i++) {
     g_lean_menu_owed = 0;
     menu_tick(1, KEY[i], now, NULL); menu_tick(1, 0, now + 10, NULL); now += 20;
     char want[32]; snprintf(want, sizeof want, "fsr_lean=%s", LEAN_PICK_CFG[AFTER[i]]);
     CHECK(g_lean_pick == AFTER[i] && g_lean_menu_owed == 1 && has_line(cfg_read(), want) && !strcmp(g_msg, LEAN_PICK_MSG[AFTER[i]]));
     ui_build(); CHECK(strstr(row(4), LEAN_PICK_NAME[AFTER[i]]) && strstr(row(15), LEAN_PICK_MSG[AFTER[i]] + 2));
   }
-  for (int i = 0; i < 3; i++) CHECK(strlen(LEAN_PICK_MSG[i]) <= MH_UI_COLS);
+  for (int i = 0; i < LEAN_PICK_COUNT; i++) CHECK(strlen(LEAN_PICK_MSG[i]) <= MH_UI_COLS);
   /* auto names the list leaninject.h reports; slim and full do not */
   g_lean_live_shown = 1; ui_build(); CHECK(strstr(row(4), "< Auto (slim) >"));
   g_lean_live_shown = 0; ui_build(); CHECK(strstr(row(4), "< Auto (full) >"));
@@ -406,7 +554,7 @@ static void test_vi_row(void) {
   g_menu_open = 1; g_page = 1; g_sel = AV_RES;
   ui_build(); CHECK(strstr(row(3), "50% (VI-Patch)"));
   int n0 = g_notified;
-  menu_tick(1, BT_RIGHT, 7000, NULL); menu_tick(1, 0, 7010, NULL);   /* to 60: the next start's, unless VI-Patch comes first */
+  menu_tick(1, BT_LEFT, 7000, NULL); menu_tick(1, 0, 7010, NULL);   /* to 60: the next start's, unless VI-Patch comes first */
   CHECK(RES_VAL[g_set.res] == 60 && g_notified == n0 + 1 && has_line(cfg_read(), "res_pct=60"));
   CHECK(!strcmp(g_msg, "  VI-Patch's 1080p may keep 50%"));
   CHECK(!strcmp(fsr_res_toast(), FG_NAME ": render resolution 60% from the next game start, unless VI-Patch's 1080p sets 50% first"));
@@ -420,7 +568,7 @@ static void test_vi_row(void) {
   /* boot3's own 50% (no VI-Patch): as before */
   load("res_pct=50\n"); g_res_vi = 0; g_res_boot = res_index(50); g_menu_open = 1; g_page = 1; g_sel = AV_RES;
   ui_build(); CHECK(strstr(row(3), "50%") && !strstr(row(3), "VI-Patch") && !strstr(row(3), "next start"));
-  menu_tick(1, BT_RIGHT, 7040, NULL); menu_tick(1, 0, 7050, NULL);
+  menu_tick(1, BT_LEFT, 7040, NULL); menu_tick(1, 0, 7050, NULL);
   CHECK(!strcmp(g_msg, "  Resolution applies at the next game start") && !strcmp(fsr_res_toast(), FG_NAME ": render resolution 60% from the next game start"));
   g_res_vi = 0;
 }
@@ -550,7 +698,11 @@ static void test_pf_combos(void) {
       char want[96];
       if (pg && pf_menu2(m)) snprintf(want, sizeof want, "  Also: L3+R3+Right menu, L3+R3+Left on/off");
       else snprintf(want, sizeof want, "  Quick on/off: %s%s", COMBOS[g].name, pf_fg2(g) ? " or L3+R3+Left" : "");
-      CHECK(strlen(want) <= MH_UI_COLS && !strncmp(row(13), want, strlen(want)));
+      int shortcut = 13;
+#if defined(FSR_SHARP) && defined(FSR_LEAN)
+      if (pg) shortcut = 1;
+#endif
+      CHECK(strlen(want) <= MH_UI_COLS && !strncmp(row(shortcut), want, strlen(want)));
     }
     const char *a = pf_toast("frame generation ON (60 fps)");
     CHECK(strlen(a) <= 116 && !!strstr(a, " or L3+R3+Right") == !!pf_menu2(m) && strstr(a, COMBOS[m].name));
@@ -784,7 +936,11 @@ static void test_buttons(void) {
 #ifdef LPZ_FSR
       CHECK(!strncmp(row(0), g_page ? "  FSR Menu  >  Advanced" : "  FSR Menu", g_page ? 23 : 10));
       CHECK(!ui_has("MihawkGen") && !ui_has("Lossless") && !ui_has("Mode") && !ui_has("Preset") && !ui_has("Sharpness") && !ui_has("Motion detail"));
-      CHECK(!ui_has(NOT_SHOWN) && !ui_has("55%") && !ui_has("65%") && !ui_has("67%"));
+      /* The HDR strength row may also say 50%. Only the resolution row is pinned. */
+      CHECK((!g_page || !strstr(row(3), NOT_SHOWN)) && !ui_has("65%") && !ui_has("67%"));
+#if !defined(FSR_RES_TOGGLE) && FSR_RES_PCT != 55
+      CHECK(!ui_has("55%"));
+#endif
 #ifdef FSR_LEAN
       if (g_page) CHECK(strstr(row(4), "GPU load") && strstr(row(4), LEAN_PICK_NAME[g_lean_pick]));
 #endif
@@ -794,7 +950,22 @@ static void test_buttons(void) {
 #else
       if (g_page) CHECK(strstr(row(3), "Render resolution") && strstr(row(3), RES_S "% (fixed)") && !strchr(row(3), '<'));
 #endif
+#ifdef FSR_PROFILES
+      else CHECK(strstr(row(4), "IMAGE QUALITY") && strstr(row(8), "DIAGNOSTICS"));
+#ifdef FSR_SOLIZ
+      if (!g_page) CHECK(strstr(row(4), "GAME TAA"));
+      else if (g_sel == AV_LEAN) CHECK(strstr(row(1), "Auto budget"));
+      else if (g_sel == AV_RES || g_sel == AV_DRS) CHECK(strstr(row(1), "Game TAA") && strstr(row(1), "SOLIZ Lite inactive"));
+      g_soliz_live = 1;
+      ui_build();
+      if (!g_page) CHECK(strstr(row(4), "SOLIZ LITE") && !strstr(row(4), "GAME TAA"));
+      else if (g_sel == AV_RES || g_sel == AV_DRS) CHECK(strstr(row(1), "SOLIZ Lite  1080p to 1440p"));
+      g_soliz_live = 0;
+      ui_build();
+#endif
+#else
       else CHECK(strstr(row(5), "Generator") && strstr(row(5), "FSR 3") && !strchr(row(5), '<'));
+#endif
 #else
       CHECK(!strncmp(row(0), "  LPZ FRAMEGEN", 14));
 #endif
@@ -804,13 +975,29 @@ static void test_buttons(void) {
   CHECK(opened > 0 && saved);
 #ifdef LPZ_FSR
   /* every row that can change was reached, and no other */
-  static const int WANT[2][16] = {{[IT_FG] = 1, [IT_FPS] = 1, [IT_ADV] = 1, [IT_CLOSE] = 1},
+  static const int WANT[2][16] = {{[IT_FG] = 1,
+#ifdef FSR_SHARP
+                                   [IT_GHOST] = 1, [IT_EDGES] = 1, [IT_NIGHT] = 1,
+#endif
+#ifdef FSR_PROFILES
+                                   [IT_PROFILE] = 1,
+#endif
+#ifdef FSR_LEAN
+                                   [IT_BENCH] = 1,
+#endif
+                                   [IT_FPS] = 1, [IT_ADV] = 1, [IT_CLOSE] = 1},
                                   {
 #ifdef FSR_RES_TOGGLE                                  /* the render resolution row too */
+#ifdef FSR_DRS
+                                   [AV_DRS] = 1,
+#endif
                                    [AV_RES] = 1,
 #endif
 #ifdef FSR_LEAN                                        /* and the GPU load row */
                                    [AV_LEAN] = 1,
+#endif
+#ifdef FSR_SHARP
+                                   [AV_SHARP] = 1, [AV_ADAPT] = 1, [AV_PROTECT] = 1, [AV_HDR_SHARP] = 1,
 #endif
                                    [AV_GFX] = 1, [AV_FILA] = 1, [AV_CMENU] = 1, [AV_CFG] = 1, [AV_BACK] = 1}};
   for (int pg = 0; pg < 2; pg++) for (int i = 0; i < (pg ? NADV : NMAIN); i++) CHECK(reached[pg][i] == WANT[pg][i]);
@@ -852,6 +1039,121 @@ int main(int argc, char **argv) {
 #ifdef LPZ_FSR
   test_config();
   test_fps();
+#ifdef FSR_DRS
+  load("res_pct=60\nfsr_drs=invalid\n"); CHECK(!g_drs_auto);
+  load("res_pct=60\nfsr_drs=auto\r\n"); CHECK(g_drs_auto);
+  g_menu_open = 1; g_page = 1; g_sel = AV_DRS;
+  g_drs_available = 1; g_drs_live = 55;
+  ui_build(); CHECK(strstr(row(2), "< Auto (55%) >") && strstr(row(3), "60%"));
+  fsr_menu_change(-1, BT_LEFT); ui_build();
+  CHECK(!g_drs_auto && strstr(row(2), "< Off >") && has_line(cfg_read(), "fsr_drs=off"));
+  fsr_menu_change(1, BT_CROSS);
+  CHECK(g_drs_auto && has_line(cfg_read(), "fsr_drs=auto") && has_line(cfg_read(), "res_pct=60"));
+  fsr_menu_change(1, BT_RIGHT); ui_build();
+  CHECK(g_drs_auto == 2 && strstr(row(2), "Auto50") && has_line(cfg_read(), "fsr_drs=auto50"));
+  load(cfg_read()); g_page = 1; g_sel = AV_DRS; g_menu_open = 1;
+  CHECK(g_drs_auto == 2);
+  g_drs_failed = 1; ui_build(); CHECK(strstr(row(2), "Auto50 (paused)"));
+  g_drs_failed = g_drs_available = g_drs_live = 0;
+  load("res_pct=55\n"); CHECK(!g_drs_auto);
+#endif
+#ifdef FSR_LEAN
+  load("frame_gen=1\n");
+  g_menu_open = 1; g_page = 0; g_sel = IT_BENCH;
+  fsr_menu_change(1, BT_CROSS); ui_build();
+  CHECK(g_bench.running && strstr(row(10), "Stop"));
+  fsr_menu_change(1, BT_CROSS); CHECK(!g_bench.running);
+#ifdef FSR_PROFILES
+  CHECK(fsr_profile() == 3);
+  for (int p = 0; p < 3; p++) {
+    g_sel = IT_PROFILE;
+    fsr_menu_change(1, BT_RIGHT); ui_build();
+    CHECK(fsr_profile() == p && strstr(row(3), PROFILE_NAMES[p]));
+    CHECK(g_filter_desired == (p == 0) && g_lean_pick == PROFILE_LOAD[p]);
+    load(cfg_read());
+    CHECK(fsr_profile() == p);
+  }
+  g_sel = IT_PROFILE; fsr_menu_change(1, BT_RIGHT); ui_build();
+  CHECK(fsr_profile() == 4 && strstr(row(3), "Stability") && g_lean_pick == 3 && !g_queue_auto && g_set.fila == 3);
+  settings_save(); load(cfg_read());
+  CHECK(fsr_profile() == 4);
+  g_sel = IT_PROFILE; fsr_menu_change(-1, BT_LEFT);
+  CHECK(fsr_profile() == 2);
+  g_sel = IT_PROFILE; fsr_menu_change(-1, BT_LEFT); ui_build();
+  g_night_paused = 1; ui_build();
+  CHECK(((uint32_t *)g_ui)[3] == (28u | 64u | 128u | 512u) && strstr(row(7), "paused"));
+  g_fixes_paused = 1; ui_build();
+  CHECK(g_filter_desired);
+  g_sel = IT_NIGHT; fsr_menu_change(1, BT_RIGHT); ui_build();
+  CHECK(!g_filter_desired && fsr_profile() == 3 && (((uint32_t *)g_ui)[3] & 256u));
+  g_sel = IT_PROFILE; g_sharp[SH_LEVEL] = 3; g_queue_auto = 1; g_lean_pick = 0;
+  g_bench.done = 1; g_bench.mixed = 0;
+  fsr_menu_change(1, BT_SQUARE);
+  CHECK(!g_bench.mixed && *g_personal[0]);
+  fsr_menu_change(1, BT_CROSS);
+  CHECK(g_personal_slot == 1);
+  fsr_menu_change(1, BT_TRI);
+  CHECK(!g_bench.mixed && g_sharp[SH_LEVEL] == 3);
+  g_sharp[SH_LEVEL] = 1; g_queue_auto = 0; g_lean_pick = 3;
+  fsr_menu_change(1, BT_SQUARE);
+  load(cfg_read());
+  g_sel = IT_PROFILE; g_page = 0;
+  fsr_menu_change(1, BT_TRI);
+  CHECK(g_sharp[SH_LEVEL] == 3 && g_queue_auto && !g_lean_pick);
+  g_auto_ultra = g_sharp_shed = g_lean_live_shown = 1; ui_build();
+  CHECK(!(((uint32_t *)g_ui)[3] & 3u) && (((uint32_t *)g_ui)[3] & 256u));
+  g_auto_ultra = g_sharp_shed = 0; g_lean_live_shown = -1;
+  fsr_menu_change(1, BT_CROSS);
+  fsr_menu_change(1, BT_TRI);
+  CHECK(g_sharp[SH_LEVEL] == 1 && !g_queue_auto && g_lean_pick == 3);
+  load("fsr_personal1=999999999999\nfsr_personal2=00000\n");
+  CHECK(!*g_personal[0] && !*g_personal[1]);
+  load("res_pct=60\nfsr_sharp=high\nfsr_edges=on\nfsr_lean=full\n");
+  g_menu_open = 1; g_page = 0; g_sel = IT_BENCH;
+  /* Console run with Smoother already selected. Short sleeps are normal. */
+  g_bench = (struct fsr_bench){.n=1782,.done=1,.elapsed=60010,.late=200,
+                               .uneven=42,.waited=1278,.spikes=8};
+  ui_build();
+  CHECK(strstr(row(13), fsr_advice(&g_bench)) && strstr(row(13), "Long frames"));
+  CHECK(!strstr(row(14), "Square"));
+  fsr_menu_change(1, BT_SQUARE);
+  CHECK(!g_bench.mixed && g_sharp[SH_LEVEL] == 3);
+  g_bench = (struct fsr_bench){.n=1700,.done=1,.elapsed=60000,.late=410};
+  ui_build(); CHECK(strstr(row(14), "Square"));
+  g_bench.accepted = 1670; g_bench.lists = 1695;
+  fsr_menu_change(1, BT_RIGHT); ui_build();
+  CHECK(strstr(row(13), "1670/1695") && strstr(row(1),"GPU peak"));
+  fsr_menu_change(-1, BT_LEFT);
+  fsr_menu_change(1, BT_SQUARE);
+  CHECK(g_bench.mixed && !g_lean_pick && g_sharp[SH_LEVEL] == 1 && g_sharp[SH_EDGES] == 1);
+  g_bench.mixed = 0; g_bench.late = 1500;
+  fsr_menu_change(1, BT_SQUARE);
+  CHECK(g_bench.mixed && g_lean_pick == 3 && !g_sharp[SH_LEVEL] && !g_sharp[SH_EDGES]);
+  g_sharp[SH_LEVEL] = g_sharp[SH_ADAPT] = 1; ui_build();
+  CHECK((((uint32_t *)g_ui)[3] & 1029u) == 1029u && !g_filter_desired);
+  g_coarse_flow = 1; ui_build(); CHECK(g_filter_desired && (((uint32_t *)g_ui)[3] & 2048u));
+  g_coarse_flow = 0; g_bench = (struct fsr_bench){0};
+  load("frame_gen=1\nfsr_lean=ultra_plus\nfsr_sharp=high\n");
+  g_menu_open = 1; g_page = 0; g_sel = IT_BENCH;
+  ui_build(); CHECK(g_lean_pick == 4 && ((uint32_t *)g_ui)[3] == 5120u);
+  fsr_menu_change(1, BT_TRI); ui_build();
+  CHECK(g_ab.phase == 1 && g_filter_desired && !((uint32_t *)g_ui)[3]);
+  g_ab.phase = 2; ui_build(); settings_save();
+  CHECK(((uint32_t *)g_ui)[3] == 5120u && has_line(cfg_read(), "fsr_lean=ultra_plus"));
+  fsr_menu_change(1, BT_TRI); CHECK(!g_ab.phase && g_lean_pick == 4 && g_lean_menu_owed);
+#ifdef FSR_PROF
+  g_sel = IT_FPS;
+  fsr_menu_change(1, BT_SQUARE);
+  CHECK(g_profile_request);
+  g_prof_count = 200; g_prof_pass = 12; g_prof_ms = 1.25;
+  ui_build(); CHECK(strstr(row(14), "Pass 12 1.25 ms"));
+#endif
+  load("fsr_lean=auto\n");
+#endif
+#endif
+#ifdef FSR_SHARP
+  test_sharp();
+#endif
 #ifdef FSR_RES_TOGGLE
   test_toggle();
 #endif
@@ -867,6 +1169,7 @@ int main(int argc, char **argv) {
 #endif
 #endif
 #ifdef FSR_LEAN
+  test_auto_queue();
   test_lean();
 #endif
 #else
@@ -885,7 +1188,13 @@ int main(int argc, char **argv) {
   unlink(g_cfg_tmp);
   printf("%s: %d checks, %d failed\n",
 #if defined(LPZ_FSR) && defined(FSR_RES_TOGGLE) && defined(FSR_LPZ13) && defined(FSR_PADFIX) && defined(FSR_LEAN)
+#if defined(FSR_DRS) && defined(FSR_SHARP)
+         "menu (FSR build, toggle, LPZ13, PADFIX=2, LEAN, SHARP, DRS)",
+#elif defined(FSR_SHARP)
+         "menu (FSR build, toggle, LPZ13, PADFIX=2, LEAN, SHARP)",
+#else
          "menu (FSR build, FSR_RES_PCT=toggle, FSR_LPZ13=1, FSR_PADFIX=2, FSR_LEAN=1)",
+#endif
 #elif defined(LPZ_FSR) && defined(FSR_RES_TOGGLE) && defined(FSR_LPZ13) && defined(FSR_PADFIX) && FSR_PADFIX == 1
          "menu (FSR build, FSR_RES_PCT=toggle, FSR_LPZ13=1, FSR_PADFIX=1)",
 #elif defined(LPZ_FSR) && defined(FSR_RES_TOGGLE) && defined(FSR_LPZ13) && defined(FSR_PADFIX)
