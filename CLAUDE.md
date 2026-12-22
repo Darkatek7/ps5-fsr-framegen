@@ -82,8 +82,8 @@ LPZ_IMAGE=other:tag tools/docker-build.sh    # another container image
 ```
 
 - It runs `tools/build-lpz.sh` in the `ps5fg-sdk` image (`tools/sdk/Dockerfile`: Ubuntu 24.04, clang-18,
-  ps5-payload-sdk v0.43), which it builds the first time. An image built from that file on 2026-12-01 holds the
-  same compiler and SDK files as the image the work was done with.
+  ps5-payload-sdk v0.50), which it builds the first time. An image built from that file on 2026-12-01, when it
+  still had SDK v0.43, holds the same compiler and SDK files as the image the work was done with.
 - The build rewrites three tracked files in `lpz/source/mihawk/`: `blob.bin`, `blob_bin.h`, `blob_off.h`. They
   show as modified after every build. Commit them only together with a change to `blob.c`. It also builds
   `lpz/source/mihawk/ratehook.c` into `out/ratehook_bin.h` (only FSR test builds embed it), linked at two addresses
