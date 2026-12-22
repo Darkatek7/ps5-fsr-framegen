@@ -1,5 +1,5 @@
 #!/bin/sh
-# Runs tools/build-lpz.sh in the SDK container (tools/sdk/Dockerfile: Ubuntu 24.04, clang-18, ps5-payload-sdk v0.43),
+# Runs tools/build-lpz.sh in the SDK container (tools/sdk/Dockerfile: Ubuntu 24.04, clang-18, ps5-payload-sdk v0.50),
 # building the image the first time.  LPZ_IMAGE names another image, EXTRA_CFLAGS adds defines to all three payloads.
 # SPDX-License-Identifier: GPL-3.0-or-later
 set -e

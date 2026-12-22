@@ -61,7 +61,7 @@ The [SOLIZ Lite section](#soliz-lite) describes the sky artifact fix and the 4K 
 
 | | |
 |---|---|
-| Console | A base PS5 (Fat, Slim or Digital), jailbroken, on firmware 1.00 to 13.60 (the range of the payload SDK it is built with). Tested on a Slim on **13.00**; a user reports a Fat on **13.60** working ([issue 1](https://github.com/Darkatek7/ps5-fsr-framegen/issues/1)). No PS5 Pro. |
+| Console | A base PS5 (Fat, Slim or Digital), jailbroken, on firmware 1.00 to 13.60 (the range of the payload SDK that v1.4.0 is built with). Builds made with SDK v0.50 also cover 14.00, 14.10, 14.20 and 14.22, not tested on a console. Tested on a Slim on **13.00**; a user reports a Fat on **13.60** working ([issue 1](https://github.com/Darkatek7/ps5-fsr-framegen/issues/1)). No PS5 Pro. |
 | Homebrew | kstuff, an ELF loader on port 9021, and a payload manager if the payload is to load by itself. |
 | Game | Title **`PPSA38500`, version 01.002.001**. Every address is tied to that title version; anything else is refused or will not work. |
 | Display | 60 Hz, SDR or HDR. At 120 Hz a toast says so. |
